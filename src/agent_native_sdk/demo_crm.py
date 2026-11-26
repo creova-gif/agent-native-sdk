@@ -309,6 +309,8 @@ def create_crm_app(
     base_url: str = "http://localhost:8000",
     max_body_bytes: int = 1_048_576,
     api_keys: dict[str, str] | None = None,
+    rate_limit_rps: float | None = None,
+    rate_limit_burst: int | None = None,
 ) -> tuple[FastAPI, AgentNativeSDK, CRMDatabase]:
     crm_db = db if db is not None else CRMDatabase()
     app = FastAPI(title="Demo B2B CRM", version="1.0.0")
@@ -321,6 +323,8 @@ def create_crm_app(
         enable_global_rollback=enable_global_rollback,
         max_body_bytes=max_body_bytes,
         api_keys=api_keys,
+        rate_limit_rps=rate_limit_rps,
+        rate_limit_burst=rate_limit_burst,
     )
 
     def snap_contact(payload: dict[str, Any]) -> dict[str, Any]:

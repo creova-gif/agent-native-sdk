@@ -1,4 +1,4 @@
-"""Tenant-scoped diagnostics counters, W3C traceparent extraction, and structured JSON telemetry."""
+"""Tenant-scoped diagnostics counters, Prometheus exporter, W3C traceparent extraction, and JSON telemetry."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 import threading
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from agent_native_sdk.models import MCPDiagnosticsResponse, normalize_org_id
 
@@ -16,6 +16,15 @@ logger = logging.getLogger("agent_native_sdk")
 
 _TRACEPARENT_RE = re.compile(r"^00-([0-9a-fA-F]{32})-[0-9a-fA-F]{16}-[0-9a-fA-F]{2}$")
 _VALIDATION_ERROR_CODES = frozenset({"INVALID_JSON_BODY", "SCHEMA_VALIDATION_FAILED"})
+
+_PROMETHEUS_SPECS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("agent_sdk_requests_total", "total_requests", "Total agent gateway requests processed."),
+    ("agent_sdk_dry_runs_total", "dry_runs", "Total X-Dry-Run preview requests processed."),
+    ("agent_sdk_idempotent_replays_total", "idempotent_replays", "Total cached idempotent responses replayed."),
+    ("agent_sdk_validation_errors_total", "validation_errors", "Total schema and JSON validation errors returned."),
+    ("agent_sdk_self_healed_total", "self_healed_count", "Total 4xx agent errors followed by a 2xx retry."),
+    ("agent_sdk_rollbacks_total", "rollbacks", "Total compensating action rollbacks executed."),
+)
 
 
 @dataclass(slots=True)
@@ -26,6 +35,27 @@ class _OrgCounters:
     validation_errors: int = 0
     self_healed_count: int = 0
     rollbacks: int = 0
+
+
+def _escape_prom_label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _format_metric_family(
+    metric_name: str,
+    attr_name: str,
+    help_text: str,
+    snapshots: list[MCPDiagnosticsResponse],
+) -> list[str]:
+    lines = [
+        f"# HELP {metric_name} {help_text}",
+        f"# TYPE {metric_name} counter",
+    ]
+    for diag in snapshots:
+        escaped_org = _escape_prom_label(diag.org_id)
+        val = int(getattr(diag, attr_name))
+        lines.append(f'{metric_name}{{org_id="{escaped_org}"}} {val}')
+    return lines
 
 
 def extract_trace_id(traceparent: str | None) -> str:
@@ -68,6 +98,20 @@ def _increment_request_counters(
         counters.idempotent_replays += 1
     if error_code in _VALIDATION_ERROR_CODES:
         counters.validation_errors += 1
+
+
+def _snapshot_from_counters(org: str, counters: _OrgCounters | None) -> MCPDiagnosticsResponse:
+    if counters is None:
+        return MCPDiagnosticsResponse(org_id=org)
+    return MCPDiagnosticsResponse(
+        org_id=org,
+        total_requests=counters.total_requests,
+        dry_runs=counters.dry_runs,
+        idempotent_replays=counters.idempotent_replays,
+        validation_errors=counters.validation_errors,
+        self_healed_count=counters.self_healed_count,
+        rollbacks=counters.rollbacks,
+    )
 
 
 class AgentTelemetry:
@@ -165,23 +209,20 @@ class AgentTelemetry:
         """Return a read-only diagnostics snapshot without mutating or evicting the org FIFO map."""
         org = normalize_org_id(org_id)
         with self._lock:
-            counters = self._org_metrics.get(org)
-            if counters is None:
-                return MCPDiagnosticsResponse(
-                    org_id=org,
-                    total_requests=0,
-                    dry_runs=0,
-                    idempotent_replays=0,
-                    validation_errors=0,
-                    self_healed_count=0,
-                    rollbacks=0,
-                )
-            return MCPDiagnosticsResponse(
-                org_id=org,
-                total_requests=counters.total_requests,
-                dry_runs=counters.dry_runs,
-                idempotent_replays=counters.idempotent_replays,
-                validation_errors=counters.validation_errors,
-                self_healed_count=counters.self_healed_count,
-                rollbacks=counters.rollbacks,
-            )
+            return _snapshot_from_counters(org, self._org_metrics.get(org))
+
+    def _collect_prometheus_snapshots(self, org_id: str | None) -> list[MCPDiagnosticsResponse]:
+        if org_id is not None:
+            return [self.get_diagnostics(org_id)]
+        with self._lock:
+            if not self._org_metrics:
+                return [MCPDiagnosticsResponse(org_id="default")]
+            return [_snapshot_from_counters(org, c) for org, c in sorted(self._org_metrics.items())]
+
+    def render_prometheus_metrics(self, org_id: str | None = None) -> str:
+        """Render Prometheus 0.0.4 text exposition format for one or all tracked tenants."""
+        snapshots = self._collect_prometheus_snapshots(org_id)
+        lines: list[str] = []
+        for metric_name, attr_name, help_text in _PROMETHEUS_SPECS:
+            lines.extend(_format_metric_family(metric_name, attr_name, help_text, snapshots))
+        return "\n".join(lines) + "\n"

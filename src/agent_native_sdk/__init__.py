@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from agent_native_sdk.decorators import agent_action, get_action_spec
+from agent_native_sdk.diff import build_rollback_preview, compute_payload_diff
 from agent_native_sdk.errors import (
     build_action_error_response,
     build_example_payload_from_schema,
@@ -20,6 +21,8 @@ from agent_native_sdk.models import (
     MCPToolAnnotations,
     MCPToolDefinition,
     MCPToolsManifest,
+    RollbackPreview,
+    RollbackPreviewStep,
     RollbackResult,
     normalize_org_id,
 )
@@ -27,11 +30,15 @@ from agent_native_sdk.openapi import import_openapi_routes
 from agent_native_sdk.sdk import AgentNativeSDK
 from agent_native_sdk.security import (
     GatewayMode,
+    RateLimitDecision,
+    TenantRateLimiter,
     authenticate_request_org,
     redact_sensitive_data,
     resolve_gateway_mode,
 )
 from agent_native_sdk.store import (
+    IdempotencyStore,
+    InMemoryIdempotencyStore,
     ReservationOutcome,
     SQLiteIdempotencyStore,
     StoredIdempotencyRecord,
@@ -53,20 +60,28 @@ __all__ = [
     "DryRunPreview",
     "FieldErrorHint",
     "GatewayMode",
+    "IdempotencyStore",
+    "InMemoryIdempotencyStore",
     "MCPDiagnosticsResponse",
     "MCPTextContent",
     "MCPToolAnnotations",
     "MCPToolDefinition",
     "MCPToolsManifest",
+    "RateLimitDecision",
     "ReservationOutcome",
+    "RollbackPreview",
+    "RollbackPreviewStep",
     "RollbackResult",
     "SQLiteIdempotencyStore",
     "StoredIdempotencyRecord",
+    "TenantRateLimiter",
     "agent_action",
     "authenticate_request_org",
     "build_action_error_response",
     "build_example_payload_from_schema",
+    "build_rollback_preview",
     "build_validation_error_response",
+    "compute_payload_diff",
     "compute_request_fingerprint",
     "get_action_spec",
     "healthcheck",

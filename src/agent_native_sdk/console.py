@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from agent_native_sdk.models import normalize_org_id
 from agent_native_sdk.security import redact_sensitive_data
-from agent_native_sdk.store import SQLiteIdempotencyStore, StoredIdempotencyRecord
+from agent_native_sdk.store import IdempotencyStore, StoredIdempotencyRecord
 
 if TYPE_CHECKING:
     from agent_native_sdk.sdk import AgentNativeSDK
@@ -47,7 +47,7 @@ def serialize_redacted_record(record: StoredIdempotencyRecord) -> dict[str, Any]
 
 
 def build_records_payload(
-    store: SQLiteIdempotencyStore,
+    store: IdempotencyStore,
     org_id: str,
     *,
     limit: int = 50,
@@ -72,7 +72,7 @@ def _serialize_approval_item(item: dict[str, Any], now: float) -> dict[str, Any]
     }
 
 
-def build_approvals_payload(store: SQLiteIdempotencyStore, org_id: str) -> dict[str, Any]:
+def build_approvals_payload(store: IdempotencyStore, org_id: str) -> dict[str, Any]:
     """Build tenant-scoped active dry-run approvals response for GET /mcp/approvals."""
     org = normalize_org_id(org_id)
     now = time.time()
@@ -247,6 +247,10 @@ textarea {
 .btn:hover {
   border-color: var(--accent-sky);
 }
+.btn[aria-busy="true"] {
+  opacity: 0.72;
+  cursor: progress;
+}
 .btn-sky {
   background: var(--accent-sky);
   border-color: var(--accent-sky);
@@ -273,8 +277,8 @@ textarea {
 .console-nav a {
   display: inline-flex;
   align-items: center;
-  min-height: 38px;
-  padding: 6px 12px;
+  min-height: 40px;
+  padding: 8px 12px;
   border-radius: 6px;
   color: var(--text-secondary);
   text-decoration: none;
@@ -377,6 +381,7 @@ textarea {
 .action-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-end;
   gap: 10px;
 }
 .code-view {
@@ -429,8 +434,8 @@ details summary {
   cursor: pointer;
   color: var(--accent-sky);
   font-weight: 600;
-  padding: 6px 0;
-  min-height: 36px;
+  padding: 8px 0;
+  min-height: 40px;
 }
 dialog {
   background: var(--bg-card);
@@ -438,7 +443,7 @@ dialog {
   border: 1px solid var(--accent-sky);
   border-radius: 10px;
   padding: 24px;
-  max-width: 480px;
+  max-width: 560px;
   width: calc(100% - 32px);
 }
 dialog::backdrop {
@@ -508,7 +513,7 @@ dialog::backdrop {
   <section id="panel-kpis" aria-labelledby="heading-kpis" class="panel">
     <div>
       <h2 id="heading-kpis">Telemetry &amp; Self-Healing KPIs</h2>
-      <p class="panel-sub">Live tenant counters from <span class="mono">GET /mcp/diagnostics</span>.</p>
+      <p class="panel-sub">Live tenant counters from <span class="mono">GET /mcp/diagnostics</span> &amp; <span class="mono">GET /mcp/metrics</span>.</p>
     </div>
     <div class="kpi-grid">
       <div class="kpi-card">
@@ -579,8 +584,9 @@ dialog::backdrop {
           <textarea id="payload-editor" rows="6" spellcheck="false">{}</textarea>
         </div>
         <div class="action-row">
-          <button id="dry-run-btn" type="button" class="btn btn-sky">Preview (X-Dry-Run: true)</button>
-          <button id="live-run-btn" type="button" class="btn btn-emerald">Execute Live (tools/call)</button>
+          <button id="dry-run-btn" type="button" class="btn btn-sky" aria-busy="false">Preview (X-Dry-Run: true)</button>
+          <button id="live-run-btn" type="button" class="btn btn-emerald" aria-busy="false">Execute Live (tools/call)</button>
+          <button id="copy-curl-btn" type="button" class="btn">Copy JSON-RPC cURL</button>
         </div>
         <pre id="playground-output" class="code-view" tabindex="0" aria-label="Execution diff and field hints">Select a tool to inspect examplePayload, planned_changes, state_diff, or field_hints.</pre>
       </div>
@@ -590,7 +596,22 @@ dialog::backdrop {
   <section id="panel-timeline" aria-labelledby="heading-timeline" class="panel panel-wide">
     <div>
       <h2 id="heading-timeline">Tenant LIFO Transaction &amp; Record Timeline</h2>
-      <p class="panel-sub">Redacted audit log from <span class="mono">GET /mcp/records</span> with compensating rollback controls.</p>
+      <p class="panel-sub">Redacted audit log from <span class="mono">GET /mcp/records</span> with non-destructive rollback previews.</p>
+    </div>
+    <div class="action-row">
+      <div class="field-group">
+        <label for="status-filter">Status</label>
+        <select id="status-filter">
+          <option value="ALL">ALL</option>
+          <option value="COMMITTED">COMMITTED</option>
+          <option value="ROLLED_BACK">ROLLED_BACK</option>
+          <option value="IN_FLIGHT">IN_FLIGHT</option>
+        </select>
+      </div>
+      <div class="field-group" style="flex:1;max-width:360px">
+        <label for="tx-filter">Filter Tx</label>
+        <input id="tx-filter" type="search" placeholder="Filter by transaction_id or key..." autocomplete="off">
+      </div>
     </div>
     <div id="records-container" class="empty-state">
       No mutations recorded for this tenant yet.
@@ -601,9 +622,10 @@ dialog::backdrop {
 <dialog id="rollback-dialog" aria-labelledby="rollback-dialog-title" aria-describedby="rollback-dialog-desc">
   <h2 id="rollback-dialog-title">Confirm Compensating Rollback</h2>
   <p id="rollback-dialog-desc">This operation will invoke the compensating rollback handler and restore the pre-mutation state snapshot.</p>
+  <pre id="rollback-preview-box" class="code-view" tabindex="0" aria-label="Rollback preview impact">Loading non-destructive rollback preview...</pre>
   <div class="dialog-actions">
     <button id="dialog-cancel-btn" type="button" class="btn">Cancel (Esc)</button>
-    <button id="dialog-confirm-btn" type="button" class="btn btn-rose">Confirm Rollback</button>
+    <button id="dialog-confirm-btn" type="button" class="btn btn-rose" aria-busy="false">Confirm Rollback</button>
   </div>
 </dialog>
 
@@ -613,8 +635,11 @@ dialog::backdrop {
     apiKey: "",
     tools: [],
     selectedTool: null,
+    records: [],
+    currentOrg: "default",
     pendingRollbackUrl: null,
-    pendingRollbackLabel: ""
+    pendingRollbackLabel: "",
+    lastFocusedTrigger: null
   };
 
   var orgInput = document.getElementById("org-id-input");
@@ -629,11 +654,15 @@ dialog::backdrop {
   var payloadEditor = document.getElementById("payload-editor");
   var dryRunBtn = document.getElementById("dry-run-btn");
   var liveRunBtn = document.getElementById("live-run-btn");
+  var copyCurlBtn = document.getElementById("copy-curl-btn");
   var playgroundOut = document.getElementById("playground-output");
   var approvalsContainer = document.getElementById("approvals-container");
+  var statusFilter = document.getElementById("status-filter");
+  var txFilter = document.getElementById("tx-filter");
   var recordsContainer = document.getElementById("records-container");
   var dialog = document.getElementById("rollback-dialog");
   var dialogDesc = document.getElementById("rollback-dialog-desc");
+  var previewBox = document.getElementById("rollback-preview-box");
   var dialogCancelBtn = document.getElementById("dialog-cancel-btn");
   var dialogConfirmBtn = document.getElementById("dialog-confirm-btn");
 
@@ -644,6 +673,10 @@ dialog::backdrop {
   function setStatus(msg, tone) {
     banner.textContent = msg;
     banner.setAttribute("data-tone", tone || "info");
+  }
+
+  function isDialogOpen() {
+    return Boolean(dialog.open || dialog.hasAttribute("open"));
   }
 
   function buildHeaders(extra) {
@@ -772,16 +805,31 @@ dialog::backdrop {
     });
   }
 
-  function openRollbackModal(url, label) {
-    state.pendingRollbackUrl = url;
+  async function openRollbackModal(rollbackUrl, previewUrl, label) {
+    state.lastFocusedTrigger = document.activeElement;
+    state.pendingRollbackUrl = rollbackUrl;
     state.pendingRollbackLabel = label;
-    dialogDesc.textContent = "Confirm compensating rollback for " + label + "? Pre-state snapshot will be restored.";
+    dialogDesc.textContent = "Confirm compensating rollback for " + label + "? Review non-destructive LIFO impact below:";
+    previewBox.textContent = "Loading rollback preview from " + previewUrl + "...";
     if (typeof dialog.showModal === "function") {
       dialog.showModal();
     } else {
       dialog.setAttribute("open", "open");
     }
     dialogCancelBtn.focus();
+    try {
+      var resp = await fetch(previewUrl, { headers: buildHeaders() });
+      var previewData = await resp.json();
+      previewBox.textContent = JSON.stringify({
+        would_rollback_count: previewData.would_rollback_count,
+        reversible: previewData.reversible,
+        lifo_actions: previewData.lifo_actions,
+        warnings: previewData.warnings,
+        steps: previewData.steps
+      }, null, 2);
+    } catch (err) {
+      previewBox.textContent = "Unable to load rollback preview: " + err.message;
+    }
   }
 
   function closeRollbackModal() {
@@ -791,21 +839,30 @@ dialog::backdrop {
     } else {
       dialog.removeAttribute("open");
     }
+    if (state.lastFocusedTrigger && typeof state.lastFocusedTrigger.focus === "function") {
+      state.lastFocusedTrigger.focus();
+    }
+    state.lastFocusedTrigger = null;
   }
 
-  async function loadRecords() {
-    var resp = await fetch("/mcp/records", { headers: buildHeaders() });
-    if (!resp.ok) return;
-    var data = await resp.json();
-    var records = data.records || [];
+  function renderRecords() {
+    var statusVal = statusFilter.value || "ALL";
+    var txQuery = (txFilter.value || "").trim().toLowerCase();
+    var filtered = state.records.filter(function (rec) {
+      var effStatus = rec.rolled_back ? "ROLLED_BACK" : rec.status;
+      if (statusVal !== "ALL" && effStatus !== statusVal) return false;
+      if (!txQuery) return true;
+      var haystack = ((rec.transaction_id || "") + " " + rec.idempotency_key + " " + rec.action_name).toLowerCase();
+      return haystack.indexOf(txQuery) !== -1;
+    });
     recordsContainer.textContent = "";
-    if (records.length === 0) {
+    if (filtered.length === 0) {
       recordsContainer.className = "empty-state";
-      recordsContainer.textContent = "No idempotency records recorded for tenant '" + data.org_id + "'.";
+      recordsContainer.textContent = "No matching idempotency records for tenant '" + state.currentOrg + "'.";
       return;
     }
     recordsContainer.className = "data-list";
-    records.forEach(function (rec) {
+    filtered.forEach(function (rec) {
       var card = document.createElement("div");
       card.className = "record-card";
       var header = document.createElement("div");
@@ -829,21 +886,27 @@ dialog::backdrop {
       if (!rec.rolled_back && rec.status === "COMMITTED") {
         var btnGroup = document.createElement("div");
         btnGroup.className = "action-row";
+        var encKey = encodeURIComponent(rec.idempotency_key);
         var rbBtn = document.createElement("button");
         rbBtn.type = "button";
         rbBtn.className = "btn btn-rose";
         rbBtn.textContent = "Rollback";
         rbBtn.addEventListener("click", function () {
-          openRollbackModal("/mcp/rollback/" + encodeURIComponent(rec.idempotency_key), "key '" + rec.idempotency_key + "'");
+          openRollbackModal("/mcp/rollback/" + encKey, "/mcp/rollback/" + encKey + "/preview", "key '" + rec.idempotency_key + "'");
         });
         btnGroup.appendChild(rbBtn);
         if (rec.transaction_id) {
+          var encTx = encodeURIComponent(rec.transaction_id);
           var txBtn = document.createElement("button");
           txBtn.type = "button";
           txBtn.className = "btn";
           txBtn.textContent = "Rollback Tx";
           txBtn.addEventListener("click", function () {
-            openRollbackModal("/mcp/transactions/" + encodeURIComponent(rec.transaction_id) + "/rollback", "transaction '" + rec.transaction_id + "'");
+            openRollbackModal(
+              "/mcp/transactions/" + encTx + "/rollback",
+              "/mcp/transactions/" + encTx + "/preview-rollback",
+              "transaction '" + rec.transaction_id + "'"
+            );
           });
           btnGroup.appendChild(txBtn);
         }
@@ -869,6 +932,15 @@ dialog::backdrop {
     });
   }
 
+  async function loadRecords() {
+    var resp = await fetch("/mcp/records", { headers: buildHeaders() });
+    if (!resp.ok) return;
+    var data = await resp.json();
+    state.currentOrg = data.org_id || "default";
+    state.records = data.records || [];
+    renderRecords();
+  }
+
   async function refreshAll() {
     try {
       await Promise.all([loadTools(), loadDiagnostics(), loadApprovals(), loadRecords()]);
@@ -878,62 +950,124 @@ dialog::backdrop {
     }
   }
 
-  async function executePlayground(isDryRun) {
-    if (!state.selectedTool) return;
-    var parsedArgs;
-    try {
-      parsedArgs = JSON.parse(payloadEditor.value || "{}");
-    } catch (err) {
-      setStatus("Invalid JSON in playground editor: " + err.message, "error");
-      return;
-    }
+  function buildRpcBody(isDryRun) {
+    var parsedArgs = JSON.parse(payloadEditor.value || "{}");
     var meta = { "X-Dry-Run": isDryRun };
     var orgVal = (orgInput.value || "").trim();
     if (orgVal) meta["X-Org-Id"] = orgVal;
     if (!isDryRun && idemInput.value.trim()) meta["Idempotency-Key"] = idemInput.value.trim();
     if (txInput.value.trim()) meta["X-Agent-Transaction-Id"] = txInput.value.trim();
-
-    var rpcBody = {
+    return {
       jsonrpc: "2.0",
       id: Date.now(),
       method: "tools/call",
       params: { name: state.selectedTool.name, arguments: parsedArgs, _meta: meta }
     };
-    var resp = await fetch("/mcp/rpc", {
-      method: "POST",
-      headers: buildHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(rpcBody)
-    });
-    var data = await resp.json();
-    playgroundOut.textContent = JSON.stringify(data, null, 2);
-    if (!isDryRun) idemInput.value = freshIdemKey();
-    await refreshAll();
-    setStatus((isDryRun ? "Dry-run preview" : "Live execution") + " completed for " + state.selectedTool.name + ".", resp.ok ? "success" : "error");
+  }
+
+  async function copyPlaygroundCurl() {
+    if (!state.selectedTool) return;
+    var rpcBody;
+    try {
+      rpcBody = buildRpcBody(true);
+    } catch (err) {
+      setStatus("Invalid JSON in playground editor: " + err.message, "error");
+      return;
+    }
+    var origin = window.location.origin || "http://localhost:8000";
+    var orgVal = (orgInput.value || "default").trim();
+    var authFlag = state.apiKey ? " -H 'Authorization: Bearer $AGENT_API_KEY'" : "";
+    var escapedJson = JSON.stringify(rpcBody).replace(/'/g, "'\\''");
+    var curlCmd = "curl -X POST '" + origin + "/mcp/rpc' -H 'Content-Type: application/json' -H 'X-Org-Id: " + orgVal + "'" + authFlag + " -d '" + escapedJson + "'";
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(curlCmd);
+        setStatus("Copied JSON-RPC cURL command to clipboard.", "success");
+        return;
+      } catch (_clipErr) {
+        playgroundOut.textContent = curlCmd;
+      }
+    } else {
+      playgroundOut.textContent = curlCmd;
+    }
+    setStatus("Rendered JSON-RPC cURL command in output pane.", "info");
+  }
+
+  async function executePlayground(isDryRun) {
+    if (!state.selectedTool) return;
+    var rpcBody;
+    try {
+      rpcBody = buildRpcBody(isDryRun);
+    } catch (err) {
+      setStatus("Invalid JSON in playground editor: " + err.message, "error");
+      return;
+    }
+    var activeBtn = isDryRun ? dryRunBtn : liveRunBtn;
+    activeBtn.setAttribute("aria-busy", "true");
+    try {
+      var resp = await fetch("/mcp/rpc", {
+        method: "POST",
+        headers: buildHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(rpcBody)
+      });
+      var data = await resp.json();
+      playgroundOut.textContent = JSON.stringify(data, null, 2);
+      if (!isDryRun) idemInput.value = freshIdemKey();
+      await refreshAll();
+      setStatus((isDryRun ? "Dry-run preview" : "Live execution") + " completed for " + state.selectedTool.name + ".", resp.ok ? "success" : "error");
+    } finally {
+      activeBtn.setAttribute("aria-busy", "false");
+    }
   }
 
   keyInput.addEventListener("input", function () { state.apiKey = keyInput.value.trim(); });
   orgInput.addEventListener("change", refreshAll);
   refreshBtn.addEventListener("click", refreshAll);
   searchInput.addEventListener("input", renderCatalog);
+  statusFilter.addEventListener("change", renderRecords);
+  txFilter.addEventListener("input", renderRecords);
   toolSelect.addEventListener("change", function () { selectToolByName(toolSelect.value); });
   dryRunBtn.addEventListener("click", function () { executePlayground(true); });
   liveRunBtn.addEventListener("click", function () { executePlayground(false); });
+  copyCurlBtn.addEventListener("click", copyPlaygroundCurl);
   dialogCancelBtn.addEventListener("click", closeRollbackModal);
   dialogConfirmBtn.addEventListener("click", async function () {
     var targetUrl = state.pendingRollbackUrl;
     var label = state.pendingRollbackLabel;
-    closeRollbackModal();
-    if (!targetUrl) return;
-    var resp = await fetch(targetUrl, { method: "POST", headers: buildHeaders() });
-    var body = await resp.json().catch(function () { return {}; });
-    playgroundOut.textContent = JSON.stringify(body, null, 2);
-    await refreshAll();
-    setStatus("Rollback result for " + label + ": " + (body.status || resp.status), resp.ok ? "success" : "error");
+    if (!targetUrl) {
+      closeRollbackModal();
+      return;
+    }
+    dialogConfirmBtn.setAttribute("aria-busy", "true");
+    try {
+      var resp = await fetch(targetUrl, { method: "POST", headers: buildHeaders() });
+      var body = await resp.json().catch(function () { return {}; });
+      closeRollbackModal();
+      playgroundOut.textContent = JSON.stringify(body, null, 2);
+      await refreshAll();
+      setStatus("Rollback result for " + label + ": " + (body.status || resp.status), resp.ok ? "success" : "error");
+    } finally {
+      dialogConfirmBtn.setAttribute("aria-busy", "false");
+    }
   });
 
   document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape" && (dialog.open || dialog.hasAttribute("open"))) {
-      closeRollbackModal();
+    if (isDialogOpen()) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeRollbackModal();
+        return;
+      }
+      if (ev.key === "Tab") {
+        var focusable = [previewBox, dialogCancelBtn, dialogConfirmBtn];
+        var idx = focusable.indexOf(document.activeElement);
+        ev.preventDefault();
+        if (ev.shiftKey) {
+          focusable[(idx <= 0 ? focusable.length : idx) - 1].focus();
+        } else {
+          focusable[(idx + 1) % focusable.length].focus();
+        }
+      }
       return;
     }
     var active = document.activeElement;

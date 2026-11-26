@@ -1,10 +1,14 @@
-"""Enterprise gateway security: modes, constant-time API-key tenant auth, redaction, and HTTP headers."""
+"""Enterprise gateway security: modes, constant-time API-key tenant auth, rate limiting, redaction, and HTTP headers."""
 
 from __future__ import annotations
 
 import hmac
+import math
 import os
+import threading
+import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn
 
 from starlette.responses import Response
@@ -54,6 +58,79 @@ _CONSOLE_CSP: Final[str] = (
     "form-action 'none'; "
     "frame-ancestors 'none'"
 )
+
+
+@dataclass(slots=True)
+class RateLimitDecision:
+    """Outcome of a per-tenant token-bucket rate limit check."""
+
+    allowed: bool
+    limit: int
+    remaining: int
+    retry_after_seconds: float
+
+
+def _resolve_burst(rps: float, burst: int | None) -> int:
+    if rps <= 0:
+        raise ValueError("rate_limit_rps must be > 0")
+    resolved = max(1, int(math.ceil(rps))) if burst is None else burst
+    if resolved <= 0:
+        raise ValueError("rate_limit_burst must be > 0")
+    return resolved
+
+
+class TenantRateLimiter:
+    """Thread-safe bounded FIFO token-bucket rate limiter isolated per tenant org_id."""
+
+    def __init__(self, rps: float, burst: int | None = None, *, max_orgs: int = 2000) -> None:
+        self.burst = _resolve_burst(rps, burst)
+        self.rps = float(rps)
+        self.max_orgs = max(1, max_orgs)
+        self._lock = threading.RLock()
+        self._buckets: dict[str, tuple[float, float]] = {}
+
+    def _refill_bucket(self, org: str, now: float) -> float:
+        existing = self._buckets.pop(org, None)
+        if existing is None:
+            while len(self._buckets) >= self.max_orgs:
+                self._buckets.pop(next(iter(self._buckets)))
+            return float(self.burst)
+        prev_tokens, prev_time = existing
+        elapsed = max(0.0, now - prev_time)
+        return min(float(self.burst), prev_tokens + elapsed * self.rps)
+
+    def check(self, org_id: str) -> RateLimitDecision:
+        """Consume 1 token for org_id if available or return retry_after_seconds."""
+        org = normalize_org_id(org_id)
+        now = time.monotonic()
+        with self._lock:
+            tokens = self._refill_bucket(org, now)
+            if tokens >= 1.0:
+                remaining_tokens = tokens - 1.0
+                self._buckets[org] = (remaining_tokens, now)
+                return RateLimitDecision(
+                    allowed=True,
+                    limit=self.burst,
+                    remaining=int(remaining_tokens),
+                    retry_after_seconds=0.0,
+                )
+            self._buckets[org] = (tokens, now)
+            wait = round(max(0.05, (1.0 - tokens) / self.rps), 3)
+            return RateLimitDecision(
+                allowed=False,
+                limit=self.burst,
+                remaining=0,
+                retry_after_seconds=wait,
+            )
+
+
+def apply_rate_limit_headers(response: Response, decision: RateLimitDecision) -> Response:
+    """Attach X-RateLimit-Limit, X-RateLimit-Remaining, and conditional Retry-After headers."""
+    response.headers["X-RateLimit-Limit"] = str(decision.limit)
+    response.headers["X-RateLimit-Remaining"] = str(decision.remaining)
+    if not decision.allowed:
+        response.headers["Retry-After"] = str(max(1, int(math.ceil(decision.retry_after_seconds))))
+    return response
 
 
 def _validate_explicit_mode(explicit_mode: str) -> GatewayMode:

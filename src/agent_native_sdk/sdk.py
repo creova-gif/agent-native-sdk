@@ -34,6 +34,7 @@ from agent_native_sdk.console import (
     render_console_html,
 )
 from agent_native_sdk.decorators import get_action_spec
+from agent_native_sdk.diff import build_rollback_preview, compute_payload_diff
 from agent_native_sdk.errors import (
     build_action_error_response,
     build_validation_error_response,
@@ -48,6 +49,7 @@ from agent_native_sdk.models import (
     MCPToolAnnotations,
     MCPToolDefinition,
     MCPToolsManifest,
+    RollbackPreview,
     RollbackResult,
     normalize_org_id,
 )
@@ -56,11 +58,16 @@ from agent_native_sdk.openapi import inspect_api_route
 from agent_native_sdk.rpc import handle_mcp_rpc
 from agent_native_sdk.security import (
     GatewayMode,
+    RateLimitDecision,
+    TenantRateLimiter,
+    apply_rate_limit_headers,
     apply_security_headers,
     authenticate_request_org,
+    redact_sensitive_data,
     resolve_gateway_mode,
 )
 from agent_native_sdk.store import (
+    IdempotencyStore,
     ReservationOutcome,
     SQLiteIdempotencyStore,
     StoredIdempotencyRecord,
@@ -82,6 +89,9 @@ _FILTERED_RESP_HEADERS = frozenset(
         b"x-agent-action",
         b"x-dry-run-executed",
         b"x-agent-transaction-id",
+        b"x-ratelimit-limit",
+        b"x-ratelimit-remaining",
+        b"retry-after",
     }
 )
 
@@ -262,11 +272,11 @@ def _maybe_apply_gateway_headers(path: str, response: Response) -> Response:
 
 
 def _resolve_store(
-    store: SQLiteIdempotencyStore | None,
+    store: IdempotencyStore | None,
     db_path: str,
     dry_run_ttl_seconds: float,
     in_flight_ttl_seconds: float,
-) -> SQLiteIdempotencyStore:
+) -> IdempotencyStore:
     if store is not None:
         return store
     return SQLiteIdempotencyStore(
@@ -274,6 +284,80 @@ def _resolve_store(
         dry_run_ttl_seconds=dry_run_ttl_seconds,
         in_flight_ttl_seconds=in_flight_ttl_seconds,
     )
+
+
+def _resolve_rate_limiter(
+    rate_limit_rps: float | None,
+    rate_limit_burst: int | None,
+) -> TenantRateLimiter | None:
+    if rate_limit_rps is None:
+        return None
+    return TenantRateLimiter(rate_limit_rps, rate_limit_burst)
+
+
+def _build_rate_limit_error(
+    spec: ActionSpec | None,
+    decision: RateLimitDecision,
+) -> AgentErrorResponse:
+    example = spec.example_payload if spec is not None else None
+    return AgentErrorResponse(
+        error_code="RATE_LIMIT_EXCEEDED",
+        message=(
+            f"Tenant rate limit of {decision.limit} burst requests exceeded; "
+            f"retry after {decision.retry_after_seconds}s."
+        ),
+        action_name=spec.name if spec is not None else None,
+        field_hints=[
+            FieldErrorHint(
+                field="headers.X-Org-Id",
+                issue="Per-tenant token bucket exhausted",
+                expected_type=f"<= {decision.limit} burst requests",
+                constraints={
+                    "limit": decision.limit,
+                    "remaining": 0,
+                    "retry_after_seconds": decision.retry_after_seconds,
+                },
+                suggested_fix=f"Wait at least {decision.retry_after_seconds}s before retrying.",
+                example_value=decision.retry_after_seconds,
+            )
+        ],
+        retry_example=example,
+        recovery_suggestion=(
+            f"Respect Retry-After ({decision.retry_after_seconds}s) with exponential backoff and retry."
+        ),
+    )
+
+
+def _attach_optional_rate_headers(response: Response, decision: RateLimitDecision | None) -> Response:
+    return apply_rate_limit_headers(response, decision) if decision is not None else response
+
+
+def _extract_rpc_meta_dict(raw_bytes: bytes) -> dict[str, Any] | None:
+    parsed = _try_parse_raw_dict(raw_bytes)
+    params = parsed.get("params") if isinstance(parsed, dict) else None
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    return meta if isinstance(meta, dict) else None
+
+
+def _extract_rpc_meta_org(raw_bytes: bytes) -> str:
+    meta = _extract_rpc_meta_dict(raw_bytes)
+    raw_org = meta.get("X-Org-Id") if meta is not None else None
+    return normalize_org_id(str(raw_org)) if raw_org is not None else "default"
+
+
+def _resolve_rpc_rate_org(request: AnyRequest, org_id: str, raw_bytes: bytes, has_api_keys: bool) -> str:
+    if has_api_keys or _clean_optional_header(request.headers.get("X-Org-Id")) is not None:
+        return org_id
+    return _extract_rpc_meta_org(raw_bytes)
+
+
+def _resolve_metrics_org(request: AnyRequest, api_keys: dict[str, str] | None) -> str | None:
+    if api_keys is not None:
+        return authenticate_request_org(request, api_keys)
+    query_org = _clean_optional_header(request.query_params.get("org_id"))
+    if query_org is not None:
+        return query_org
+    return _clean_optional_header(request.headers.get("X-Org-Id"))
 
 
 def _copy_api_keys(api_keys: dict[str, str] | None) -> dict[str, str] | None:
@@ -419,28 +503,34 @@ def _build_payload_mismatch_error(
     spec: ActionSpec,
     idempotency_key: str,
     existing: StoredIdempotencyRecord,
+    incoming_payload: dict[str, Any],
 ) -> AgentErrorResponse:
+    diff = compute_payload_diff(existing.request_payload, incoming_payload)
+    changed_fields: list[str] = list(diff["changed_fields"])
+    fields_summary = ", ".join(changed_fields) if changed_fields else "request parameters"
     return AgentErrorResponse(
         error_code="IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
         message=(
             f"Idempotency-Key '{idempotency_key}' was already used with a "
-            f"different request payload on action '{existing.action_name}'."
+            f"different request payload on action '{existing.action_name}' "
+            f"(changed_fields: {fields_summary})."
         ),
         action_name=spec.name,
         field_hints=[
             FieldErrorHint(
                 field="headers.Idempotency-Key",
-                issue="Reused Idempotency-Key with modified parameters",
+                issue=f"Reused Idempotency-Key with modified parameters ({fields_summary})",
                 expected_type="string (unique UUID or deterministic key)",
+                constraints={"diff": diff},
                 suggested_fix=(
-                    "Generate a new Idempotency-Key for this modified payload, "
+                    f"Generate a new Idempotency-Key for modified fields ({fields_summary}), "
                     "or resend the original payload."
                 ),
                 example_value=f"{idempotency_key}-v2",
             )
         ],
-        retry_example=existing.request_payload,
-        recovery_suggestion="Supply a fresh Idempotency-Key header for new mutations.",
+        retry_example=redact_sensitive_data(existing.request_payload),
+        recovery_suggestion="Supply a fresh Idempotency-Key header for new mutations or match original parameters.",
     )
 
 
@@ -496,7 +586,7 @@ def _reservation_conflict_response(
     if outcome.state == "CONFLICT_IN_FLIGHT":
         return 409, _build_in_flight_conflict_error(spec, key_str)
     assert outcome.record is not None
-    return 409, _build_payload_mismatch_error(spec, key_str, outcome.record)
+    return 409, _build_payload_mismatch_error(spec, key_str, outcome.record, validated_payload)
 
 
 def _is_bodyless_status(status_code: int) -> bool:
@@ -693,14 +783,14 @@ class AgentNativeSDK:
         app: FastAPI | None = None,
         *,
         app_name: str = "SaaS Agent API",
-        app_version: str = "0.2.0",
+        app_version: str = "0.3.0",
         base_url: str = "http://localhost:8000",
         description: str = (
             "Agent-First API surface with /llms.txt, MCP tools, X-Dry-Run previews, "
             "idempotency, and compensating rollbacks."
         ),
         db_path: str = ":memory:",
-        store: SQLiteIdempotencyStore | None = None,
+        store: IdempotencyStore | None = None,
         enable_global_rollback: bool = False,
         dry_run_ttl_seconds: float = 900.0,
         in_flight_ttl_seconds: float = 60.0,
@@ -708,6 +798,8 @@ class AgentNativeSDK:
         max_body_bytes: int = 1_048_576,
         mode: GatewayMode | None = None,
         enable_console: bool = True,
+        rate_limit_rps: float | None = None,
+        rate_limit_burst: int | None = None,
     ) -> None:
         self.app_name = app_name
         self.app_version = app_version
@@ -720,7 +812,8 @@ class AgentNativeSDK:
         self.max_body_bytes = max_body_bytes
         self.mode: GatewayMode = resolve_gateway_mode(mode)
         self.enable_console = enable_console
-        self.store = _resolve_store(store, db_path, dry_run_ttl_seconds, in_flight_ttl_seconds)
+        self.rate_limiter: TenantRateLimiter | None = _resolve_rate_limiter(rate_limit_rps, rate_limit_burst)
+        self.store: IdempotencyStore = _resolve_store(store, db_path, dry_run_ttl_seconds, in_flight_ttl_seconds)
         self.telemetry = AgentTelemetry()
         self._actions: dict[str, ActionSpec] = {}
         self._static_routes: dict[tuple[str, str], ActionSpec] = {}
@@ -800,6 +893,13 @@ class AgentNativeSDK:
             include_in_schema=False,
         )
         app.add_api_route(
+            "/mcp/metrics",
+            self._get_metrics_endpoint,
+            methods=["GET"],
+            response_class=PlainTextResponse,
+            include_in_schema=False,
+        )
+        app.add_api_route(
             "/mcp/records",
             self._get_records_endpoint,
             methods=["GET"],
@@ -824,10 +924,24 @@ class AgentNativeSDK:
             include_in_schema=False,
         )
         app.add_api_route(
+            "/mcp/rollback/{idempotency_key}/preview",
+            self._preview_rollback_by_key_endpoint,
+            methods=["GET"],
+            response_model=RollbackPreview,
+            include_in_schema=False,
+        )
+        app.add_api_route(
             "/mcp/rollback/{idempotency_key}",
             self._rollback_by_key_endpoint,
             methods=["POST"],
             response_model=RollbackResult,
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/transactions/{transaction_id}/preview-rollback",
+            self._preview_transaction_rollback_endpoint,
+            methods=["GET"],
+            response_model=RollbackPreview,
             include_in_schema=False,
         )
         app.add_api_route(
@@ -886,6 +1000,12 @@ class AgentNativeSDK:
         diagnostics = self.telemetry.get_diagnostics(org_id)
         return apply_security_headers(JSONResponse(status_code=200, content=diagnostics.model_dump()))
 
+    async def _get_metrics_endpoint(self, request: AnyRequest) -> Response:
+        org_id = _resolve_metrics_org(request, self.api_keys)
+        body = self.telemetry.render_prometheus_metrics(org_id=org_id)
+        resp = PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+        return apply_security_headers(resp)
+
     async def _get_records_endpoint(self, request: AnyRequest) -> Response:
         org_id = authenticate_request_org(request, self.api_keys)
         limit = parse_records_limit(request.query_params.get("limit"))
@@ -904,19 +1024,48 @@ class AgentNativeSDK:
         self.refresh_routes()
         return apply_security_headers(HTMLResponse(content=render_console_html(self)), is_html_console=True)
 
+    def _check_rpc_rate_limit(
+        self,
+        request: AnyRequest,
+        org_id: str,
+        raw_bytes: bytes,
+    ) -> tuple[RateLimitDecision | None, Response | None]:
+        if self.rate_limiter is None:
+            return None, None
+        eff_org = _resolve_rpc_rate_org(request, org_id, raw_bytes, self.api_keys is not None)
+        decision = self.rate_limiter.check(eff_org)
+        if decision.allowed:
+            return decision, None
+        err = _build_rate_limit_error(None, decision)
+        resp = apply_rate_limit_headers(JSONResponse(status_code=429, content=err.model_dump()), decision)
+        return decision, apply_security_headers(resp)
+
     async def _post_mcp_rpc_endpoint(self, request: AnyRequest) -> Response:
-        authenticate_request_org(request, self.api_keys)
+        org_id = authenticate_request_org(request, self.api_keys)
         raw_bytes = await request.body()
         if len(raw_bytes) > self.max_body_bytes:
             err = _build_payload_too_large_error(None, len(raw_bytes), self.max_body_bytes)
             return apply_security_headers(JSONResponse(status_code=413, content=err.model_dump()))
+        decision, rl_err = self._check_rpc_rate_limit(request, org_id, raw_bytes)
+        if rl_err is not None:
+            return rl_err
         resp = await handle_mcp_rpc(self, request)
-        return apply_security_headers(resp)
+        return apply_security_headers(_attach_optional_rate_headers(resp, decision))
+
+    async def _preview_rollback_by_key_endpoint(self, idempotency_key: str, request: AnyRequest) -> Response:
+        org_id = authenticate_request_org(request, self.api_keys)
+        preview = self.preview_rollback(idempotency_key, org_id=org_id)
+        return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
 
     async def _rollback_by_key_endpoint(self, idempotency_key: str, request: AnyRequest) -> Response:
         org_id = authenticate_request_org(request, self.api_keys)
         result = await self.rollback(idempotency_key, org_id=org_id)
         return apply_security_headers(_rollback_http_response(result))
+
+    async def _preview_transaction_rollback_endpoint(self, transaction_id: str, request: AnyRequest) -> Response:
+        org_id = authenticate_request_org(request, self.api_keys)
+        preview = self.preview_transaction_rollback(transaction_id, org_id=org_id)
+        return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
 
     async def _rollback_transaction_endpoint(self, transaction_id: str, request: AnyRequest) -> Response:
         org_id = authenticate_request_org(request, self.api_keys)
@@ -1121,7 +1270,7 @@ class AgentNativeSDK:
         except Exception as exc:
             err = _build_internal_error("DRY_RUN_FAILED", f"Dry-run failed for '{ctx.spec.name}': {exc}", ctx.spec)
             return self._finalize_error_model(ctx, 500, err)
-        self.store.save_dry_run_approval(fingerprint, org_id=ctx.org_id)
+        self.store.record_dry_run_approval(fingerprint, org_id=ctx.org_id)
         resp = JSONResponse(status_code=200, content=preview.model_dump())
         return self._finalize_action_response(ctx, resp)
 
@@ -1170,7 +1319,7 @@ class AgentNativeSDK:
             idempotency_key=ctx.idempotency_key,
             lease_token=outcome.lease_token,
             request_fingerprint=fingerprint,
-            claimed_dry_run_expiry=outcome.claimed_dry_run_expiry,
+            restored_dry_run_expiry=outcome.claimed_dry_run_expiry,
         )
 
     async def _run_snapshot_guarded(
@@ -1208,19 +1357,12 @@ class AgentNativeSDK:
             org_id=ctx.org_id,
             idempotency_key=ctx.idempotency_key,
             lease_token=outcome.lease_token,
-            transaction_id=ctx.transaction_id,
-            action_name=ctx.spec.name,
-            method=request.method,
-            path=request.url.path,
-            request_fingerprint=fingerprint,
-            request_payload=validated_payload,
             pre_state_snapshot=pre_snapshot,
             status_code=response.status_code,
             response_body=parsed_body,
             response_media_type=media_type,
             response_headers=preserved_headers,
             response_raw_bytes=raw_bytes,
-            consume_approval=True,
         )
         rebuilt = _build_live_buffered_response(
             response,
@@ -1332,7 +1474,20 @@ class AgentNativeSDK:
             return self._finalize_error_model(ctx, 422, val_err)
         return await self._dispatch_validated_action(ctx, request, call_next, validated_payload)
 
-    async def _dispatch_after_auth(
+    def _check_action_rate_limit(
+        self,
+        ctx: _ActionContext,
+        request: AnyRequest,
+    ) -> tuple[RateLimitDecision | None, Response | None]:
+        if self.rate_limiter is None or request.url.hostname == "agent-rpc.internal":
+            return None, None
+        decision = self.rate_limiter.check(ctx.org_id)
+        if decision.allowed:
+            return decision, None
+        err = _build_rate_limit_error(ctx.spec, decision)
+        return decision, apply_rate_limit_headers(self._finalize_error_model(ctx, 429, err), decision)
+
+    async def _dispatch_rate_checked(
         self,
         ctx: _ActionContext,
         request: AnyRequest,
@@ -1347,6 +1502,19 @@ class AgentNativeSDK:
             request.state.agent_raw_body = _try_parse_raw_dict(raw_bytes)
             return await self._handle_readonly_request(ctx, request, call_next)
         return await self._validate_and_dispatch_action(ctx, request, call_next, path_params, raw_bytes)
+
+    async def _dispatch_after_auth(
+        self,
+        ctx: _ActionContext,
+        request: AnyRequest,
+        call_next: Callable[[AnyRequest], Awaitable[Response]],
+        path_params: dict[str, str],
+    ) -> Response:
+        decision, rl_err_resp = self._check_action_rate_limit(ctx, request)
+        if rl_err_resp is not None:
+            return rl_err_resp
+        resp = await self._dispatch_rate_checked(ctx, request, call_next, path_params)
+        return _attach_optional_rate_headers(resp, decision)
 
     async def _agent_native_middleware(
         self,
@@ -1466,6 +1634,20 @@ class AgentNativeSDK:
                 transaction_id=transaction_id,
             )
 
+    def preview_rollback(self, idempotency_key: str, org_id: str = "default") -> RollbackPreview:
+        """Build a non-destructive rollback preview for a single Idempotency-Key."""
+        org = normalize_org_id(org_id)
+        self.refresh_routes()
+        records = self._load_single_rollback_records(org, idempotency_key)
+        return build_rollback_preview(org, records, self._actions, idempotency_key=idempotency_key)
+
+    def preview_transaction_rollback(self, transaction_id: str, org_id: str = "default") -> RollbackPreview:
+        """Build a non-destructive LIFO rollback preview for a multi-step transaction."""
+        org = normalize_org_id(org_id)
+        self.refresh_routes()
+        records = self.store.get_transaction_records(transaction_id, org_id=org)
+        return build_rollback_preview(org, records, self._actions, transaction_id=transaction_id)
+
     async def rollback(self, idempotency_key: str, org_id: str = "default") -> RollbackResult:
         """Roll back a single committed mutation by Idempotency-Key for the given tenant."""
         org = normalize_org_id(org_id)
@@ -1512,8 +1694,13 @@ class AgentNativeSDK:
             app_name=self.app_name,
             app_version=self.app_version,
             base_url=self.base_url,
+            rollback_endpoint="/mcp/rollback/{idempotency_key}",
+            rollback_preview_endpoint="/mcp/rollback/{idempotency_key}/preview",
+            transaction_rollback_endpoint="/mcp/transactions/{transaction_id}/rollback",
+            transaction_rollback_preview_endpoint="/mcp/transactions/{transaction_id}/preview-rollback",
             rpc_endpoint="/mcp/rpc",
             diagnostics_endpoint="/mcp/diagnostics",
+            metrics_endpoint="/mcp/metrics",
             console_endpoint="/mcp/console" if self.enable_console else None,
             global_rollback_endpoint="/mcp/rollback-all" if self.enable_global_rollback else None,
             tools=tools,
@@ -1529,12 +1716,13 @@ class AgentNativeSDK:
             "",
             "## Agent Interaction Protocol",
             (
-                f"- **MCP Tool Schema & JSON-RPC:** `{self.base_url}/mcp/tools.json` "
-                f"| `POST {self.base_url}/mcp/rpc` | `GET {self.base_url}/mcp/diagnostics`"
+                f"- **MCP Tool Schema, JSON-RPC & Metrics:** `{self.base_url}/mcp/tools.json` "
+                f"| `POST {self.base_url}/mcp/rpc` | `GET {self.base_url}/mcp/diagnostics` "
+                f"| `GET {self.base_url}/mcp/metrics`"
             ),
             (
                 "- **Tenant Isolation (`X-Org-Id: <org_id>`):** Scope dry-run approvals, "
-                "idempotency, diagnostics, and rollbacks per tenant (defaults to `default`)."
+                "idempotency, rate limits, diagnostics, and rollbacks per tenant (defaults to `default`)."
             ),
             (
                 "- **Dry-Run Previews (`X-Dry-Run: true`):** Validate inputs and inspect "
@@ -1542,17 +1730,19 @@ class AgentNativeSDK:
             ),
             (
                 "- **Idempotency (`Idempotency-Key: <uuid>`):** Attach `Idempotency-Key` on "
-                "mutating requests for safe retries and single-action rollback "
+                "mutating requests for safe retries, non-destructive preview "
+                "(`GET /mcp/rollback/{idempotency_key}/preview`), and single-action rollback "
                 "(`POST /mcp/rollback/{idempotency_key}`)."
             ),
             (
                 "- **Multi-Step Transactions (`X-Agent-Transaction-Id: <tx_id>`):** Group "
-                "multi-step mutations and rollback in LIFO order via "
+                "multi-step mutations, preview LIFO impact via "
+                "`GET /mcp/transactions/{transaction_id}/preview-rollback`, and rollback via "
                 f"`POST /mcp/transactions/{{transaction_id}}/rollback`{global_rb_note}."
             ),
             (
-                "- **Self-Correcting Errors:** Validation (`422`) and domain (`400`/`409`) "
-                "errors return `field_hints` and `retry_example` so you can fix parameters "
+                "- **Self-Correcting Errors:** Validation (`422`), rate-limit (`429`), and domain (`400`/`409`) "
+                "errors return `field_hints` and redacted `retry_example` payloads so you can fix parameters "
                 "in a single retry."
             ),
             "",

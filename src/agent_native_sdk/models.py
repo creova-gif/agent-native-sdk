@@ -78,6 +78,34 @@ class RollbackResult(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class RollbackPreviewStep(BaseModel):
+    """Single mutation step included in a non-destructive rollback preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str
+    action_name: str
+    method: str
+    path: str
+    reversible: bool
+    pre_state_snapshot: dict[str, Any]
+
+
+class RollbackPreview(BaseModel):
+    """Non-destructive dry-run preview of single-key or LIFO transaction rollback impact."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    org_id: str
+    idempotency_key: str | None = None
+    transaction_id: str | None = None
+    would_rollback_count: int
+    reversible: bool
+    lifo_actions: list[str] = Field(default_factory=list)
+    steps: list[RollbackPreviewStep] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class MCPToolAnnotations(BaseModel):
     """MCP 2025+ tool behavior annotations."""
 
@@ -115,13 +143,16 @@ class MCPToolsManifest(BaseModel):
 
     schema_version: str = "2025-03-26"
     app_name: str
-    app_version: str
+    app_version: str = "0.3.0"
     base_url: str
     llms_txt_url: str = "/llms.txt"
     rollback_endpoint: str = "/mcp/rollback/{idempotency_key}"
+    rollback_preview_endpoint: str = "/mcp/rollback/{idempotency_key}/preview"
     transaction_rollback_endpoint: str = "/mcp/transactions/{transaction_id}/rollback"
+    transaction_rollback_preview_endpoint: str = "/mcp/transactions/{transaction_id}/preview-rollback"
     rpc_endpoint: str = "/mcp/rpc"
     diagnostics_endpoint: str = "/mcp/diagnostics"
+    metrics_endpoint: str = "/mcp/metrics"
     console_endpoint: str | None = "/mcp/console"
     global_rollback_endpoint: str | None = None
     tools: list[MCPToolDefinition]
