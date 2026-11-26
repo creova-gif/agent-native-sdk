@@ -1,0 +1,17 @@
+{
+  "name": "@agent-native-sdk/typescript",
+  "version": "0.2.0",
+  "description": "TypeScript (Zod/Next.js) SDK for AgentNativeSDK — generating /llms.txt, MCP schemas, X-Dry-Run previews, idempotency, and compensating rollbacks",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types test/sdk.test.ts"
+  },
+  "license": "MIT"
+}
