@@ -1,0 +1,180 @@
+"""Enterprise gateway security: modes, constant-time API-key tenant auth, redaction, and HTTP headers."""
+
+from __future__ import annotations
+
+import hmac
+import os
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn
+
+from starlette.responses import Response
+
+from agent_native_sdk.models import AgentActionError, normalize_org_id
+
+if TYPE_CHECKING:
+    from fastapi import Request
+
+    AnyRequest = Request[Any]
+else:
+    from fastapi import Request as AnyRequest
+
+GatewayMode = Literal["enforcing", "shadow", "disabled"]
+
+_VALID_MODES: Final[dict[str, GatewayMode]] = {
+    "enforcing": "enforcing",
+    "shadow": "shadow",
+    "disabled": "disabled",
+}
+
+_SENSITIVE_KEY_PARTS: Final[tuple[str, ...]] = (
+    "password",
+    "passwd",
+    "secret",
+    "api_key",
+    "apikey",
+    "access_token",
+    "refresh_token",
+    "auth_token",
+    "id_token",
+    "authorization",
+    "cookie",
+    "private_key",
+    "ssn",
+    "credit_card",
+    "cvv",
+)
+
+_CONSOLE_CSP: Final[str] = (
+    "default-src 'none'; "
+    "style-src 'unsafe-inline'; "
+    "script-src 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "img-src 'self' data:; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+
+
+def _validate_explicit_mode(explicit_mode: str) -> GatewayMode:
+    cleaned = explicit_mode.strip().lower()
+    resolved = _VALID_MODES.get(cleaned)
+    if resolved is None:
+        raise ValueError(
+            f"Invalid gateway mode {explicit_mode!r}; expected 'enforcing', 'shadow', or 'disabled'."
+        )
+    return resolved
+
+
+def resolve_gateway_mode(explicit_mode: GatewayMode | None = None) -> GatewayMode:
+    """Resolve explicit gateway mode or fall back to AGENT_SDK_MODE environment variable."""
+    if explicit_mode is not None:
+        return _validate_explicit_mode(explicit_mode)
+    env_raw = os.environ.get("AGENT_SDK_MODE", "enforcing").strip().lower()
+    return _VALID_MODES.get(env_raw, "enforcing")
+
+
+def _extract_bearer_token(auth_header: str | None) -> str | None:
+    if not auth_header:
+        return None
+    stripped = auth_header.strip()
+    if stripped[:7].lower() != "bearer ":
+        return None
+    candidate = stripped[7:].strip()
+    return candidate if candidate else None
+
+
+def _extract_api_token(headers: Mapping[str, str]) -> str | None:
+    bearer = _extract_bearer_token(headers.get("Authorization"))
+    if bearer is not None:
+        return bearer
+    raw_key = headers.get("X-API-Key")
+    if raw_key is None:
+        return None
+    cleaned = raw_key.strip()
+    return cleaned if cleaned else None
+
+
+def _match_api_key_org(token: str, api_keys: Mapping[str, str]) -> str | None:
+    token_bytes = token.encode("utf-8")
+    matched_org: str | None = None
+    for configured_key, org_value in api_keys.items():
+        if hmac.compare_digest(token_bytes, configured_key.encode("utf-8")):
+            matched_org = org_value
+    return normalize_org_id(matched_org) if matched_org is not None else None
+
+
+def _raise_authentication_required() -> NoReturn:
+    raise AgentActionError(
+        "Valid Bearer token or X-API-Key is required.",
+        error_code="AUTHENTICATION_REQUIRED",
+        status_code=401,
+        recovery_suggestion="Supply a valid Authorization: Bearer <token> or X-API-Key header.",
+    )
+
+
+def _verify_org_header_match(raw_org_header: str | None, bound_org: str) -> None:
+    if raw_org_header is None or not raw_org_header.strip():
+        return
+    if normalize_org_id(raw_org_header) != bound_org:
+        raise AgentActionError(
+            f"X-Org-Id header does not match authenticated tenant '{bound_org}'.",
+            error_code="TENANT_MISMATCH",
+            status_code=403,
+            recovery_suggestion="Omit X-Org-Id or match the tenant bound to your API key.",
+        )
+
+
+def authenticate_request_org(
+    request: AnyRequest,
+    api_keys: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve and verify tenant org_id via constant-time API-key binding when configured."""
+    if api_keys is None:
+        return normalize_org_id(request.headers.get("X-Org-Id"))
+    token = _extract_api_token(request.headers)
+    if token is None:
+        _raise_authentication_required()
+    bound_org = _match_api_key_org(token, api_keys)
+    if bound_org is None:
+        _raise_authentication_required()
+    _verify_org_header_match(request.headers.get("X-Org-Id"), bound_org)
+    return bound_org
+
+
+def _is_sensitive_key(key: Any) -> bool:
+    lowered = str(key).lower()
+    return any(part in lowered for part in _SENSITIVE_KEY_PARTS)
+
+
+def _redact_dict(mapping: dict[Any, Any], depth: int) -> dict[Any, Any]:
+    return {
+        k: "[REDACTED]" if _is_sensitive_key(k) else redact_sensitive_data(v, _depth=depth + 1)
+        for k, v in mapping.items()
+    }
+
+
+def _redact_list(items: list[Any], depth: int) -> list[Any]:
+    return [redact_sensitive_data(item, _depth=depth + 1) for item in items]
+
+
+def redact_sensitive_data(value: Any, *, _depth: int = 0) -> Any:
+    """Recursively redact sensitive dictionary fields up to depth 6 without mutating input."""
+    if _depth > 6:
+        return value
+    if isinstance(value, dict):
+        return _redact_dict(value, _depth)
+    if isinstance(value, list):
+        return _redact_list(value, _depth)
+    return value
+
+
+def apply_security_headers(response: Response, *, is_html_console: bool = False) -> Response:
+    """Attach enterprise HTTP security and cache-prevention headers to gateway responses."""
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    if is_html_console:
+        response.headers["Content-Security-Policy"] = _CONSOLE_CSP
+    return response

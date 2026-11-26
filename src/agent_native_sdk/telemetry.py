@@ -1,0 +1,187 @@
+"""Tenant-scoped diagnostics counters, W3C traceparent extraction, and structured JSON telemetry."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from agent_native_sdk.models import MCPDiagnosticsResponse, normalize_org_id
+
+logger = logging.getLogger("agent_native_sdk")
+
+_TRACEPARENT_RE = re.compile(r"^00-([0-9a-fA-F]{32})-[0-9a-fA-F]{16}-[0-9a-fA-F]{2}$")
+_VALIDATION_ERROR_CODES = frozenset({"INVALID_JSON_BODY", "SCHEMA_VALIDATION_FAILED"})
+
+
+@dataclass(slots=True)
+class _OrgCounters:
+    total_requests: int = 0
+    dry_runs: int = 0
+    idempotent_replays: int = 0
+    validation_errors: int = 0
+    self_healed_count: int = 0
+    rollbacks: int = 0
+
+
+def extract_trace_id(traceparent: str | None) -> str:
+    """Extract the 32-hex trace_id from a W3C traceparent header or generate a fresh UUIDv4 hex."""
+    if traceparent:
+        match = _TRACEPARENT_RE.match(traceparent.strip())
+        if match is not None and match.group(1).lower() != "0" * 32:
+            return match.group(1).lower()
+    return uuid.uuid4().hex
+
+
+def _set_bounded_fifo(mapping: dict[Any, Any], key: Any, value: Any, limit: int) -> None:
+    if limit <= 0:
+        return
+    mapping.pop(key, None)
+    while len(mapping) >= limit:
+        mapping.pop(next(iter(mapping)))
+    mapping[key] = value
+
+
+def _resolve_mode(is_dry_run: bool, replayed: bool) -> str:
+    if is_dry_run:
+        return "dry_run"
+    if replayed:
+        return "replay"
+    return "live"
+
+
+def _increment_request_counters(
+    counters: _OrgCounters,
+    *,
+    is_dry_run: bool,
+    replayed: bool,
+    error_code: str | None,
+) -> None:
+    counters.total_requests += 1
+    if is_dry_run:
+        counters.dry_runs += 1
+    if replayed:
+        counters.idempotent_replays += 1
+    if error_code in _VALIDATION_ERROR_CODES:
+        counters.validation_errors += 1
+
+
+class AgentTelemetry:
+    """Thread-safe bounded FIFO telemetry collector and structured JSON event logger."""
+
+    def __init__(
+        self,
+        *,
+        max_orgs: int = 1000,
+        max_pending_correlations: int = 4096,
+    ) -> None:
+        self._max_orgs = max_orgs
+        self._max_pending_correlations = max_pending_correlations
+        self._lock = threading.RLock()
+        self._org_metrics: dict[str, _OrgCounters] = {}
+        self._pending_correlations: dict[tuple[str, str, str], bool] = {}
+
+    def _touch_org_counters(self, org: str) -> _OrgCounters:
+        counters = self._org_metrics.get(org) or _OrgCounters()
+        _set_bounded_fifo(self._org_metrics, org, counters, self._max_orgs)
+        return counters
+
+    def _update_self_healed(
+        self,
+        corr_key: tuple[str, str, str],
+        counters: _OrgCounters,
+        *,
+        status_code: int,
+        is_agent_error: bool,
+    ) -> None:
+        if 400 <= status_code < 500 and is_agent_error:
+            _set_bounded_fifo(
+                self._pending_correlations,
+                corr_key,
+                True,
+                self._max_pending_correlations,
+            )
+        elif 200 <= status_code < 300 and self._pending_correlations.pop(corr_key, False):
+            counters.self_healed_count += 1
+
+    def record_action(
+        self,
+        *,
+        trace_id: str,
+        org_id: str,
+        transaction_id: str | None,
+        action_name: str,
+        status_code: int,
+        error_code: str | None = None,
+        is_dry_run: bool = False,
+        replayed: bool = False,
+        is_agent_error: bool = False,
+        latency_ms: float = 0.0,
+    ) -> None:
+        """Record action counters, evaluate 4xx->2xx self-healing, and emit structured JSON telemetry."""
+        org = normalize_org_id(org_id)
+        corr_key = (org, transaction_id or "", action_name)
+        effective_agent_error = is_agent_error or error_code is not None
+        with self._lock:
+            counters = self._touch_org_counters(org)
+            _increment_request_counters(
+                counters,
+                is_dry_run=is_dry_run,
+                replayed=replayed,
+                error_code=error_code,
+            )
+            self._update_self_healed(
+                corr_key,
+                counters,
+                status_code=status_code,
+                is_agent_error=effective_agent_error,
+            )
+        log_event = {
+            "action_name": action_name,
+            "error_code": error_code,
+            "latency_ms": round(latency_ms, 3),
+            "mode": _resolve_mode(is_dry_run, replayed),
+            "org_id": org,
+            "status_code": status_code,
+            "trace_id": trace_id,
+            "transaction_id": transaction_id,
+        }
+        logger.info(json.dumps(log_event, sort_keys=True))
+
+    def record_rollbacks(self, org_id: str, count: int) -> None:
+        """Increment rolled-back action count for the normalized tenant."""
+        if count <= 0:
+            return
+        org = normalize_org_id(org_id)
+        with self._lock:
+            counters = self._touch_org_counters(org)
+            counters.rollbacks += count
+
+    def get_diagnostics(self, org_id: str = "default") -> MCPDiagnosticsResponse:
+        """Return a read-only diagnostics snapshot without mutating or evicting the org FIFO map."""
+        org = normalize_org_id(org_id)
+        with self._lock:
+            counters = self._org_metrics.get(org)
+            if counters is None:
+                return MCPDiagnosticsResponse(
+                    org_id=org,
+                    total_requests=0,
+                    dry_runs=0,
+                    idempotent_replays=0,
+                    validation_errors=0,
+                    self_healed_count=0,
+                    rollbacks=0,
+                )
+            return MCPDiagnosticsResponse(
+                org_id=org,
+                total_requests=counters.total_requests,
+                dry_runs=counters.dry_runs,
+                idempotent_replays=counters.idempotent_replays,
+                validation_errors=counters.validation_errors,
+                self_healed_count=counters.self_healed_count,
+                rollbacks=counters.rollbacks,
+            )
