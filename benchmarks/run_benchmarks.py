@@ -1,0 +1,296 @@
+"""Reproducible latency, concurrency, and 10-task CRM evaluation benchmark suite."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import platform
+import statistics
+import sys
+import time
+from dataclasses import asdict, dataclass
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from pydantic import BaseModel, ConfigDict, Field
+
+from agent_native_sdk import AgentNativeSDK, agent_action
+from agent_native_sdk.eval_harness import run_crm_10_task_benchmark
+
+
+class BenchPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sku: str = Field(..., min_length=2)
+    qty: int = Field(..., gt=0, le=10_000)
+
+
+@dataclass(slots=True)
+class LatencyDistribution:
+    operation: str
+    samples: int
+    p50_ms: float
+    p95_ms: float
+    p99_ms: float
+    mean_ms: float
+
+
+@dataclass(slots=True)
+class BurstLoadSummary:
+    concurrent_requests: int
+    tenants: int
+    unique_executions: int
+    replayed_responses: int
+    error_count: int
+    wall_time_ms: float
+    throughput_rps: float
+
+
+@dataclass(slots=True)
+class FullBenchmarkReport:
+    runtime: str
+    platform: str
+    crm_completion_rate: float
+    raw_rest_completion_rate: float
+    token_reduction_pct: float
+    retry_reduction_pct: float
+    rollback_restored_exact_state: bool
+    crm_suite_median_ms: float
+    gateway_overhead_p50_ms: float
+    gateway_overhead_p95_ms: float
+    latencies: list[LatencyDistribution]
+    burst_load: BurstLoadSummary
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    idx = min(len(sorted_vals) - 1, max(0, int(round((pct / 100.0) * (len(sorted_vals) - 1)))))
+    return round(sorted_vals[idx], 4)
+
+
+def _summarize(name: str, samples_ms: list[float]) -> LatencyDistribution:
+    ordered = sorted(samples_ms)
+    return LatencyDistribution(
+        operation=name,
+        samples=len(ordered),
+        p50_ms=_percentile(ordered, 50.0),
+        p95_ms=_percentile(ordered, 95.0),
+        p99_ms=_percentile(ordered, 99.0),
+        mean_ms=round(statistics.fmean(ordered), 4),
+    )
+
+
+async def _run_latency_and_burst_benchmarks(iterations: int = 200, warmup: int = 40) -> tuple[list[LatencyDistribution], BurstLoadSummary]:
+    state: dict[str, int] = {"invocations": 0}
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="BenchGateway")
+
+    @app.post("/raw/orders")
+    async def raw_order(body: BenchPayload) -> dict[str, Any]:
+        return {"sku": body.sku, "qty": body.qty}
+
+    @app.post("/agent/orders")
+    @agent_action(
+        name="create_order",
+        description="Create inventory order with dry-run, idempotency, and rollback.",
+        snapshot_fn=lambda payload: {"sku": payload["sku"]},
+        rollback_fn=lambda payload, _snap, _resp: {"rolled_back": payload["sku"]},
+    )
+    async def agent_order(body: BenchPayload) -> dict[str, Any]:
+        state["invocations"] += 1
+        return {"sku": body.sku, "qty": body.qty, "seq": state["invocations"]}
+
+    sdk.mount(app)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+
+    raw_samples: list[float] = []
+    dry_samples: list[float] = []
+    commit_samples: list[float] = []
+    replay_samples: list[float] = []
+    rpc_samples: list[float] = []
+
+    payload = {"sku": "SKU-900", "qty": 5}
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://bench.local") as client:
+        await client.post("/agent/orders", json=payload, headers={"Idempotency-Key": "seed_replay_key"})
+
+        for idx in range(warmup + iterations):
+            t0 = time.perf_counter()
+            r_raw = await client.post("/raw/orders", json=payload)
+            dt_raw = (time.perf_counter() - t0) * 1000.0
+            assert r_raw.status_code == 200
+
+            t0 = time.perf_counter()
+            r_dry = await client.post("/agent/orders", json=payload, headers={"X-Dry-Run": "true"})
+            dt_dry = (time.perf_counter() - t0) * 1000.0
+            assert r_dry.status_code == 200
+
+            t0 = time.perf_counter()
+            r_commit = await client.post(
+                "/agent/orders",
+                json=payload,
+                headers={"Idempotency-Key": f"bench_live_{idx}", "X-Org-Id": "org_bench"},
+            )
+            dt_commit = (time.perf_counter() - t0) * 1000.0
+            assert r_commit.status_code == 200
+
+            t0 = time.perf_counter()
+            r_replay = await client.post(
+                "/agent/orders",
+                json=payload,
+                headers={"Idempotency-Key": "seed_replay_key"},
+            )
+            dt_replay = (time.perf_counter() - t0) * 1000.0
+            assert r_replay.status_code == 200
+
+            t0 = time.perf_counter()
+            r_rpc = await client.post(
+                "/mcp/rpc",
+                headers={"X-Org-Id": "org_bench"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": idx + 1,
+                    "method": "tools/call",
+                    "params": {"name": "create_order", "arguments": payload},
+                },
+            )
+            dt_rpc = (time.perf_counter() - t0) * 1000.0
+            assert r_rpc.status_code == 200
+
+            if idx >= warmup:
+                raw_samples.append(dt_raw)
+                dry_samples.append(dt_dry)
+                commit_samples.append(dt_commit)
+                replay_samples.append(dt_replay)
+                rpc_samples.append(dt_rpc)
+
+        state["invocations"] = 0
+        sdk.store.clear()
+        burst_count = 100
+        tenant_count = 10
+
+        async def _burst_call(call_idx: int) -> httpx.Response:
+            org = f"org_{call_idx % tenant_count}"
+            idem = f"burst_key_{call_idx % 20}"
+            return await client.post(
+                "/agent/orders",
+                json={"sku": f"SKU-{call_idx % 20:02d}", "qty": (call_idx % 20) + 1},
+                headers={"X-Org-Id": org, "Idempotency-Key": idem},
+            )
+
+        t_burst = time.perf_counter()
+        responses = await asyncio.gather(*(_burst_call(i) for i in range(burst_count)))
+        burst_ms = (time.perf_counter() - t_burst) * 1000.0
+
+    errors = sum(1 for r in responses if r.status_code != 200)
+    replays = sum(1 for r in responses if r.headers.get("X-Idempotent-Replay") == "true")
+    uniques = sum(1 for r in responses if r.headers.get("X-Idempotent-Replay") == "false")
+    await sdk.aclose()
+
+    distributions = [
+        _summarize("raw_fastapi_post", raw_samples),
+        _summarize("sdk_dry_run_preview", dry_samples),
+        _summarize("sdk_live_idempotent_commit", commit_samples),
+        _summarize("sdk_idempotent_replay", replay_samples),
+        _summarize("sdk_mcp_jsonrpc_tools_call", rpc_samples),
+    ]
+    burst = BurstLoadSummary(
+        concurrent_requests=burst_count,
+        tenants=tenant_count,
+        unique_executions=uniques,
+        replayed_responses=replays,
+        error_count=errors,
+        wall_time_ms=round(burst_ms, 3),
+        throughput_rps=round((burst_count / max(burst_ms / 1000.0, 1e-6)), 1),
+    )
+    return distributions, burst
+
+
+def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
+    crm_times: list[float] = []
+    crm_res = run_crm_10_task_benchmark()
+    for _ in range(5):
+        t0 = time.perf_counter()
+        crm_res = run_crm_10_task_benchmark()
+        crm_times.append((time.perf_counter() - t0) * 1000.0)
+
+    latencies, burst = asyncio.run(_run_latency_and_burst_benchmarks(iterations=iterations))
+    raw_dist = latencies[0]
+    commit_dist = latencies[2]
+
+    return FullBenchmarkReport(
+        runtime=f"Python {platform.python_version()}",
+        platform=f"{platform.system()} {platform.machine()}",
+        crm_completion_rate=crm_res.sdk_completion_rate,
+        raw_rest_completion_rate=crm_res.raw_rest_completion_rate,
+        token_reduction_pct=crm_res.token_reduction_pct,
+        retry_reduction_pct=crm_res.retry_reduction_pct,
+        rollback_restored_exact_state=crm_res.rollback_restored_exact_state,
+        crm_suite_median_ms=round(statistics.median(crm_times), 3),
+        gateway_overhead_p50_ms=round(max(0.0, commit_dist.p50_ms - raw_dist.p50_ms), 4),
+        gateway_overhead_p95_ms=round(max(0.0, commit_dist.p95_ms - raw_dist.p95_ms), 4),
+        latencies=latencies,
+        burst_load=burst,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run AgentNativeSDK reproducible benchmarks.")
+    parser.add_argument("--iterations", type=int, default=200, help="Timed samples per operation")
+    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON report")
+    parser.add_argument("--check", action="store_true", help="Enforce SLO acceptance thresholds")
+    args = parser.parse_args()
+
+    report = run_all_benchmarks(iterations=args.iterations)
+    if args.json:
+        print(json.dumps(asdict(report), indent=2, sort_keys=True))
+    else:
+        print(f"AgentNativeSDK Benchmark Report ({report.runtime} on {report.platform})")
+        print(
+            f"  10-Task CRM Eval: {report.crm_completion_rate * 100:.1f}% completion "
+            f"(vs {report.raw_rest_completion_rate * 100:.1f}% raw REST) | "
+            f"-{report.token_reduction_pct:.2f}% tokens | -{report.retry_reduction_pct:.2f}% retries | "
+            f"exact_restore={report.rollback_restored_exact_state} | median={report.crm_suite_median_ms:.2f}ms"
+        )
+        for dist in report.latencies:
+            print(
+                f"  {dist.operation:<28} p50={dist.p50_ms:.3f}ms  "
+                f"p95={dist.p95_ms:.3f}ms  p99={dist.p99_ms:.3f}ms  (n={dist.samples})"
+            )
+        print(
+            f"  Gateway Commit Overhead:     p50={report.gateway_overhead_p50_ms:.3f}ms  "
+            f"p95={report.gateway_overhead_p95_ms:.3f}ms"
+        )
+        print(
+            f"  100-Req Burst (10 tenants):  {report.burst_load.throughput_rps:.1f} req/s | "
+            f"unique={report.burst_load.unique_executions} | replays={report.burst_load.replayed_responses} | "
+            f"errors={report.burst_load.error_count}"
+        )
+
+    if args.check:
+        failures: list[str] = []
+        if report.crm_completion_rate < 0.95:
+            failures.append(f"crm_completion_rate {report.crm_completion_rate} < 0.95")
+        if report.token_reduction_pct < 50.0:
+            failures.append(f"token_reduction_pct {report.token_reduction_pct} < 50.0")
+        if report.retry_reduction_pct < 50.0:
+            failures.append(f"retry_reduction_pct {report.retry_reduction_pct} < 50.0")
+        if not report.rollback_restored_exact_state:
+            failures.append("rollback_restored_exact_state is False")
+        if report.gateway_overhead_p95_ms >= 15.0:
+            failures.append(f"gateway_overhead_p95_ms {report.gateway_overhead_p95_ms} >= 15.0ms")
+        if report.burst_load.error_count != 0 or report.burst_load.unique_executions != 20:
+            failures.append(
+                f"burst_load errors={report.burst_load.error_count}, uniques={report.burst_load.unique_executions} (expected 20)"
+            )
+        if failures:
+            sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
