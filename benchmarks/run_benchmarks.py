@@ -1,4 +1,4 @@
-"""Reproducible latency, concurrency, and 10-task CRM evaluation benchmark suite."""
+"""Reproducible latency, multi-store comparison, concurrency, and 10-task CRM evaluation benchmark suite."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import httpx
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from agent_native_sdk import AgentNativeSDK, agent_action
+from agent_native_sdk import AgentNativeSDK, InMemoryIdempotencyStore, agent_action
 from agent_native_sdk.eval_harness import run_crm_10_task_benchmark
 
 
@@ -60,6 +60,7 @@ class FullBenchmarkReport:
     crm_suite_median_ms: float
     gateway_overhead_p50_ms: float
     gateway_overhead_p95_ms: float
+    inmemory_overhead_p50_ms: float
     latencies: list[LatencyDistribution]
     burst_load: BurstLoadSummary
 
@@ -83,10 +84,19 @@ def _summarize(name: str, samples_ms: list[float]) -> LatencyDistribution:
     )
 
 
-async def _run_latency_and_burst_benchmarks(iterations: int = 200, warmup: int = 40) -> tuple[list[LatencyDistribution], BurstLoadSummary]:
+async def _run_latency_and_burst_benchmarks(
+    iterations: int = 200,
+    warmup: int = 40,
+) -> tuple[list[LatencyDistribution], BurstLoadSummary]:
     state: dict[str, int] = {"invocations": 0}
     app = FastAPI()
-    sdk = AgentNativeSDK(app_name="BenchGateway")
+    sdk = AgentNativeSDK(app_name="BenchGateway", rate_limit_rps=50_000.0, rate_limit_burst=50_000)
+
+    mem_app = FastAPI()
+    mem_sdk = AgentNativeSDK(
+        app_name="BenchInMemoryGateway",
+        store=InMemoryIdempotencyStore(max_records=10_000, max_approvals=10_000),
+    )
 
     @app.post("/raw/orders")
     async def raw_order(body: BenchPayload) -> dict[str, Any]:
@@ -103,19 +113,40 @@ async def _run_latency_and_burst_benchmarks(iterations: int = 200, warmup: int =
         state["invocations"] += 1
         return {"sku": body.sku, "qty": body.qty, "seq": state["invocations"]}
 
+    @mem_app.post("/agent/orders")
+    @agent_action(
+        name="create_order_mem",
+        description="In-memory store benchmark endpoint.",
+        snapshot_fn=lambda payload: {"sku": payload["sku"]},
+        rollback_fn=lambda payload, _snap, _resp: {"rolled_back": payload["sku"]},
+    )
+    async def mem_agent_order(body: BenchPayload) -> dict[str, Any]:
+        return {"sku": body.sku, "qty": body.qty}
+
     sdk.mount(app)
+    mem_sdk.mount(mem_app)
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    mem_transport = httpx.ASGITransport(app=mem_app, raise_app_exceptions=False)
 
     raw_samples: list[float] = []
     dry_samples: list[float] = []
     commit_samples: list[float] = []
+    mem_commit_samples: list[float] = []
     replay_samples: list[float] = []
+    preview_samples: list[float] = []
     rpc_samples: list[float] = []
 
     payload = {"sku": "SKU-900", "qty": 5}
 
-    async with httpx.AsyncClient(transport=transport, base_url="http://bench.local") as client:
-        await client.post("/agent/orders", json=payload, headers={"Idempotency-Key": "seed_replay_key"})
+    async with (
+        httpx.AsyncClient(transport=transport, base_url="http://bench.local") as client,
+        httpx.AsyncClient(transport=mem_transport, base_url="http://mem.local") as mem_client,
+    ):
+        await client.post(
+            "/agent/orders",
+            json=payload,
+            headers={"Idempotency-Key": "seed_replay_key", "X-Agent-Transaction-Id": "seed_tx"},
+        )
 
         for idx in range(warmup + iterations):
             t0 = time.perf_counter()
@@ -138,6 +169,15 @@ async def _run_latency_and_burst_benchmarks(iterations: int = 200, warmup: int =
             assert r_commit.status_code == 200
 
             t0 = time.perf_counter()
+            r_mem = await mem_client.post(
+                "/agent/orders",
+                json=payload,
+                headers={"Idempotency-Key": f"mem_live_{idx}", "X-Org-Id": "org_bench"},
+            )
+            dt_mem = (time.perf_counter() - t0) * 1000.0
+            assert r_mem.status_code == 200
+
+            t0 = time.perf_counter()
             r_replay = await client.post(
                 "/agent/orders",
                 json=payload,
@@ -145,6 +185,11 @@ async def _run_latency_and_burst_benchmarks(iterations: int = 200, warmup: int =
             )
             dt_replay = (time.perf_counter() - t0) * 1000.0
             assert r_replay.status_code == 200
+
+            t0 = time.perf_counter()
+            r_pv = await client.get("/mcp/transactions/seed_tx/preview-rollback")
+            dt_pv = (time.perf_counter() - t0) * 1000.0
+            assert r_pv.status_code == 200
 
             t0 = time.perf_counter()
             r_rpc = await client.post(
@@ -164,7 +209,9 @@ async def _run_latency_and_burst_benchmarks(iterations: int = 200, warmup: int =
                 raw_samples.append(dt_raw)
                 dry_samples.append(dt_dry)
                 commit_samples.append(dt_commit)
+                mem_commit_samples.append(dt_mem)
                 replay_samples.append(dt_replay)
+                preview_samples.append(dt_pv)
                 rpc_samples.append(dt_rpc)
 
         state["invocations"] = 0
@@ -189,12 +236,15 @@ async def _run_latency_and_burst_benchmarks(iterations: int = 200, warmup: int =
     replays = sum(1 for r in responses if r.headers.get("X-Idempotent-Replay") == "true")
     uniques = sum(1 for r in responses if r.headers.get("X-Idempotent-Replay") == "false")
     await sdk.aclose()
+    await mem_sdk.aclose()
 
     distributions = [
         _summarize("raw_fastapi_post", raw_samples),
         _summarize("sdk_dry_run_preview", dry_samples),
-        _summarize("sdk_live_idempotent_commit", commit_samples),
+        _summarize("sdk_sqlite_wal_commit", commit_samples),
+        _summarize("sdk_inmemory_commit", mem_commit_samples),
         _summarize("sdk_idempotent_replay", replay_samples),
+        _summarize("sdk_rollback_preview", preview_samples),
         _summarize("sdk_mcp_jsonrpc_tools_call", rpc_samples),
     ]
     burst = BurstLoadSummary(
@@ -219,7 +269,8 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
 
     latencies, burst = asyncio.run(_run_latency_and_burst_benchmarks(iterations=iterations))
     raw_dist = latencies[0]
-    commit_dist = latencies[2]
+    sqlite_dist = latencies[2]
+    mem_dist = latencies[3]
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -230,8 +281,9 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         retry_reduction_pct=crm_res.retry_reduction_pct,
         rollback_restored_exact_state=crm_res.rollback_restored_exact_state,
         crm_suite_median_ms=round(statistics.median(crm_times), 3),
-        gateway_overhead_p50_ms=round(max(0.0, commit_dist.p50_ms - raw_dist.p50_ms), 4),
-        gateway_overhead_p95_ms=round(max(0.0, commit_dist.p95_ms - raw_dist.p95_ms), 4),
+        gateway_overhead_p50_ms=round(max(0.0, sqlite_dist.p50_ms - raw_dist.p50_ms), 4),
+        gateway_overhead_p95_ms=round(max(0.0, sqlite_dist.p95_ms - raw_dist.p95_ms), 4),
+        inmemory_overhead_p50_ms=round(max(0.0, mem_dist.p50_ms - raw_dist.p50_ms), 4),
         latencies=latencies,
         burst_load=burst,
     )
@@ -261,9 +313,10 @@ def main() -> int:
                 f"p95={dist.p95_ms:.3f}ms  p99={dist.p99_ms:.3f}ms  (n={dist.samples})"
             )
         print(
-            f"  Gateway Commit Overhead:     p50={report.gateway_overhead_p50_ms:.3f}ms  "
+            f"  SQLite WAL Commit Overhead:  p50={report.gateway_overhead_p50_ms:.3f}ms  "
             f"p95={report.gateway_overhead_p95_ms:.3f}ms"
         )
+        print(f"  InMemory Commit Overhead:    p50={report.inmemory_overhead_p50_ms:.3f}ms")
         print(
             f"  100-Req Burst (10 tenants):  {report.burst_load.throughput_rps:.1f} req/s | "
             f"unique={report.burst_load.unique_executions} | replays={report.burst_load.replayed_responses} | "
