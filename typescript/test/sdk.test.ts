@@ -7,9 +7,11 @@ import {
 import type {
   AgentErrorResponse,
   DryRunPreview,
+  ExecuteErrorStatus,
   ExecuteResult,
   RollbackResult,
 } from "../src/index.ts";
+import { runV03GatewayAndSecuritySuites } from "./gateway_security.test.ts";
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
@@ -28,7 +30,7 @@ function expectOk(res: ExecuteResult): { status: 200; body: unknown; replayed?: 
 
 function expectError(
   res: ExecuteResult,
-  expectedStatus: 400 | 403 | 404 | 409 | 422 | 428 | 500,
+  expectedStatus: ExecuteErrorStatus,
   expectedCode: string
 ): AgentErrorResponse {
   if (res.status === 200) {
@@ -465,7 +467,12 @@ async function testPartialRollbackAndGlobalRollbackGate(): Promise<void> {
   expectOk(await unlockedSdk.execute("step_two", {}, { idempotencyKey: "s2", transactionId: "tx_saga" }));
   assert.deepEqual(steps, ["one", "two"]);
 
-  const partial = await unlockedSdk.rollbackTransaction("tx_saga");
+  const unlockedFetch = unlockedSdk.createFetchHandler();
+  const partialHttpRes = await unlockedFetch(
+    new Request("http://localhost:3000/mcp/transactions/tx_saga/rollback", { method: "POST" })
+  );
+  assert.equal(partialHttpRes.status, 500);
+  const partial = (await partialHttpRes.json()) as RollbackResult;
   assert.equal(partial.status, "partial_failure");
   assert.deepEqual(partial.rolledBackActions, ["step_two"]);
   assert.deepEqual(partial.restoredSnapshots, [{ undone: "two" }]);
@@ -490,7 +497,6 @@ async function testFifoEvictionTtlExpiryAndManifests(): Promise<void> {
   let execCount = 0;
   const sdk = new AgentNativeTSRegistry({
     appName: "BoundedSDK",
-    appVersion: "0.2.0",
     baseUrl: "https://api.example.com/",
     maxRecords: 2,
     maxApprovals: 2,
@@ -559,12 +565,20 @@ async function testFifoEvictionTtlExpiryAndManifests(): Promise<void> {
 
   const manifest = sdk.generateMcpManifest();
   assert.equal(manifest.schema_version, "2025-03-26");
+  assert.equal(manifest.app_version, "0.3.0");
   assert.equal(manifest.base_url, "https://api.example.com");
   assert.equal(manifest.llms_txt_url, "/llms.txt");
   assert.equal(manifest.rpc_endpoint, "/mcp/rpc");
+  assert.equal(manifest.console_endpoint, null);
   assert.equal(manifest.diagnostics_endpoint, "/mcp/diagnostics");
+  assert.equal(manifest.metrics_endpoint, "/mcp/metrics");
   assert.equal(manifest.rollback_endpoint, "/mcp/rollback/{idempotency_key}");
+  assert.equal(manifest.rollback_preview_endpoint, "/mcp/rollback/{idempotency_key}/preview");
   assert.equal(manifest.transaction_rollback_endpoint, "/mcp/transactions/{transaction_id}/rollback");
+  assert.equal(
+    manifest.transaction_rollback_preview_endpoint,
+    "/mcp/transactions/{transaction_id}/preview-rollback"
+  );
   assert.equal(manifest.global_rollback_endpoint, null);
   assert.equal(manifest.tools.length, 2);
 
@@ -591,6 +605,7 @@ async function testFifoEvictionTtlExpiryAndManifests(): Promise<void> {
   assert.ok(llmsTxt.includes("https://api.example.com/mcp/tools.json"));
   assert.ok(llmsTxt.includes("POST https://api.example.com/mcp/rpc"));
   assert.ok(llmsTxt.includes("GET https://api.example.com/mcp/diagnostics"));
+  assert.ok(llmsTxt.includes("GET https://api.example.com/mcp/metrics"));
   assert.ok(llmsTxt.includes("X-Org-Id"));
   assert.ok(!llmsTxt.includes("/mcp/rollback-all"));
   assert.ok(llmsTxt.includes("[mutating, destructive, requires-dry-run-first, rollback-supported]"));
@@ -598,8 +613,10 @@ async function testFifoEvictionTtlExpiryAndManifests(): Promise<void> {
   const globalSdk = new AgentNativeTSRegistry({
     appName: "GlobalSDK",
     enableGlobalRollback: true,
+    enableConsole: true,
   });
   assert.equal(globalSdk.generateMcpManifest().global_rollback_endpoint, "/mcp/rollback-all");
+  assert.equal(globalSdk.generateMcpManifest().console_endpoint, "/mcp/console");
   assert.ok(globalSdk.generateLlmsTxt().includes("/mcp/rollback-all"));
 
   sdk.clear();
@@ -614,7 +631,8 @@ async function runTests(): Promise<void> {
   await testMultiTenantOrgIsolationAndConflictCodes();
   await testPartialRollbackAndGlobalRollbackGate();
   await testFifoEvictionTtlExpiryAndManifests();
-  console.log("TypeScript SDK verification passed (all 8 parity & shared-contract suites).");
+  await runV03GatewayAndSecuritySuites();
+  console.log("TypeScript SDK v0.3.0 verification passed (all 12 parity, gateway & security suites).");
 }
 
-runTests();
+await runTests();

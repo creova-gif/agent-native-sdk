@@ -1,0 +1,257 @@
+export type GatewayMode = "enforcing" | "shadow" | "disabled";
+
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface FieldErrorHint {
+  field: string;
+  issue: string;
+  expectedType: string;
+  allowedValues?: unknown[];
+  constraints?: Record<string, unknown>;
+  suggestedFix: string;
+  exampleValue?: unknown;
+}
+
+export interface AgentErrorResponse {
+  status: "error";
+  errorCode: string;
+  message: string;
+  actionName?: string;
+  fieldHints: FieldErrorHint[];
+  retryExample?: Record<string, unknown>;
+  recoverySuggestion: string;
+}
+
+export interface DryRunPreview {
+  status: "dry_run";
+  dryRun: true;
+  actionName: string;
+  wouldSucceed: boolean;
+  summary: string;
+  plannedChanges: string[];
+  stateDiff: Record<string, unknown>;
+  sideEffects: string[];
+  reversible: boolean;
+  warnings: string[];
+}
+
+export interface RollbackResult {
+  status: "rolled_back" | "noop" | "partial_failure";
+  idempotencyKey?: string;
+  transactionId?: string;
+  rolledBackActions: string[];
+  restoredSnapshots: Record<string, unknown>[];
+  errors: string[];
+}
+
+export interface RollbackPreviewStep {
+  idempotencyKey: string;
+  transactionId?: string;
+  actionName: string;
+  hasRollbackHandler: boolean;
+  reversible: boolean;
+  snapshotPreview: Record<string, unknown>;
+}
+
+export interface RollbackPreview {
+  status: "preview";
+  orgId: string;
+  idempotencyKey?: string;
+  transactionId?: string;
+  wouldRollbackCount: number;
+  reversible: boolean;
+  lifoActions: string[];
+  steps: RollbackPreviewStep[];
+  warnings: string[];
+}
+
+export interface MCPToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+  supportsDryRun: boolean;
+  supportsRollback: boolean;
+}
+
+export interface MCPToolDefinition {
+  name: string;
+  description: string;
+  method: HttpMethod;
+  path: string;
+  inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown> | null;
+  annotations: MCPToolAnnotations;
+  requiredHeaders: string[];
+  optionalHeaders: string[];
+  examplePayload?: Record<string, unknown> | null;
+}
+
+export interface MCPToolsManifest {
+  schema_version: string;
+  app_name: string;
+  app_version: string;
+  base_url: string;
+  llms_txt_url: string;
+  rpc_endpoint: string;
+  console_endpoint: string | null;
+  diagnostics_endpoint: string;
+  metrics_endpoint: string;
+  rollback_endpoint: string;
+  rollback_preview_endpoint: string;
+  transaction_rollback_endpoint: string;
+  transaction_rollback_preview_endpoint: string;
+  global_rollback_endpoint: string | null;
+  tools: MCPToolDefinition[];
+}
+
+export interface MCPDiagnosticsResponse {
+  org_id: string;
+  total_requests: number;
+  dry_runs: number;
+  idempotent_replays: number;
+  validation_errors: number;
+  self_healed_count: number;
+  rollbacks: number;
+}
+
+export interface RedactedExecutionRecord {
+  orgId: string;
+  idempotencyKey: string;
+  transactionId?: string;
+  actionName: string;
+  fingerprint: string;
+  input: Record<string, unknown>;
+  snapshot: Record<string, unknown>;
+  output: unknown;
+  rolledBack: boolean;
+  reversible: boolean;
+  createdAt: string;
+}
+
+export interface ActiveApprovalSummary {
+  orgId: string;
+  actionName: string;
+  method: HttpMethod;
+  path: string;
+  fingerprint: string;
+  expiresAt: string;
+  ttl_remaining_seconds: number;
+}
+
+export interface PayloadFieldChange {
+  previous: unknown;
+  current: unknown;
+}
+
+export interface PayloadDiff {
+  added: Record<string, unknown>;
+  removed: Record<string, unknown>;
+  changed: Record<string, PayloadFieldChange>;
+  changedFields: string[];
+}
+
+export interface RateLimitMetadata {
+  limit: number;
+  remaining: number;
+  retryAfterSeconds: number;
+}
+
+export interface RateLimitDecision extends RateLimitMetadata {
+  allowed: boolean;
+  orgId: string;
+}
+
+export interface TenantRateLimiterOptions {
+  ratePerSecond: number;
+  burst?: number;
+  maxOrgs?: number;
+  nowFn?: () => number;
+}
+
+export type AuthResult =
+  | { ok: true; orgId: string }
+  | { ok: false; status: 401 | 403; error: AgentErrorResponse };
+
+export interface ActionDefinition<
+  TInput extends Record<string, unknown> = Record<string, unknown>,
+  TOutput = unknown,
+> {
+  name: string;
+  description: string;
+  method: HttpMethod;
+  path: string;
+  readOnly?: boolean;
+  destructive?: boolean;
+  idempotent?: boolean;
+  requireDryRun?: boolean;
+  inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  examplePayload?: TInput;
+  sideEffects?: string[];
+  validate?: (input: unknown) => { ok: true; data: TInput } | { ok: false; hints: FieldErrorHint[] };
+  dryRun?: (
+    input: TInput
+  ) => Promise<DryRunPreview | Partial<DryRunPreview>> | DryRunPreview | Partial<DryRunPreview>;
+  snapshot?: (input: TInput) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  rollback?: (
+    input: TInput,
+    snapshot: Record<string, unknown>,
+    output: TOutput
+  ) => Promise<Record<string, unknown> | void> | Record<string, unknown> | void;
+  handler: (input: TInput) => Promise<TOutput> | TOutput;
+}
+
+export interface RegistryOptions {
+  appName: string;
+  appVersion?: string;
+  baseUrl?: string;
+  description?: string;
+  mode?: GatewayMode;
+  apiKeys?: Record<string, string>;
+  rateLimitRps?: number;
+  rateLimitBurst?: number;
+  maxBodyBytes?: number;
+  maxRecords?: number;
+  maxApprovals?: number;
+  dryRunTtlMs?: number;
+  enableGlobalRollback?: boolean;
+  enableConsole?: boolean;
+}
+
+export interface ExecuteHeaders {
+  orgId?: string;
+  dryRun?: boolean;
+  idempotencyKey?: string;
+  transactionId?: string;
+  authHeader?: string;
+  apiKey?: string;
+}
+
+export type ExecuteErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 428 | 429 | 500;
+
+export type ExecuteResult =
+  | { status: 200; body: unknown; replayed?: boolean; rateLimit?: RateLimitMetadata }
+  | { status: ExecuteErrorStatus; body: AgentErrorResponse; rateLimit?: RateLimitMetadata };
+
+export interface StoredRecord {
+  orgId: string;
+  idempotencyKey: string;
+  transactionId?: string;
+  actionName: string;
+  fingerprint: string;
+  input: Record<string, unknown>;
+  snapshot: Record<string, unknown>;
+  output: unknown;
+  rolledBack: boolean;
+  createdAt: string;
+}
+
+export interface StoredApproval {
+  orgId: string;
+  actionName: string;
+  method: HttpMethod;
+  path: string;
+  fingerprint: string;
+  expiresAtMs: number;
+}

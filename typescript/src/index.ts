@@ -1,235 +1,144 @@
-import { createHash } from "node:crypto";
+import { buildFetchHandler } from "./gateway.ts";
+import { buildLlmsTxt, buildMcpManifest, formatPrometheusMetrics } from "./manifest.ts";
+import {
+  authenticateRequestHeaders,
+  compositeTenantKey,
+  computePayloadDiff,
+  computeRequestFingerprint,
+  isPlainObject,
+  normalizeOrgId,
+  redactSensitiveData,
+  resolveGatewayMode,
+  setBoundedFifo,
+  TenantRateLimiter,
+} from "./security.ts";
+import type {
+  ActionDefinition,
+  ActiveApprovalSummary,
+  AgentErrorResponse,
+  DryRunPreview,
+  ExecuteHeaders,
+  ExecuteResult,
+  GatewayMode,
+  MCPDiagnosticsResponse,
+  MCPToolsManifest,
+  RateLimitMetadata,
+  RedactedExecutionRecord,
+  RegistryOptions,
+  RollbackPreview,
+  RollbackPreviewStep,
+  RollbackResult,
+  StoredApproval,
+  StoredRecord,
+} from "./types.ts";
 
-export interface FieldErrorHint {
-  field: string;
-  issue: string;
-  expectedType: string;
-  allowedValues?: unknown[];
-  constraints?: Record<string, unknown>;
-  suggestedFix: string;
-  exampleValue?: unknown;
-}
+export {
+  authenticateRequestHeaders,
+  computePayloadDiff,
+  computeRequestFingerprint,
+  normalizeOrgId,
+  redactSensitiveData,
+  resolveGatewayMode,
+  TenantRateLimiter,
+};
 
-export interface AgentErrorResponse {
-  status: "error";
-  errorCode: string;
-  message: string;
-  actionName?: string;
-  fieldHints: FieldErrorHint[];
-  retryExample?: Record<string, unknown>;
-  recoverySuggestion: string;
-}
+export type {
+  ActionDefinition,
+  ActiveApprovalSummary,
+  AgentErrorResponse,
+  AuthResult,
+  DryRunPreview,
+  ExecuteErrorStatus,
+  ExecuteHeaders,
+  ExecuteResult,
+  FieldErrorHint,
+  GatewayMode,
+  HttpMethod,
+  MCPDiagnosticsResponse,
+  MCPToolAnnotations,
+  MCPToolDefinition,
+  MCPToolsManifest,
+  PayloadDiff,
+  PayloadFieldChange,
+  RateLimitDecision,
+  RateLimitMetadata,
+  RedactedExecutionRecord,
+  RegistryOptions,
+  RollbackPreview,
+  RollbackPreviewStep,
+  RollbackResult,
+  TenantRateLimiterOptions,
+} from "./types.ts";
 
-export interface DryRunPreview {
-  status: "dry_run";
-  dryRun: true;
-  actionName: string;
-  wouldSucceed: boolean;
-  summary: string;
-  plannedChanges: string[];
-  stateDiff: Record<string, unknown>;
-  sideEffects: string[];
-  reversible: boolean;
-  warnings: string[];
-}
+const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+const MAX_DIAGNOSTICS_ORGS = 1000;
+const MAX_PENDING_HEAL_KEYS = 4000;
 
-export interface RollbackResult {
-  status: "rolled_back" | "noop" | "partial_failure";
-  idempotencyKey?: string;
-  transactionId?: string;
-  rolledBackActions: string[];
-  restoredSnapshots: Record<string, unknown>[];
-  errors: string[];
-}
+type DiagnosticsCounterField =
+  | "total_requests"
+  | "dry_runs"
+  | "idempotent_replays"
+  | "validation_errors"
+  | "self_healed_count"
+  | "rollbacks";
 
-export interface MCPToolAnnotations {
-  readOnlyHint: boolean;
-  destructiveHint: boolean;
-  idempotentHint: boolean;
-  openWorldHint: boolean;
-  supportsDryRun: boolean;
-  supportsRollback: boolean;
-}
-
-export interface MCPToolDefinition {
-  name: string;
-  description: string;
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  path: string;
-  inputSchema: Record<string, unknown>;
-  outputSchema?: Record<string, unknown> | null;
-  annotations: MCPToolAnnotations;
-  requiredHeaders: string[];
-  optionalHeaders: string[];
-  examplePayload?: Record<string, unknown> | null;
-}
-
-export interface MCPToolsManifest {
-  schema_version: string;
-  app_name: string;
-  app_version: string;
-  base_url: string;
-  llms_txt_url: string;
-  rpc_endpoint: string;
-  diagnostics_endpoint: string;
-  rollback_endpoint: string;
-  transaction_rollback_endpoint: string;
-  global_rollback_endpoint: string | null;
-  tools: MCPToolDefinition[];
-}
-
-export interface ActionDefinition<
-  TInput extends Record<string, unknown> = Record<string, unknown>,
-  TOutput = unknown,
-> {
-  name: string;
-  description: string;
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  path: string;
-  readOnly?: boolean;
-  destructive?: boolean;
-  idempotent?: boolean;
-  requireDryRun?: boolean;
-  inputSchema: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
-  examplePayload?: TInput;
-  sideEffects?: string[];
-  validate?: (input: unknown) => { ok: true; data: TInput } | { ok: false; hints: FieldErrorHint[] };
-  dryRun?: (
-    input: TInput
-  ) => Promise<DryRunPreview | Partial<DryRunPreview>> | DryRunPreview | Partial<DryRunPreview>;
-  snapshot?: (input: TInput) => Promise<Record<string, unknown>> | Record<string, unknown>;
-  rollback?: (
-    input: TInput,
-    snapshot: Record<string, unknown>,
-    output: TOutput
-  ) => Promise<Record<string, unknown> | void> | Record<string, unknown> | void;
-  handler: (input: TInput) => Promise<TOutput> | TOutput;
-}
-
-export interface RegistryOptions {
-  appName: string;
-  appVersion?: string;
-  baseUrl?: string;
-  description?: string;
-  maxRecords?: number;
-  maxApprovals?: number;
-  dryRunTtlMs?: number;
-  enableGlobalRollback?: boolean;
-}
-
-export interface ExecuteHeaders {
-  orgId?: string;
-  dryRun?: boolean;
-  idempotencyKey?: string;
-  transactionId?: string;
-}
-
-export type ExecuteResult =
-  | { status: 200; body: unknown; replayed?: boolean }
-  | { status: 400 | 403 | 404 | 409 | 422 | 428 | 500; body: AgentErrorResponse };
-
-interface StoredRecord {
-  orgId: string;
-  idempotencyKey: string;
-  transactionId?: string;
-  actionName: string;
-  fingerprint: string;
-  input: Record<string, unknown>;
-  snapshot: Record<string, unknown>;
-  output: unknown;
-  rolledBack: boolean;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function canonicalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalizeValue(item));
-  }
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (isPlainObject(value)) {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const prop = value[key];
-      if (prop !== undefined) {
-        sorted[key] = canonicalizeValue(prop);
-      }
-    }
-    return sorted;
-  }
-  return value;
-}
-
-export function normalizeOrgId(raw?: string): string {
-  const trimmed = (raw ?? "").trim();
-  return trimmed.length > 0 ? trimmed : "default";
-}
-
-function compositeTenantKey(rawOrgId: string | undefined, key: string): [string, string] {
-  const orgId = normalizeOrgId(rawOrgId);
-  return [orgId, JSON.stringify([orgId, key])];
-}
-
-function setBoundedFifo<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
-  if (max <= 0) {
-    return;
-  }
-  map.delete(key);
-  if (map.size >= max) {
-    const oldest = map.keys().next();
-    if (!oldest.done) {
-      map.delete(oldest.value);
-    }
-  }
-  map.set(key, val);
-}
-
-export function computeRequestFingerprint(
-  method: string,
-  path: string,
-  payload: Record<string, unknown>,
-  orgId?: string
-): string {
-  const canonical = JSON.stringify(
-    canonicalizeValue({
-      method: method.toUpperCase(),
-      org_id: normalizeOrgId(orgId),
-      path,
-      payload,
-    })
-  );
-  return createHash("sha256").update(canonical, "utf8").digest("hex");
+function createZeroDiagnostics(orgId: string): MCPDiagnosticsResponse {
+  return {
+    org_id: orgId,
+    total_requests: 0,
+    dry_runs: 0,
+    idempotent_replays: 0,
+    validation_errors: 0,
+    self_healed_count: 0,
+    rollbacks: 0,
+  };
 }
 
 export class AgentNativeTSRegistry {
-  private readonly appName: string;
-  private readonly appVersion: string;
-  private readonly baseUrl: string;
+  public readonly appName: string;
+  public readonly appVersion: string;
+  public readonly baseUrl: string;
+  public readonly mode: GatewayMode;
+  public readonly maxBodyBytes: number;
+  public readonly enableConsole: boolean;
+  public readonly apiKeys: Record<string, string> | undefined;
+
   private readonly description: string;
   private readonly maxRecords: number;
   private readonly maxApprovals: number;
   private readonly dryRunTtlMs: number;
   private readonly enableGlobalRollback: boolean;
+  private readonly rateLimitRps: number | undefined;
+  private readonly rateLimiter: TenantRateLimiter | undefined;
   private readonly actions = new Map<string, ActionDefinition<Record<string, unknown>, unknown>>();
   private readonly records = new Map<string, StoredRecord>();
-  private readonly approvals = new Map<string, number>();
+  private readonly approvals = new Map<string, StoredApproval>();
+  private readonly diagnostics = new Map<string, MCPDiagnosticsResponse>();
+  private readonly pendingFailures = new Map<string, boolean>();
 
   constructor(options: RegistryOptions) {
     this.appName = options.appName;
-    this.appVersion = options.appVersion ?? "0.2.0";
+    this.appVersion = options.appVersion ?? "0.3.0";
     this.baseUrl = (options.baseUrl ?? "http://localhost:3000").replace(/\/$/, "");
     this.description =
       options.description ??
       "Agent-First API surface with /llms.txt, MCP tools, X-Dry-Run previews, idempotency, and compensating rollbacks.";
+    this.mode = resolveGatewayMode(options.mode);
+    this.apiKeys = options.apiKeys ? { ...options.apiKeys } : undefined;
+    this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.maxRecords = options.maxRecords ?? 1000;
     this.maxApprovals = options.maxApprovals ?? 1000;
     this.dryRunTtlMs = options.dryRunTtlMs ?? 900_000;
     this.enableGlobalRollback = options.enableGlobalRollback ?? false;
+    this.enableConsole = options.enableConsole ?? false;
+    this.rateLimitRps = options.rateLimitRps;
+    if (options.rateLimitRps !== undefined && options.rateLimitRps > 0) {
+      this.rateLimiter = new TenantRateLimiter({
+        ratePerSecond: options.rateLimitRps,
+        burst: options.rateLimitBurst,
+        maxOrgs: 2000,
+      });
+    }
   }
 
   registerAction<
@@ -242,15 +151,98 @@ export class AgentNativeTSRegistry {
     );
   }
 
+  getRegisteredActions(): Iterable<ActionDefinition<Record<string, unknown>, unknown>> {
+    return this.actions.values();
+  }
+
+  hasAction(actionName: string): boolean {
+    return this.actions.has(actionName);
+  }
+
+  listActionNames(): string[] {
+    return Array.from(this.actions.keys());
+  }
+
+  createFetchHandler(): (request: Request) => Promise<Response> {
+    return buildFetchHandler(this);
+  }
+
   async execute(
     actionName: string,
     rawInput: Record<string, unknown>,
     headers: ExecuteHeaders = {}
   ): Promise<ExecuteResult> {
+    const auth = authenticateRequestHeaders(this.apiKeys, headers);
+    if (!auth.ok) {
+      return { status: auth.status, body: auth.error };
+    }
+    const orgId = auth.orgId;
+
+    let rateLimitMeta: RateLimitMetadata | undefined;
+    if (this.mode !== "disabled" && this.rateLimiter !== undefined) {
+      const decision = this.rateLimiter.consume(orgId);
+      rateLimitMeta = {
+        limit: decision.limit,
+        remaining: decision.remaining,
+        retryAfterSeconds: decision.retryAfterSeconds,
+      };
+      if (!decision.allowed) {
+        this.incrementDiagnostics(orgId, "total_requests");
+        this.recordFailureForSelfHeal(orgId, headers.transactionId, actionName);
+        return {
+          status: 429,
+          rateLimit: rateLimitMeta,
+          body: {
+            status: "error",
+            errorCode: "RATE_LIMIT_EXCEEDED",
+            message: `Rate limit exceeded for organization '${orgId}'. Retry after ${String(decision.retryAfterSeconds)}s.`,
+            actionName,
+            fieldHints: [
+              {
+                field: "headers.Retry-After",
+                issue: `Token bucket exhausted (limit=${String(decision.limit)}, rps=${String(this.rateLimitRps)})`,
+                expectedType: "number (seconds)",
+                constraints: {
+                  limit: decision.limit,
+                  remaining: 0,
+                  retryAfterSeconds: decision.retryAfterSeconds,
+                },
+                suggestedFix: `Wait at least ${String(decision.retryAfterSeconds)} second(s) before retrying.`,
+                exampleValue: decision.retryAfterSeconds,
+              },
+            ],
+            recoverySuggestion: `Respect Retry-After (${String(decision.retryAfterSeconds)}s) and retry with backoff.`,
+          },
+        };
+      }
+    }
+
+    const withRateLimit = (result: ExecuteResult): ExecuteResult => {
+      if (rateLimitMeta === undefined) {
+        return result;
+      }
+      return { ...result, rateLimit: rateLimitMeta };
+    };
+
+    const finalizeOutcome = (result: ExecuteResult): ExecuteResult => {
+      if (this.mode !== "disabled") {
+        if (result.status === 200) {
+          this.checkAndRecordSelfHeal(orgId, headers.transactionId, actionName);
+        } else if (result.status >= 400 && result.status < 500) {
+          this.recordFailureForSelfHeal(orgId, headers.transactionId, actionName);
+        }
+      }
+      return withRateLimit(result);
+    };
+
+    if (this.mode !== "disabled") {
+      this.incrementDiagnostics(orgId, "total_requests");
+    }
+
     const action = this.actions.get(actionName);
     if (!action) {
       const available = Array.from(this.actions.keys());
-      return {
+      return finalizeOutcome({
         status: 404,
         body: {
           status: "error",
@@ -272,14 +264,17 @@ export class AgentNativeTSRegistry {
           ],
           recoverySuggestion: "Inspect /mcp/tools.json or /llms.txt for valid action names and retry.",
         },
-      };
+      });
     }
 
     let validatedInput: Record<string, unknown> = rawInput;
     if (action.validate) {
       const validation = action.validate(rawInput);
       if (!validation.ok) {
-        return {
+        if (this.mode !== "disabled") {
+          this.incrementDiagnostics(orgId, "validation_errors");
+        }
+        return finalizeOutcome({
           status: 422,
           body: {
             status: "error",
@@ -287,25 +282,68 @@ export class AgentNativeTSRegistry {
             message: `Validation failed for action '${action.name}'.`,
             actionName: action.name,
             fieldHints: validation.hints,
-            retryExample: action.examplePayload,
+            retryExample: action.examplePayload
+              ? (redactSensitiveData(action.examplePayload) as Record<string, unknown>)
+              : undefined,
             recoverySuggestion: "Apply each fieldHints[i].suggestedFix or use retryExample.",
           },
-        };
+        });
       }
       validatedInput = validation.data;
     }
 
-    const orgId = normalizeOrgId(headers.orgId);
+    switch (this.mode) {
+      case "disabled": {
+        try {
+          const passthroughOutput = await action.handler(validatedInput);
+          return withRateLimit({ status: 200, body: passthroughOutput, replayed: false });
+        } catch (err: unknown) {
+          return withRateLimit({
+            status: 500,
+            body: {
+              status: "error",
+              errorCode: "INTERNAL_ACTION_ERROR",
+              message: `Execution failed for action '${action.name}': ${String(err)}`,
+              actionName: action.name,
+              fieldHints: [],
+              retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
+              recoverySuggestion: "Inspect error details or retry once transient conditions clear.",
+            },
+          });
+        }
+      }
+      case "enforcing":
+      case "shadow":
+        break;
+      default: {
+        const _exhaustive: never = this.mode;
+        throw new Error(`Unhandled gateway mode: ${String(_exhaustive)}`);
+      }
+    }
+
     const fingerprint = computeRequestFingerprint(action.method, action.path, validatedInput, orgId);
     const [, approvalKey] = compositeTenantKey(orgId, fingerprint);
 
     if (headers.dryRun) {
+      this.incrementDiagnostics(orgId, "dry_runs");
       try {
         const preview = await this.buildDryRunPreview(action, validatedInput);
-        setBoundedFifo(this.approvals, approvalKey, Date.now() + this.dryRunTtlMs, this.maxApprovals);
-        return { status: 200, body: preview };
+        setBoundedFifo(
+          this.approvals,
+          approvalKey,
+          {
+            orgId,
+            actionName: action.name,
+            method: action.method,
+            path: action.path,
+            fingerprint,
+            expiresAtMs: Date.now() + this.dryRunTtlMs,
+          },
+          this.maxApprovals
+        );
+        return finalizeOutcome({ status: 200, body: preview });
       } catch (err: unknown) {
-        return {
+        return finalizeOutcome({
           status: 500,
           body: {
             status: "error",
@@ -313,10 +351,12 @@ export class AgentNativeTSRegistry {
             message: `Dry-run failed for action '${action.name}': ${String(err)}`,
             actionName: action.name,
             fieldHints: [],
-            retryExample: action.examplePayload ?? validatedInput,
+            retryExample: redactSensitiveData(
+              action.examplePayload ?? validatedInput
+            ) as Record<string, unknown>,
             recoverySuggestion: "Inspect action dryRun/snapshot dependencies and retry.",
           },
-        };
+        });
       }
     }
 
@@ -325,7 +365,7 @@ export class AgentNativeTSRegistry {
       const existing = this.records.get(recordKey);
       if (existing) {
         if (existing.rolledBack) {
-          return {
+          return finalizeOutcome({
             status: 409,
             body: {
               status: "error",
@@ -341,13 +381,14 @@ export class AgentNativeTSRegistry {
                   exampleValue: `${headers.idempotencyKey}-retry`,
                 },
               ],
-              retryExample: validatedInput,
+              retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
               recoverySuggestion: "Generate a fresh Idempotency-Key and retry.",
             },
-          };
+          });
         }
         if (existing.actionName !== action.name || existing.fingerprint !== fingerprint) {
-          return {
+          const diff = computePayloadDiff(existing.input, validatedInput);
+          return finalizeOutcome({
             status: 409,
             body: {
               status: "error",
@@ -359,26 +400,29 @@ export class AgentNativeTSRegistry {
                   field: "headers.Idempotency-Key",
                   issue: "Payload differs from original request with this Idempotency-Key",
                   expectedType: "string (unique UUID)",
+                  constraints: { diff },
                   suggestedFix: "Supply a new Idempotency-Key for modified parameters.",
                   exampleValue: `${headers.idempotencyKey}-v2`,
                 },
               ],
-              retryExample: existing.input,
+              retryExample: redactSensitiveData(existing.input) as Record<string, unknown>,
               recoverySuggestion: "Generate a fresh Idempotency-Key and retry.",
             },
-          };
+          });
         }
-        return { status: 200, body: existing.output, replayed: true };
+        this.incrementDiagnostics(orgId, "idempotent_replays");
+        return finalizeOutcome({ status: 200, body: existing.output, replayed: true });
       }
     }
 
-    if (!action.readOnly && action.requireDryRun) {
-      const expiresAt = this.approvals.get(approvalKey);
-      if (expiresAt === undefined || expiresAt <= Date.now()) {
-        if (expiresAt !== undefined) {
+    const enforceDryRunGate = this.mode === "enforcing";
+    if (enforceDryRunGate && !action.readOnly && action.requireDryRun) {
+      const storedApproval = this.approvals.get(approvalKey);
+      if (storedApproval === undefined || storedApproval.expiresAtMs <= Date.now()) {
+        if (storedApproval !== undefined) {
           this.approvals.delete(approvalKey);
         }
-        return {
+        return finalizeOutcome({
           status: 428,
           body: {
             status: "error",
@@ -395,10 +439,10 @@ export class AgentNativeTSRegistry {
                 exampleValue: true,
               },
             ],
-            retryExample: validatedInput,
+            retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
             recoverySuggestion: "Execute with dryRun: true first, inspect plannedChanges, and retry live.",
           },
-        };
+        });
       }
     }
 
@@ -407,7 +451,7 @@ export class AgentNativeTSRegistry {
       try {
         snapshot = await action.snapshot(validatedInput);
       } catch (err: unknown) {
-        return {
+        return finalizeOutcome({
           status: 500,
           body: {
             status: "error",
@@ -415,10 +459,10 @@ export class AgentNativeTSRegistry {
             message: `Pre-mutation snapshot failed for action '${action.name}': ${String(err)}`,
             actionName: action.name,
             fieldHints: [],
-            retryExample: validatedInput,
+            retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
             recoverySuggestion: "Verify target resource state and retry.",
           },
-        };
+        });
       }
     }
 
@@ -426,7 +470,7 @@ export class AgentNativeTSRegistry {
     try {
       output = await action.handler(validatedInput);
     } catch (err: unknown) {
-      return {
+      return finalizeOutcome({
         status: 500,
         body: {
           status: "error",
@@ -434,10 +478,10 @@ export class AgentNativeTSRegistry {
           message: `Execution failed for action '${action.name}': ${String(err)}`,
           actionName: action.name,
           fieldHints: [],
-          retryExample: validatedInput,
+          retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
           recoverySuggestion: "Inspect error details or retry once transient conditions clear.",
         },
-      };
+      });
     }
 
     if (!action.readOnly) {
@@ -457,13 +501,154 @@ export class AgentNativeTSRegistry {
             snapshot,
             output,
             rolledBack: false,
+            createdAt: new Date().toISOString(),
           },
           this.maxRecords
         );
       }
     }
 
-    return { status: 200, body: output, replayed: false };
+    return finalizeOutcome({ status: 200, body: output, replayed: false });
+  }
+
+  getDiagnostics(orgId?: string): MCPDiagnosticsResponse {
+    const normalizedOrg = normalizeOrgId(orgId);
+    const existing = this.diagnostics.get(normalizedOrg);
+    if (!existing) {
+      return createZeroDiagnostics(normalizedOrg);
+    }
+    return { ...existing };
+  }
+
+  renderPrometheusMetrics(orgId?: string): string {
+    const targetMetrics: MCPDiagnosticsResponse[] = [];
+    if (orgId !== undefined) {
+      targetMetrics.push(this.getDiagnostics(orgId));
+    } else if (this.diagnostics.size > 0) {
+      for (const diag of this.diagnostics.values()) {
+        targetMetrics.push({ ...diag });
+      }
+    } else {
+      targetMetrics.push(createZeroDiagnostics("default"));
+    }
+    return formatPrometheusMetrics(targetMetrics);
+  }
+
+  listRecords(orgId?: string, limit = 50): RedactedExecutionRecord[] {
+    const normalizedOrg = normalizeOrgId(orgId);
+    const clampedLimit = Math.max(0, Math.min(limit, 500));
+    if (clampedLimit === 0) {
+      return [];
+    }
+    const matching = Array.from(this.records.values())
+      .filter((rec) => rec.orgId === normalizedOrg)
+      .reverse()
+      .slice(0, clampedLimit);
+
+    return matching.map((rec) => {
+      const action = this.actions.get(rec.actionName);
+      const item: RedactedExecutionRecord = {
+        orgId: rec.orgId,
+        idempotencyKey: rec.idempotencyKey,
+        actionName: rec.actionName,
+        fingerprint: rec.fingerprint,
+        input: redactSensitiveData(rec.input) as Record<string, unknown>,
+        snapshot: redactSensitiveData(rec.snapshot) as Record<string, unknown>,
+        output: redactSensitiveData(rec.output),
+        rolledBack: rec.rolledBack,
+        reversible: Boolean(action?.rollback) && !rec.rolledBack,
+        createdAt: rec.createdAt,
+      };
+      if (rec.transactionId !== undefined) {
+        item.transactionId = rec.transactionId;
+      }
+      return item;
+    });
+  }
+
+  listApprovals(orgId?: string): ActiveApprovalSummary[] {
+    const normalizedOrg = normalizeOrgId(orgId);
+    const now = Date.now();
+    const active: ActiveApprovalSummary[] = [];
+
+    for (const entry of Array.from(this.approvals.values()).reverse()) {
+      if (entry.orgId !== normalizedOrg || entry.expiresAtMs <= now) {
+        continue;
+      }
+      active.push({
+        orgId: entry.orgId,
+        actionName: entry.actionName,
+        method: entry.method,
+        path: entry.path,
+        fingerprint: entry.fingerprint,
+        expiresAt: new Date(entry.expiresAtMs).toISOString(),
+        ttl_remaining_seconds: Math.max(1, Math.ceil((entry.expiresAtMs - now) / 1000)),
+      });
+    }
+
+    return active;
+  }
+
+  previewRollback(idempotencyKey: string, orgId?: string): RollbackPreview {
+    const [normalizedOrg, recordKey] = compositeTenantKey(orgId, idempotencyKey);
+    const rec = this.records.get(recordKey);
+    if (!rec) {
+      return {
+        status: "preview",
+        orgId: normalizedOrg,
+        idempotencyKey,
+        wouldRollbackCount: 0,
+        reversible: false,
+        lifoActions: [],
+        steps: [],
+        warnings: [
+          `No recorded mutation found for Idempotency-Key '${idempotencyKey}' in organization '${normalizedOrg}'.`,
+        ],
+      };
+    }
+    if (rec.rolledBack) {
+      return {
+        status: "preview",
+        orgId: normalizedOrg,
+        idempotencyKey,
+        ...(rec.transactionId !== undefined ? { transactionId: rec.transactionId } : {}),
+        wouldRollbackCount: 0,
+        reversible: false,
+        lifoActions: [],
+        steps: [],
+        warnings: [`Idempotency-Key '${idempotencyKey}' has already been rolled back.`],
+      };
+    }
+    return this.buildRollbackPreview(normalizedOrg, [rec], {
+      idempotencyKey,
+      ...(rec.transactionId !== undefined ? { transactionId: rec.transactionId } : {}),
+    });
+  }
+
+  previewTransactionRollback(transactionId: string, orgId?: string): RollbackPreview {
+    const normalizedOrg = normalizeOrgId(orgId);
+    const active = Array.from(this.records.values())
+      .filter(
+        (rec) => rec.orgId === normalizedOrg && rec.transactionId === transactionId && !rec.rolledBack
+      )
+      .reverse();
+
+    if (active.length === 0) {
+      return {
+        status: "preview",
+        orgId: normalizedOrg,
+        transactionId,
+        wouldRollbackCount: 0,
+        reversible: false,
+        lifoActions: [],
+        steps: [],
+        warnings: [
+          `No active mutations found for transaction '${transactionId}' in organization '${normalizedOrg}'.`,
+        ],
+      };
+    }
+
+    return this.buildRollbackPreview(normalizedOrg, active, { transactionId });
   }
 
   async rollback(idempotencyKey: string, orgId?: string): Promise<RollbackResult> {
@@ -519,99 +704,113 @@ export class AgentNativeTSRegistry {
   clear(): void {
     this.records.clear();
     this.approvals.clear();
+    this.diagnostics.clear();
+    this.pendingFailures.clear();
+    this.rateLimiter?.clear();
   }
 
   generateMcpManifest(): MCPToolsManifest {
-    const tools: MCPToolDefinition[] = [];
-    for (const a of this.actions.values()) {
-      const requiredHeaders: string[] = [];
-      const optionalHeaders: string[] = ["X-Dry-Run", "X-Agent-Transaction-Id", "X-Org-Id"];
-      if (!a.readOnly) {
-        optionalHeaders.unshift("Idempotency-Key");
-      }
-      if (a.requireDryRun) {
-        requiredHeaders.push("X-Dry-Run (required prior to live mutation)");
-      }
-      tools.push({
-        name: a.name,
-        description: a.description,
-        method: a.method,
-        path: a.path,
-        inputSchema: a.inputSchema,
-        outputSchema: a.outputSchema ?? null,
-        annotations: {
-          readOnlyHint: Boolean(a.readOnly),
-          destructiveHint: Boolean(a.destructive),
-          idempotentHint: a.idempotent ?? true,
-          openWorldHint: false,
-          supportsDryRun: true,
-          supportsRollback: Boolean(a.rollback),
-        },
-        requiredHeaders,
-        optionalHeaders,
-        examplePayload: a.examplePayload ?? null,
-      });
-    }
-
-    return {
-      schema_version: "2025-03-26",
-      app_name: this.appName,
-      app_version: this.appVersion,
-      base_url: this.baseUrl,
-      llms_txt_url: "/llms.txt",
-      rpc_endpoint: "/mcp/rpc",
-      diagnostics_endpoint: "/mcp/diagnostics",
-      rollback_endpoint: "/mcp/rollback/{idempotency_key}",
-      transaction_rollback_endpoint: "/mcp/transactions/{transaction_id}/rollback",
-      global_rollback_endpoint: this.enableGlobalRollback ? "/mcp/rollback-all" : null,
-      tools,
-    };
+    return buildMcpManifest({
+      appName: this.appName,
+      appVersion: this.appVersion,
+      baseUrl: this.baseUrl,
+      description: this.description,
+      enableConsole: this.enableConsole,
+      enableGlobalRollback: this.enableGlobalRollback,
+      actions: this.actions.values(),
+    });
   }
 
   generateLlmsTxt(): string {
-    const globalRollbackClause = this.enableGlobalRollback ? " or `POST /mcp/rollback-all`" : "";
-    const lines: string[] = [
-      `# ${this.appName} (v${this.appVersion})`,
-      "",
-      `> ${this.description}`,
-      "",
-      "## Agent Interaction Protocol",
-      `- **MCP Tool Schema:** \`${this.baseUrl}/mcp/tools.json\``,
-      `- **MCP JSON-RPC 2.0 Endpoint:** \`POST ${this.baseUrl}/mcp/rpc\``,
-      `- **Agent Diagnostics & Telemetry:** \`GET ${this.baseUrl}/mcp/diagnostics\``,
-      "- **Tenant Isolation (`X-Org-Id: <org_id>`):** Scope idempotency keys, dry-run approvals, diagnostics, and rollbacks per tenant (defaults to `default` when omitted or blank).",
-      "- **Dry-Run Previews (`X-Dry-Run: true`):** Send `X-Dry-Run: true` on any action to validate inputs and inspect `planned_changes`, `state_diff`, `warnings`, and `side_effects` without mutating state.",
-      "- **Idempotency (`Idempotency-Key: <uuid>`):** Attach `Idempotency-Key` on mutating requests for safe retries and single-action rollback (`POST /mcp/rollback/{idempotency_key}`).",
-      `- **Multi-Step Transactions (\`X-Agent-Transaction-Id: <tx_id>\`):** Group multi-step mutations and rollback the entire workflow in LIFO order via \`POST /mcp/transactions/{transaction_id}/rollback\`${globalRollbackClause}.`,
-      "- **Self-Correcting Errors:** Validation (`422`), precondition (`428`), and domain (`400`/`409`) errors return `fieldHints` and `retryExample` so you can fix parameters in a single retry.",
-      "",
-      "## Available Agent Actions",
-      "",
-    ];
+    return buildLlmsTxt({
+      appName: this.appName,
+      appVersion: this.appVersion,
+      baseUrl: this.baseUrl,
+      description: this.description,
+      enableConsole: this.enableConsole,
+      enableGlobalRollback: this.enableGlobalRollback,
+      actions: this.actions.values(),
+    });
+  }
 
-    for (const a of this.actions.values()) {
-      const flags: string[] = [a.readOnly ? "read-only" : "mutating"];
-      if (a.destructive) {
-        flags.push("destructive");
+  private incrementDiagnostics(orgId: string, field: DiagnosticsCounterField, delta = 1): void {
+    const normalizedOrg = normalizeOrgId(orgId);
+    const current = this.diagnostics.get(normalizedOrg) ?? createZeroDiagnostics(normalizedOrg);
+    const updated: MCPDiagnosticsResponse = {
+      ...current,
+      [field]: current[field] + delta,
+    };
+    setBoundedFifo(this.diagnostics, normalizedOrg, updated, MAX_DIAGNOSTICS_ORGS);
+  }
+
+  private buildSelfHealKey(
+    orgId: string,
+    transactionId: string | undefined,
+    actionName: string
+  ): string {
+    return JSON.stringify([normalizeOrgId(orgId), transactionId ?? "", actionName]);
+  }
+
+  private recordFailureForSelfHeal(
+    orgId: string,
+    transactionId: string | undefined,
+    actionName: string
+  ): void {
+    const key = this.buildSelfHealKey(orgId, transactionId, actionName);
+    setBoundedFifo(this.pendingFailures, key, true, MAX_PENDING_HEAL_KEYS);
+  }
+
+  private checkAndRecordSelfHeal(
+    orgId: string,
+    transactionId: string | undefined,
+    actionName: string
+  ): void {
+    const key = this.buildSelfHealKey(orgId, transactionId, actionName);
+    if (this.pendingFailures.has(key)) {
+      this.pendingFailures.delete(key);
+      this.incrementDiagnostics(orgId, "self_healed_count");
+    }
+  }
+
+  private buildRollbackPreview(
+    orgId: string,
+    active: StoredRecord[],
+    meta: { idempotencyKey?: string; transactionId?: string }
+  ): RollbackPreview {
+    const steps: RollbackPreviewStep[] = [];
+    const warnings: string[] = [];
+
+    for (const rec of active) {
+      const action = this.actions.get(rec.actionName);
+      const hasRollbackHandler = Boolean(action?.rollback);
+      if (!hasRollbackHandler) {
+        warnings.push(
+          `Action '${rec.actionName}' (Idempotency-Key '${rec.idempotencyKey}') has no compensating rollback handler.`
+        );
       }
-      if (a.requireDryRun) {
-        flags.push("requires-dry-run-first");
+      const step: RollbackPreviewStep = {
+        idempotencyKey: rec.idempotencyKey,
+        actionName: rec.actionName,
+        hasRollbackHandler,
+        reversible: hasRollbackHandler,
+        snapshotPreview: redactSensitiveData(rec.snapshot) as Record<string, unknown>,
+      };
+      if (rec.transactionId !== undefined) {
+        step.transactionId = rec.transactionId;
       }
-      if (a.rollback) {
-        flags.push("rollback-supported");
-      }
-      lines.push(`### \`${a.name}\` (${a.method} \`${a.path}\`) [${flags.join(", ")}]`);
-      lines.push(a.description);
-      if (a.examplePayload) {
-        lines.push(`- **Example Payload:** \`${JSON.stringify(canonicalizeValue(a.examplePayload))}\``);
-      }
-      if (a.sideEffects && a.sideEffects.length > 0) {
-        lines.push(`- **Side Effects:** ${a.sideEffects.join(", ")}`);
-      }
-      lines.push("");
+      steps.push(step);
     }
 
-    return lines.join("\n").trim() + "\n";
+    return {
+      status: "preview",
+      orgId,
+      ...meta,
+      wouldRollbackCount: active.length,
+      reversible: active.length > 0 && steps.every((s) => s.reversible),
+      lifoActions: active.map((rec) => rec.actionName),
+      steps,
+      warnings,
+    };
   }
 
   private async buildDryRunPreview(
@@ -693,6 +892,7 @@ export class AgentNativeTSRegistry {
         }
       }
       rec.rolledBack = true;
+      this.incrementDiagnostics(rec.orgId, "rollbacks");
       rolledBackActions.push(rec.actionName);
       restoredSnapshots.push(restored);
     }
