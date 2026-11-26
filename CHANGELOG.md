@@ -4,6 +4,24 @@ All notable changes to `AgentNativeSDK` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-26
+
+### Added
+- Pluggable `@runtime_checkable class IdempotencyStore(Protocol)` (14-method tenant-isolated storage contract) and zero-disk bounded-FIFO `InMemoryIdempotencyStore` (`max_records=5000`, `max_approvals=5000`, `lease_token` fencing, and monotonic LIFO `seq` ordering) for stateless edge runtimes and custom PostgreSQL/Redis store adapters ([ADR-004](docs/adr/004-pluggable-store-protocol-rate-limiting-and-fetch-transport.md)).
+- Field-level `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` diff hints (`compute_payload_diff` in `src/agent_native_sdk/diff.py` emitting `{added, removed, changed, changed_fields}` inside `field_hints[0].constraints.diff`) to accelerate single-turn agent self-correction on accidental key reuse.
+- Non-destructive rollback previews (`RollbackPreview`, `RollbackPreviewStep`, `build_rollback_preview`, `sdk.preview_rollback()`, `sdk.preview_transaction_rollback()`, `GET /mcp/rollback/{idempotency_key}/preview`, and `GET /mcp/transactions/{transaction_id}/preview-rollback`) surfacing LIFO step order, redacted `pre_state_snapshot` state, and `irreversible_actions` before live compensation.
+- Per-tenant token-bucket rate limiting (`TenantRateLimiter`, `RateLimitDecision`, `rate_limit_rps` / `AGENT_SDK_RATE_LIMIT_RPS`, and `rate_limit_burst` / `AGENT_SDK_RATE_LIMIT_BURST` with bounded FIFO `max_orgs=2000`) returning HTTP `429 RATE_LIMIT_EXCEEDED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+- Zero-dependency OpenMetrics / Prometheus endpoint (`GET /mcp/metrics`, `text/plain; version=0.0.4; charset=utf-8`) exporting gateway and per-tenant request, dry-run, idempotent replay, validation error, self-healed, rate-limited, and rollback counters.
+- TypeScript Web Standard Fetch gateway (`registry.createFetchHandler()` in `@agent-native-sdk/typescript` v0.3.0) bringing `GET /llms.txt`, `GET /mcp/tools.json`, `POST /mcp/rpc` (MCP `2025-03-26` JSON-RPC 2.0), `GET /mcp/diagnostics`, `GET /mcp/metrics`, rollback and rollback-preview routes, `GatewayMode` (`AGENT_SDK_MODE`), SHA-256 `crypto.timingSafeEqual` `apiKeys` auth, per-tenant rate limiting (`rateLimitRps`, `rateLimitBurst`), `maxBodyBytes`, `previewRollback()`, `previewTransactionRollback()`, `getDiagnostics()`, and `renderPrometheusMetrics()` to Next.js App Router, Hono, Bun, Deno, and Cloudflare Workers.
+
+### Changed
+- Upgraded `AgentNativeSDK(store=...)` to accept any `IdempotencyStore` implementation and bumped default `app_version` across Python and TypeScript packages to `"0.3.0"`.
+- Upgraded the embedded Governance Console (`GET /mcp/console`) confirmation `<dialog>` to fetch and display live `RollbackPreview` step tables (highlighting irreversible steps) before executing rollbacks, and enforced WCAG 2.4.3 focus restoration back to the originating trigger button on close.
+
+### Security
+- Redacted both `retry_example` and `constraints.diff` via `redact_sensitive_data` on `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` (`diff.py` and `sdk.py`), preventing sensitive values in previously committed payloads from being exfiltrated by probing an existing `Idempotency-Key` with a modified body (`T-07`).
+- Mitigated noisy-neighbor runaway agent loops via bounded-FIFO (`max_orgs=2000`) per-tenant token-bucket rate limiting (`429 RATE_LIMIT_EXCEEDED`) across Python and TypeScript gateways (`T-11`).
+
 ## [0.2.0] - 2026-11-26
 
 ### Added

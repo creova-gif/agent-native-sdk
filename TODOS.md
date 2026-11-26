@@ -1,54 +1,36 @@
 # TODOS
 
-Deferred Phase 2 and Phase 3 engineering items tracked from `docs/designs/ceo-and-eng-review-plan.md` (`REM-2`, `REM-3`, and `EXP-1`).
+Deferred Phase 2 and Phase 3 engineering items tracked after `v0.3.0` (`ADR-004`).
 
 ## Storage & Multi-Pod Scale
 
-### Distributed Redis and PostgreSQL IdempotencyStore Adapter
+### `PostgresIdempotencyStore` and `RedisIdempotencyStore` Adapters
 
-- **What:** Implement async `PostgresIdempotencyStore` and `RedisIdempotencyStore` backends matching the `SQLiteIdempotencyStore` v2 protocol (`(org_id, idempotency_key)` composite uniqueness, `uuid4` `lease_token` fencing on `IN_FLIGHT` records, single-use TTL dry-run claims, and chunked LIFO `status='COMMITTED'` batch rollbacks).
-- **Why:** `SQLiteIdempotencyStore` with `WAL` mode coordinates multi-worker Uvicorn processes on a single host, whereas horizontally scaled multi-pod Kubernetes, ECS, or Cloud Run deployments require shared network state so concurrent retries and transaction rollbacks see a single source of truth.
-- **Context:** Deferred from `docs/designs/ceo-and-eng-review-plan.md` (`REM-2` and Section 10) for Phase 2 once multi-pod design partners onboard. PostgreSQL implementation should use `INSERT ... ON CONFLICT` with `lease_token` checks and `DELETE ... RETURNING` for single-use dry-run claims; Redis implementation should encapsulate lease claim and dry-run consumption in atomic Lua scripts.
+- **What:** Implement distributed `PostgresIdempotencyStore` and `RedisIdempotencyStore` backends satisfying the `@runtime_checkable IdempotencyStore` 14-method `Protocol` shipped in `v0.3.0` (`(org_id, idempotency_key)` composite uniqueness, `uuid4` `lease_token` fencing on `IN_FLIGHT` records, single-use TTL dry-run claims, and chunked LIFO `status='COMMITTED'` batch rollbacks).
+- **Why:** `SQLiteIdempotencyStore` with `WAL` mode coordinates multi-worker Uvicorn processes on a single host and `InMemoryIdempotencyStore` serves stateless edge workers, whereas horizontally scaled multi-pod Kubernetes, ECS, or Cloud Run deployments require shared network state so concurrent retries and transaction rollbacks observe one source of truth.
+- **Context:** `v0.3.0` decoupled `AgentNativeSDK` from SQLite via `IdempotencyStore` in `src/agent_native_sdk/store.py` (`ADR-004`). PostgreSQL should use `INSERT ... ON CONFLICT` with `lease_token` predicates and `DELETE ... RETURNING` for single-use dry-run claims; Redis should encapsulate lease claim and dry-run consumption in atomic Lua scripts.
 - **Effort:** M (human: ~2 days / AI: ~45 min)
 - **Priority:** P2
-- **Depends on:** v0.2.0 `SQLiteIdempotencyStore` v2 `lease_token` and `StoredIdempotencyRecord` contract in `src/agent_native_sdk/store.py`.
+- **Depends on:** `v0.3.0` `@runtime_checkable IdempotencyStore` protocol and `StoredIdempotencyRecord` contract in `src/agent_native_sdk/store.py`.
 
 ## Hosted Control Plane & Billing
 
-### Next.js 15 Hosted Control Plane Web Application and Stripe Billing
+### Next.js 15 Multi-Cluster Hosted Control Plane & Stripe Billing
 
-- **What:** Build the multi-tenant browser Control Plane (`Next.js 15` App Router, `React 19`, `Turbopack`, `Tailwind CSS v4`, `shadcn/ui`, `lucide-react`, `PostHog`, `Sentry`) and Stripe metered/tiered SaaS billing (`$149-$499/mo`) defined in `docs/designs/control-plane-ui-spec.md`.
-- **Why:** Single-host operators can inspect state via the embedded `GET /mcp/console` shipped in v0.2.0 (`ADR-003`), whereas multi-cluster enterprise SaaS teams want centralized visual diffing, organization RBAC key management, and metered billing.
-- **Context:** Deferred from `docs/designs/ceo-and-eng-review-plan.md` (`EXP-1` and Section 11) to Phase 2/3. Version `0.2.0` ships all required gateway data contracts (`GET /mcp/diagnostics`, `GET /mcp/records`, `GET /mcp/approvals`, `GET /mcp/tools.json`, `POST /mcp/rpc`, and `POST /mcp/transactions/{tx_id}/rollback`) plus the UI specification in `docs/designs/control-plane-ui-spec.md`.
+- **What:** Build the multi-cluster browser Control Plane (`Next.js 15` App Router, `React 19`, `Turbopack`, `Tailwind CSS v4`, `shadcn/ui`, `lucide-react`, `PostHog`, `Sentry`) and Stripe metered/tiered SaaS billing (`$149-$499/mo`) defined in `docs/designs/control-plane-ui-spec.md`.
+- **Why:** Single-cluster operators can inspect redacted records, dry-run approvals, and live `RollbackPreview` modals via the embedded `GET /mcp/console`, whereas multi-cluster enterprise SaaS teams want centralized visual diffing, organization RBAC key provisioning, cross-environment policy rollouts, and metered billing.
+- **Context:** Deferred to Phase 2/3 (`EXP-1`). Versions `0.2.0` and `0.3.0` ship all gateway data contracts (`GET /mcp/diagnostics`, `GET /mcp/metrics`, `GET /mcp/records`, `GET /mcp/approvals`, `GET /mcp/tools.json`, `POST /mcp/rpc`, `GET /mcp/transactions/{tx_id}/preview-rollback`, and `POST /mcp/transactions/{tx_id}/rollback`) plus `@agent-native-sdk/typescript` `createFetchHandler()`.
 - **Effort:** XL (human: ~2 weeks / AI: ~4 hours)
 - **Priority:** P2
-- **Depends on:** `docs/designs/control-plane-ui-spec.md`, `GET /mcp/diagnostics` (`src/agent_native_sdk/telemetry.py`), and `PostgresIdempotencyStore`.
+- **Depends on:** `docs/designs/control-plane-ui-spec.md`, `GET /mcp/metrics`, `RollbackPreview` endpoints, and `PostgresIdempotencyStore`.
 
-## Runtime Governance & TypeScript Transport
+## Enterprise Identity & Access Management
 
-### TypeScript AGENT_SDK_MODE Parity
+### OIDC/JWKS JWT Tenant Claim Verifier
 
-- **What:** Extend `AGENT_SDK_MODE=enforcing|shadow|disabled` mode resolution (shipped in Python `security.py` / `AgentNativeSDK` in v0.2.0) to `AgentNativeTSRegistry` in `@agent-native-sdk/typescript`.
-- **Why:** Keeps progressive rollout (`shadow`) and incident bypass (`disabled`) semantics identical across Python and TypeScript runtimes.
-- **Context:** Python `AgentNativeSDK` shipped `mode="enforcing" | "shadow" | "disabled"` in v0.2.0 (`ADR-003`); TypeScript registry mode parity will land alongside the TypeScript HTTP/Fetch transport adapter.
-- **Effort:** S (human: ~2 hours / AI: ~10 min)
-- **Priority:** P2
-- **Depends on:** `src/agent_native_sdk/security.py` and `typescript/src/index.ts`.
-
-### Character-Level 409 Payload Diff and Dry-Run Rollback Preview
-
-- **What:** Include field-by-field and character-level payload diffs in `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` `field_hints` (`Delight 4`), and add `GET /mcp/transactions/{transaction_id}/preview-rollback` (`Delight 5`) returning the LIFO sequence of `COMMITTED` actions and `pre_state_snapshot` payloads without invoking `rollback_fn`.
-- **Why:** Explicit payload diffs tell an agent immediately which field changed between retries, and dry-run rollback previews let humans and agents verify the exact records affected by a transaction undo before mutating production rows.
-- **Context:** Scoped in `docs/designs/ceo-and-eng-review-plan.md` Step 0G (`Delight 4` and `Delight 5`) and deferred to Phase 2 so v0.2.0 focused on tenant isolation, fenced `IN_FLIGHT` leases, `POST /mcp/rpc`, and `GET /mcp/diagnostics`.
-- **Effort:** S (human: ~5 hours / AI: ~20 min)
-- **Priority:** P3
-- **Depends on:** Tenant-scoped `get_transaction_records` (`status='COMMITTED'`) in `src/agent_native_sdk/store.py`.
-
-### TypeScript HTTP, Next.js, and Fetch Transport Adapter
-
-- **What:** Ship an HTTP Web `Request`/`Response` transport adapter in `@agent-native-sdk/typescript` mounting `GET /llms.txt`, `GET /mcp/tools.json`, `POST /mcp/rpc` (JSON-RPC 2.0), `GET /mcp/diagnostics`, and `/mcp/rollback*` routes for Next.js App Router, Hono, and Cloudflare Workers.
-- **Why:** `AgentNativeTSRegistry` v0.2.0 implements full state-machine parity in memory (`orgId` isolation, key-sorted SHA-256 fingerprints, single-use `requireDryRun`, bounded FIFO maps, and LIFO rollbacks); adding a Fetch wire adapter gives TypeScript servers the same zero-boilerplate HTTP endpoints as FastAPI `sdk.mount(app)`.
-- **Context:** Deferred from `docs/designs/ceo-and-eng-review-plan.md` (`REM-3` / `T4`) to Phase 2 after completing core TypeScript registry parity in `typescript/src/index.ts`.
+- **What:** Add an optional OIDC/JWKS bearer JWT verifier (`jwks_url`, `issuer`, `audience`, `org_claim="org_id"`) alongside static `api_keys` in `src/agent_native_sdk/security.py` and `@agent-native-sdk/typescript`, caching rotated public keys with bounded TTL refresh.
+- **Why:** Static 256-bit `api_keys` verified via constant-time `hmac.compare_digest` / `crypto.timingSafeEqual` cover service-to-service agent credentials cleanly, while enterprise SaaS platforms delegating short-lived OAuth 2.1 / OIDC tokens from Okta, Auth0, Entra ID, or Google Workspace want cryptographic tenant-claim extraction without per-tenant static key synchronization.
+- **Context:** Complements existing zero-trust `X-Org-Id` spoofing checks (`403 TENANT_MISMATCH`) by binding the verified JWT `org_claim` directly to `request.state.org_id`.
 - **Effort:** M (human: ~1.5 days / AI: ~35 min)
 - **Priority:** P2
-- **Depends on:** `AgentNativeTSRegistry` v0.2.0 (`typescript/src/index.ts`) and `POST /mcp/rpc` wire specification (`src/agent_native_sdk/rpc.py`).
+- **Depends on:** `src/agent_native_sdk/security.py` principal-binding pipeline and `@agent-native-sdk/typescript` `createFetchHandler()` auth middleware.

@@ -25,6 +25,13 @@
 - [x] Add deterministic benchmark gate CLI (`benchmarks/run_benchmarks.py --check`), `90%` coverage CI gate, `.github/CODEOWNERS`, and `.github/dependabot.yml`
 - [x] Publish non-root multi-stage `Dockerfile` (`python:3.12-slim`, UID `10001`), `.dockerignore`, `.env.example`, `SECURITY.md`, 10-threat STRIDE `docs/THREAT_MODEL.md`, `docs/API_REFERENCE.md`, `docs/OPERATIONS_RUNBOOK.md`, and `ADR-003`
 
-## Wave 3: Launch & Design Partner Validation
-- [x] Publish clean `README.md` with architecture diagram and reproducible benchmark numbers
+## Wave 3: v0.3.0 Pluggable Storage, Redacted Diffs & Rollback Previews, Rate Limiting, OpenMetrics & TypeScript Fetch Gateway
+- [x] Extract `@runtime_checkable class IdempotencyStore(Protocol)` (14-method contract) and ship bounded-FIFO `InMemoryIdempotencyStore` (`max_records=5000`, `max_approvals=5000`) (`store.py`)
+- [x] Add redacted field-level `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` payload diffs (`compute_payload_diff` + `retry_example` redaction) and non-destructive `RollbackPreview` endpoints (`GET /mcp/rollback/{key}/preview`, `GET /mcp/transactions/{tx_id}/preview-rollback`) (`diff.py`, `sdk.py`)
+- [x] Enforce per-tenant token-bucket rate limiting (`TenantRateLimiter`, `429 RATE_LIMIT_EXCEEDED`, `Retry-After`, `X-RateLimit-*`) and expose zero-dependency OpenMetrics (`GET /mcp/metrics`) (`security.py`, `telemetry.py`)
+- [x] Upgrade `/mcp/console` confirmation `<dialog>` with live `RollbackPreview` step inspection and WCAG 2.4.3 trigger-focus restoration (`console.py`)
+- [x] Ship TypeScript Web Standard Fetch gateway (`registry.createFetchHandler()`) with `GatewayMode` (`AGENT_SDK_MODE`), SHA-256 `crypto.timingSafeEqual` `apiKeys` auth, rate limiting, OpenMetrics, and rollback previews (`typescript/src/index.ts`)
+- [x] Publish `ADR-004`, updated `THREAT_MODEL.md` (`T-07`, `T-11`), `SECURITY.md`, `API_REFERENCE.md`, `OPERATIONS_RUNBOOK.md` (Playbooks 4 & 5, Prometheus config), `CHANGELOG.md`, `TODOS.md`, and reproducible `README.md` benchmarks
+
+## Wave 4: External Design-Partner Validation
 - [ ] Run first external design-partner or open-source release

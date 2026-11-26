@@ -1,13 +1,24 @@
-# API Reference: AgentNativeSDK v0.2.0
+# API Reference: AgentNativeSDK v0.3.0
 
-Complete reference for the Python FastAPI gateway (`agent_native_sdk`) and TypeScript registry (`@agent-native-sdk/typescript`).
+Complete reference for the Python FastAPI gateway (`agent_native_sdk`) and TypeScript Web Fetch gateway (`@agent-native-sdk/typescript`).
 
 ---
 
 ## 1. Python Gateway: `AgentNativeSDK`
 
 ```python
-from agent_native_sdk import AgentNativeSDK
+from agent_native_sdk import (
+    AgentNativeSDK,
+    IdempotencyStore,
+    InMemoryIdempotencyStore,
+    RateLimitDecision,
+    RollbackPreview,
+    RollbackPreviewStep,
+    SQLiteIdempotencyStore,
+    TenantRateLimiter,
+    build_rollback_preview,
+    compute_payload_diff,
+)
 ```
 
 ### Constructor Signature
@@ -17,14 +28,14 @@ AgentNativeSDK(
     app: FastAPI | None = None,
     *,
     app_name: str = "SaaS Agent API",
-    app_version: str = "0.2.0",
+    app_version: str = "0.3.0",
     base_url: str = "http://localhost:8000",
     description: str = (
         "Agent-First API surface with /llms.txt, MCP tools, X-Dry-Run previews, "
         "idempotency, and compensating rollbacks."
     ),
     db_path: str = ":memory:",
-    store: SQLiteIdempotencyStore | None = None,
+    store: IdempotencyStore | None = None,
     enable_global_rollback: bool = False,
     dry_run_ttl_seconds: float = 900.0,
     in_flight_ttl_seconds: float = 60.0,
@@ -32,6 +43,8 @@ AgentNativeSDK(
     max_body_bytes: int = 1_048_576,
     mode: Literal["enforcing", "shadow", "disabled"] | None = None,
     enable_console: bool = True,
+    rate_limit_rps: float | None = None,
+    rate_limit_burst: int | None = None,
 )
 ```
 
@@ -41,18 +54,20 @@ AgentNativeSDK(
 | :--- | :--- | :--- | :--- |
 | `app` | `FastAPI \| None` | `None` | Optional FastAPI application to mount immediately during initialization. If omitted, call `sdk.mount(app)` after route registration. |
 | `app_name` | `str` | `"SaaS Agent API"` | Human-readable application name emitted in `/llms.txt`, `/mcp/tools.json`, `/mcp/console`, and MCP `initialize`. |
-| `app_version` | `str` | `"0.2.0"` | Semantic version string advertised in discovery manifests and JSON-RPC server info. |
+| `app_version` | `str` | `"0.3.0"` | Semantic version string advertised in discovery manifests and JSON-RPC server info. |
 | `base_url` | `str` | `"http://localhost:8000"` | Canonical public origin (trailing `/` stripped) rendered in `/llms.txt` instructions and `MCPToolsManifest`. Also configurable via `AGENT_SDK_BASE_URL`. |
 | `description` | `str` | `"Agent-First API surface..."` | Summary block rendered at the top of `/llms.txt`. |
 | `db_path` | `str` | `":memory:"` | SQLite database file path (or `":memory:"`) passed to `SQLiteIdempotencyStore` when `store` is not provided. Also configurable via `AGENT_SDK_DB_PATH`. |
-| `store` | `SQLiteIdempotencyStore \| None` | `None` | Pre-configured `SQLiteIdempotencyStore` instance. Overrides `db_path`, `dry_run_ttl_seconds`, and `in_flight_ttl_seconds` when supplied. |
+| `store` | `IdempotencyStore \| None` | `None` | Pluggable storage backend satisfying `@runtime_checkable IdempotencyStore` (for example `SQLiteIdempotencyStore`, `InMemoryIdempotencyStore`, or a custom PostgreSQL/Redis store). Overrides `db_path`, `dry_run_ttl_seconds`, and `in_flight_ttl_seconds` when supplied. |
 | `enable_global_rollback` | `bool` | `False` | Controls whether `POST /mcp/rollback-all` is enabled (`200`) or rejected with `403 GLOBAL_ROLLBACK_DISABLED`. Keep `False` in multi-tenant production. |
 | `dry_run_ttl_seconds` | `float` | `900.0` | Validity window in seconds (`15` minutes) for single-use `(org_id, request_fingerprint)` approvals created by `X-Dry-Run: true`. |
-| `in_flight_ttl_seconds` | `float` | `60.0` | Lease duration in seconds for `IN_FLIGHT` SQLite records fenced by `uuid4` `lease_token` before stalled reservations become eligible for reclamation. |
+| `in_flight_ttl_seconds` | `float` | `60.0` | Lease duration in seconds for `IN_FLIGHT` records fenced by `uuid4` `lease_token` before stalled reservations become eligible for reclamation. |
 | `api_keys` | `Mapping[str, str] \| None` | `None` | Zero-trust credential map (`{"<secret_token>": "<org_id>"}`). Verified via constant-time `hmac.compare_digest` from `Authorization: Bearer <token>` or `X-API-Key: <token>`. Missing/invalid keys return `401 AUTHENTICATION_REQUIRED`; mismatched `X-Org-Id` headers return `403 TENANT_MISMATCH`. |
 | `max_body_bytes` | `int` | `1_048_576` | Maximum allowed request body size in bytes (`1 MiB` default, configurable via `AGENT_SDK_MAX_BODY_BYTES`). Payloads exceeding this limit fail with `413 PAYLOAD_TOO_LARGE`. |
 | `mode` | `Literal["enforcing", "shadow", "disabled"] \| None` | `None` | Runtime governance mode. When `None`, resolves `AGENT_SDK_MODE` environment variable (default `"enforcing"`). `"shadow"` logs telemetry without blocking live calls; `"disabled"` bypasses action interception. |
 | `enable_console` | `bool` | `True` | Mounts the zero-build WCAG 2.1 AA Governance Console (`GET /mcp/console`) and redacted inspection endpoints (`GET /mcp/records`, `GET /mcp/approvals`). Set `False` to disable inspector routes. |
+| `rate_limit_rps` | `float \| None` | `None` | Sustained per-tenant token-bucket refill rate in requests/second (also configurable via `AGENT_SDK_RATE_LIMIT_RPS`). When positive, excess requests return `429 RATE_LIMIT_EXCEEDED`. |
+| `rate_limit_burst` | `int \| None` | `None` | Maximum per-tenant token-bucket burst capacity (also configurable via `AGENT_SDK_RATE_LIMIT_BURST`; defaults to `max(1, ceil(rate_limit_rps))` when `rate_limit_rps` is set). |
 
 ### Instance Methods
 
@@ -62,12 +77,23 @@ AgentNativeSDK(
 | `import_openapi_routes` | `import_openapi_routes(app: FastAPI \| None = None, *, include_tags: list[str] \| None = None, exclude_paths: list[str] \| None = None) -> int` | Imports undecorated FastAPI `APIRoute` endpoints into the SDK action registry and returns the number of imported actions. |
 | `refresh_routes` | `refresh_routes() -> None` | Rebuilds O(1) static and compiled regex route tables from `@agent_action` decorators and `imported_specs`. |
 | `get_action` | `get_action(name: str) -> ActionSpec \| None` | Returns the registered `ActionSpec` for `name`, or `None` if unregistered. |
+| `preview_rollback` | `preview_rollback(idempotency_key: str, org_id: str = "default") -> RollbackPreview` | Builds a read-only `RollbackPreview` for a single `Idempotency-Key` in `org_id` without invoking `rollback_fn` or mutating state. |
+| `preview_transaction_rollback` | `preview_transaction_rollback(transaction_id: str, org_id: str = "default") -> RollbackPreview` | Builds a read-only LIFO (`seq DESC`) `RollbackPreview` for all `COMMITTED` steps in `(org_id, transaction_id)`, listing any `irreversible_actions`. |
 | `rollback` | `async rollback(idempotency_key: str, org_id: str = "default") -> RollbackResult` | Executes the compensating `rollback_fn` for a single `COMMITTED` mutation scoped to `org_id`. |
 | `rollback_transaction` | `async rollback_transaction(transaction_id: str, org_id: str = "default") -> RollbackResult` | Rolls back all `COMMITTED` mutations matching `(org_id, transaction_id)` in reverse `seq DESC` (LIFO) order. |
 | `rollback_all` | `async rollback_all(org_id: str = "default") -> RollbackResult` | Rolls back all active `COMMITTED` mutations for `org_id` when `enable_global_rollback=True`; raises `AgentActionError(status_code=403)` otherwise. |
 | `generate_mcp_manifest` | `generate_mcp_manifest() -> MCPToolsManifest` | Builds the MCP `2025-03-26` manifest model returned by `GET /mcp/tools.json`. |
 | `generate_llms_txt` | `generate_llms_txt() -> str` | Builds the Markdown discovery document returned by `GET /llms.txt`. |
-| `aclose` / `close` | `async aclose() -> None` / `close() -> None` | Closes the shared `httpx.AsyncClient` loopback transport and SQLite connection. |
+| `aclose` / `close` | `async aclose() -> None` / `close() -> None` | Closes the shared `httpx.AsyncClient` loopback transport and underlying `IdempotencyStore`. |
+
+### Pluggable Stores, Diffs, Previews & Rate Limiting
+
+- **`IdempotencyStore` (`@runtime_checkable Protocol`):** 14-method tenant-isolated storage contract (`get_record`, `list_records`, `reserve_execution`, `commit_execution`, `abort_execution`, `record_dry_run_approval`, `list_dry_run_approvals`, `has_valid_dry_run_approval`, `claim_dry_run_approval`, `consume_dry_run_approval`, `mark_rolled_back`, `get_transaction_records`, `get_all_active_records`, `close`). Custom PostgreSQL or Redis adapters satisfy `isinstance(adapter, IdempotencyStore)` without subclassing `SQLiteIdempotencyStore`.
+- **`InMemoryIdempotencyStore(dry_run_ttl_seconds=900.0, in_flight_ttl_seconds=60.0, max_records=5000, max_approvals=5000)`:** Zero-disk `IdempotencyStore` with `uuid4` `lease_token` fencing, monotonic LIFO `seq` counters, TTL cleanup, and bounded FIFO eviction for stateless edge runtimes and unit test suites.
+- **`RollbackPreview` & `RollbackPreviewStep`:** Pydantic v2 models returned by preview methods and endpoints. `RollbackPreview` exposes `status` (`"ready"` | `"noop"`), `org_id`, `idempotency_key`, `transaction_id`, `total_steps`, `reversible_steps`, `irreversible_actions: list[str]`, and `steps: list[RollbackPreviewStep]` (each step carrying `idempotency_key`, `action_name`, `method`, `path`, `has_rollback_handler`, `pre_state_snapshot` redacted via `redact_sensitive_data`, and `created_at`).
+- **`compute_payload_diff(expected_payload, actual_payload) -> dict[str, Any]`:** Computes a redacted field-level delta (`{"added": ..., "removed": ..., "changed": ..., "changed_fields": [...]}`) included in `field_hints[0].constraints["diff"]` on `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`.
+- **`build_rollback_preview(records, actions_by_name, *, org_id, idempotency_key=None, transaction_id=None) -> RollbackPreview`:** Pure helper assembling a non-destructive `RollbackPreview` from `StoredIdempotencyRecord` rows.
+- **`TenantRateLimiter(rps, burst=None, max_orgs=2000)` & `RateLimitDecision`:** Bounded-FIFO token-bucket limiter returning `RateLimitDecision(allowed: bool, limit: int, remaining: int, retry_after_seconds: float)`.
 
 ---
 
@@ -132,10 +158,13 @@ All endpoints respect `api_keys` authentication (`Authorization: Bearer <token>`
 | `GET /mcp/tools.json` | `MCPToolsManifest` (`200`) | MCP `2025-03-26` tool catalog including JSON Schemas, `MCPToolAnnotations`, `requiredHeaders`, `optionalHeaders`, and governance endpoint URLs. |
 | `POST /mcp/rpc` | JSON-RPC 2.0 (`200` / `202`) | Streamable HTTP MCP endpoint supporting `ping`, `initialize`, `notifications/*` (`202` empty body), `tools/list`, and `tools/call` (`CallToolResult`). |
 | `GET /mcp/diagnostics` | `MCPDiagnosticsResponse` (`200`) | Read-only tenant telemetry counters (`total_requests`, `dry_runs`, `idempotent_replays`, `validation_errors`, `self_healed_count`, `rollbacks`). |
-| `GET /mcp/console` | `text/html` (`200` / `404` if disabled) | Zero-build WCAG 2.1 AA operator console with strict CSP for inspecting dry-run approvals, redacted records, diagnostics, and LIFO rollbacks. |
+| `GET /mcp/metrics` | `text/plain; version=0.0.4; charset=utf-8` (`200`) | Zero-dependency OpenMetrics / Prometheus exposition of gateway and per-tenant request, dry-run, replay, validation error, self-healed, rate-limit, and rollback counters. |
+| `GET /mcp/console` | `text/html` (`200` / `404` if disabled) | Zero-build WCAG 2.1 AA operator console with strict CSP, WCAG 2.4.3 modal focus restoration, and live rollback preview `<dialog>`. |
 | `GET /mcp/records` | `application/json` (`200`) | Tenant-scoped list of stored idempotency records (`limit` query param, default `50`, max `200`) with sensitive fields masked via `redact_sensitive_data`. |
 | `GET /mcp/approvals` | `application/json` (`200`) | Tenant-scoped list of active, unconsumed `agent_dry_run_approvals` and remaining TTL seconds. |
+| `GET /mcp/rollback/{idempotency_key}/preview` | `RollbackPreview` (`200`) | Non-destructive rollback preview for a single `Idempotency-Key` in the caller's `org_id`, returning `reversible_steps`, `irreversible_actions`, and redacted `pre_state_snapshot`. |
 | `POST /mcp/rollback/{idempotency_key}` | `RollbackResult` (`200` / `409` / `500`) | Executes compensating `rollback_fn` for a single committed mutation in the caller's `org_id`. Returns `status="noop"` if not found or already rolled back. |
+| `GET /mcp/transactions/{transaction_id}/preview-rollback` | `RollbackPreview` (`200`) | Non-destructive LIFO (`seq DESC`) preview of all `COMMITTED` mutations in `transaction_id` for the caller's `org_id` without invoking `rollback_fn`. |
 | `POST /mcp/transactions/{transaction_id}/rollback` | `RollbackResult` (`200` / `500`) | Executes LIFO (`seq DESC`) compensating rollbacks across all `COMMITTED` actions in `transaction_id` for the caller's `org_id`. |
 | `POST /mcp/rollback-all` | `RollbackResult` (`200` / `403` / `500`) | Rolls back all active mutations for `org_id` when `enable_global_rollback=True`; returns `403 GLOBAL_ROLLBACK_DISABLED` by default. |
 
@@ -174,6 +203,51 @@ Every `4xx` and `5xx` action error (except `500 partial_failure`, which returns 
 }
 ```
 
+### `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` Field-Level Diff Wire Example
+
+When an `Idempotency-Key` is reused with a modified payload, `field_hints[0].constraints.diff` reports `{added, removed, changed, changed_fields}` and both `constraints.diff` and `retry_example` are scrubbed through `redact_sensitive_data`:
+
+```json
+{
+  "status": "error",
+  "error_code": "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
+  "message": "Idempotency-Key 'idem_contact_01' was already used with a different request payload on field(s): tier.",
+  "action_name": "create_contact",
+  "field_hints": [
+    {
+      "field": "Idempotency-Key",
+      "issue": "Payload fingerprint does not match original execution for this Idempotency-Key.",
+      "expected_type": "string (UUIDv4)",
+      "allowed_values": null,
+      "constraints": {
+        "diff": {
+          "added": {},
+          "removed": {},
+          "changed": {
+            "tier": {
+              "expected": "pro",
+              "actual": "enterprise"
+            }
+          },
+          "changed_fields": ["tier"]
+        }
+      },
+      "suggested_fix": "Generate a new Idempotency-Key for modified fields ['tier'] or resend the original payload.",
+      "example_value": "idem_fresh_uuid_v4"
+    }
+  ],
+  "retry_example": {
+    "contact_id": "c_999",
+    "name": "Test User",
+    "email": "test@acme.io",
+    "company": "Acme",
+    "tier": "pro",
+    "api_key": "[REDACTED]"
+  },
+  "recovery_suggestion": "Use a fresh Idempotency-Key when changing request parameters, or restore the original payload."
+}
+```
+
 ### HTTP Error Codes
 
 | HTTP Status | `error_code` / `status` | Cause | Agent / Operator Recovery |
@@ -184,12 +258,13 @@ Every `4xx` and `5xx` action error (except `500 partial_failure`, which returns 
 | `403` | `TENANT_MISMATCH` | Authenticated API key is bound to `org_a`, but request passed `X-Org-Id: org_b` (or `_meta.orgId: "org_b"`). | Omit `X-Org-Id` or match the `org_id` bound to the credential. |
 | `403` | `GLOBAL_ROLLBACK_DISABLED` | Caller invoked `POST /mcp/rollback-all` while `enable_global_rollback=False`. | Roll back by key (`/mcp/rollback/{key}`) or transaction (`/mcp/transactions/{tx_id}/rollback`). |
 | `404` | `UNKNOWN_AGENT_ACTION` | `AgentNativeTSRegistry.execute()` called with an unregistered `actionName`. | Check `allowedValues` in `fieldHints` or inspect `/mcp/tools.json`. |
-| `409` | `IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` | `Idempotency-Key` reused with a different method, path, or canonical payload fingerprint. | Generate a fresh `Idempotency-Key` for new parameters or resend the original payload. |
+| `409` | `IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` | `Idempotency-Key` reused with a different method, path, or canonical payload fingerprint. | Inspect `field_hints[0].constraints.diff` (`added`, `removed`, `changed`, `changed_fields`), then generate a fresh `Idempotency-Key` or resend the original payload. |
 | `409` | `IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK` | `Idempotency-Key` belongs to a mutation already marked `rolled_back=1`. | Generate a brand-new `Idempotency-Key` before re-executing the mutation. |
 | `409` | `IDEMPOTENCY_KEY_IN_FLIGHT` | Another worker currently holds an active `IN_FLIGHT` lease (`< in_flight_ttl_seconds`) for `(org_id, key)`. | Back off briefly and retry with the same `Idempotency-Key` to receive the cached `2xx` replay. |
 | `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `max_body_bytes` (default `1_048_576` bytes). | Reduce request payload size below `max_body_bytes` or split into smaller batch items. |
 | `422` | `SCHEMA_VALIDATION_FAILED` | Pydantic body model or `TypeAdapter` path/query parameter failed validation. | Apply `field_hints[i].suggested_fix` or adapt `retry_example` in a single retry. |
 | `428` | `DRY_RUN_REQUIRED` | Live call hit an action with `require_dry_run=True` without an active single-use dry-run approval. | Call the identical endpoint with `X-Dry-Run: true` first, inspect `DryRunPreview`, then resend live. |
+| `429` | `RATE_LIMIT_EXCEEDED` | Tenant exhausted its token bucket (`rate_limit_rps` / `rate_limit_burst`). Response includes `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining`. | Sleep for `Retry-After` seconds and retry with the identical `Idempotency-Key`. |
 | `500` | `DRY_RUN_FAILED` | Unhandled exception raised inside `dry_run_fn` or `snapshot_fn` during `X-Dry-Run: true`. | Inspect server logs via `trace_id` and fix downstream read dependency. |
 | `500` | `SNAPSHOT_FAILED` | Unhandled exception raised inside `snapshot_fn` prior to live handler execution (reservation aborted safely). | Inspect server logs; dry-run approval is preserved for retry once snapshot storage recovers. |
 | `500` | `INTERNAL_ACTION_ERROR` | Unhandled exception raised inside the live FastAPI route handler (reservation aborted; dry-run approval restored). | Inspect server logs via `trace_id` and retry once downstream fault clears. |
@@ -206,13 +281,14 @@ Every `4xx` and `5xx` action error (except `500 partial_failure`, which returns 
 
 ---
 
-## 5. TypeScript SDK: `AgentNativeTSRegistry`
+## 5. TypeScript SDK: `AgentNativeTSRegistry` (`@agent-native-sdk/typescript` v0.3.0)
 
 ```typescript
 import {
   AgentNativeTSRegistry,
   computeRequestFingerprint,
   normalizeOrgId,
+  type GatewayMode,
 } from "@agent-native-sdk/typescript";
 ```
 
@@ -220,20 +296,56 @@ import {
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `appName` | `string` | Required | Application title rendered in `generateLlmsTxt()` and `generateMcpManifest()`. |
-| `appVersion` | `string` | `"0.2.0"` | Semantic version string. |
+| `appName` | `string` | Required | Application title rendered in `generateLlmsTxt()`, `generateMcpManifest()`, and JSON-RPC `initialize`. |
+| `appVersion` | `string` | `"0.3.0"` | Semantic version string. |
 | `baseUrl` | `string` | `"http://localhost:3000"` | Canonical base URL without trailing slash. |
 | `description` | `string` | `"Agent-First API surface..."` | Summary text rendered in `generateLlmsTxt()`. |
 | `maxRecords` | `number` | `1000` | Renewal-safe FIFO bound on stored idempotency records. |
 | `maxApprovals` | `number` | `1000` | Renewal-safe FIFO bound on single-use dry-run approvals. |
 | `dryRunTtlMs` | `number` | `900_000` | Expiration window in milliseconds (`15` minutes) for dry-run approvals. |
 | `enableGlobalRollback` | `boolean` | `false` | Enables `rollbackAll(orgId)`; returns `{ status: 403, body: AgentErrorResponse }` when `false`. |
+| `apiKeys` | `Record<string, string>` | `undefined` | Zero-trust credential map (`{"<secret_token>": "<org_id>"}`) verified via SHA-256 + `crypto.timingSafeEqual` on `Authorization: Bearer` and `X-API-Key`. |
+| `mode` | `GatewayMode` (`"enforcing" \| "shadow" \| "disabled"`) | `process.env.AGENT_SDK_MODE ?? "enforcing"` | Runtime governance mode matching Python `AgentNativeSDK`. |
+| `rateLimitRps` | `number` | `undefined` | Sustained per-tenant token-bucket rate in requests/second (`429 RATE_LIMIT_EXCEEDED` when exceeded). |
+| `rateLimitBurst` | `number` | `Math.ceil(rateLimitRps)` | Per-tenant token-bucket burst capacity when `rateLimitRps` is enabled. |
+| `maxBodyBytes` | `number` | `1_048_576` | Maximum HTTP request body size enforced by `createFetchHandler()` (`413 PAYLOAD_TOO_LARGE`). |
 
-### Core Methods
+### Core & Fetch Gateway Methods
 
 - `registerAction(def: ActionDefinition<TInput, TOutput>): void`: Registers a typed action with `inputSchema`, optional `validate`, `dryRun`, `snapshot`, `rollback`, and `handler`.
-- `execute(actionName: string, rawInput: Record<string, unknown>, headers?: ExecuteHeaders): Promise<ExecuteResult>`: Runs validation (`422`), tenant SHA-256 fingerprinting, `dryRun` preview (`200`), idempotency replay/conflict check (`200` / `409`), single-use `requireDryRun` enforcement (`428`), `snapshot` (`500 SNAPSHOT_FAILED`), and `handler` (`200` / `500 INTERNAL_ACTION_ERROR`).
+- `createFetchHandler(): (request: Request) => Promise<Response>`: Returns a Web Standard Fetch handler mounting `GET /llms.txt`, `GET /mcp/tools.json`, `POST /mcp/rpc` (MCP `2025-03-26` JSON-RPC 2.0), `GET /mcp/diagnostics`, `GET /mcp/metrics`, `GET /mcp/rollback/:key/preview`, `POST /mcp/rollback/:key`, `GET /mcp/transactions/:txId/preview-rollback`, `POST /mcp/transactions/:txId/rollback`, `POST /mcp/rollback-all`, and all registered action routes.
+- `execute(actionName: string, rawInput: Record<string, unknown>, headers?: ExecuteHeaders): Promise<ExecuteResult>`: Runs governance mode checks (`enforcing` | `shadow` | `disabled`), rate limiting (`429`), validation (`422`), tenant SHA-256 fingerprinting, `dryRun` preview (`200`), idempotency replay and redacted diff check (`200` / `409`), single-use `requireDryRun` enforcement (`428`), `snapshot` (`500 SNAPSHOT_FAILED`), and `handler` (`200` / `500 INTERNAL_ACTION_ERROR`).
+- `previewRollback(idempotencyKey: string, orgId?: string): RollbackPreview`: Returns a non-destructive rollback preview with redacted snapshots for a single key.
+- `previewTransactionRollback(transactionId: string, orgId?: string): RollbackPreview`: Returns a non-destructive LIFO rollback preview across all active steps in `transactionId`.
 - `rollback(idempotencyKey: string, orgId?: string): Promise<RollbackResult>`: Compensates a single committed record for `orgId`.
 - `rollbackTransaction(transactionId: string, orgId?: string): Promise<RollbackResult>`: Compensates all active records for `(orgId, transactionId)` in LIFO order, stopping with `status: "partial_failure"` if a callback throws.
 - `rollbackAll(orgId?: string): Promise<RollbackResult | { status: 403; body: AgentErrorResponse }>`: Compensates all active records for `orgId` when `enableGlobalRollback: true`.
+- `getDiagnostics(orgId?: string): MCPDiagnosticsResponse` & `renderPrometheusMetrics(): string`: Return read-only tenant telemetry counters and OpenMetrics `0.0.4` text exposition.
 - `generateMcpManifest(): MCPToolsManifest` & `generateLlmsTxt(): string`: Emit discovery artifacts matching the Python gateway contract.
+
+### Next.js App Router & Cloudflare Workers Fetch Example
+
+```typescript
+import { AgentNativeTSRegistry } from "@agent-native-sdk/typescript";
+
+export const registry = new AgentNativeTSRegistry({
+  appName: "Acme Billing Agent API",
+  appVersion: "0.3.0",
+  baseUrl: "https://api.acme.io",
+  apiKeys: process.env.ACME_AGENT_KEY ? { [process.env.ACME_AGENT_KEY]: "org_acme" } : undefined,
+  mode: "enforcing",
+  rateLimitRps: 10,
+  rateLimitBurst: 20,
+});
+
+const handleAgentRequest = registry.createFetchHandler();
+
+// Next.js App Router (app/api/[...slug]/route.ts)
+export const GET = handleAgentRequest;
+export const POST = handleAgentRequest;
+export const PUT = handleAgentRequest;
+export const DELETE = handleAgentRequest;
+
+// Cloudflare Workers / Bun / Deno default export
+export default { fetch: handleAgentRequest };
+```
