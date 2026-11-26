@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a reproducible defect in the Python FastAPI gateway or TypeScript registry.
+title: "fix(sdk): "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Provide a minimal, deterministic reproduction. Never paste API keys, `.env` contents, or customer PII.
+
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Affected Runtime
+      options:
+        - Python FastAPI SDK (src/agent_native_sdk)
+        - TypeScript Registry (typescript/src/index.ts)
+        - Both Python and TypeScript
+        - Demo CRM / Benchmark Harness
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: SDK, Python, and Node Versions
+      description: Output of `python --version`, `node --version`, and package version.
+      placeholder: "agent-native-sdk 0.2.0, Python 3.12.11, Node v22.14.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction
+      description: Exact route definition, HTTP or JSON-RPC request headers (`X-Org-Id`, `X-Dry-Run`, `Idempotency-Key`), and payload.
+      render: python
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Include HTTP status codes, `error_code`, and response headers (`X-Agent-Action`, `X-Idempotent-Replay`).
+    validations:
+      required: true

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package and dev dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run ruff lint and McCabe complexity gate
+        run: ruff check src tests python examples benchmarks
+
+      - name: Run strict mypy type check
+        run: mypy --strict src tests benchmarks
+
+      - name: Run pytest suite with 90% coverage gate
+        run: pytest -v --cov=agent_native_sdk --cov-report=term-missing --cov-fail-under=90
+
+      - name: Verify python shim package exports
+        run: PYTHONPATH=python python -c "import agent_native_sdk; assert agent_native_sdk.healthcheck() == 'ok'"
+
+      - name: Verify deterministic CRM benchmark thresholds
+        run: PYTHONPATH=src:. python -m benchmarks.run_benchmarks --check
+
+  typescript-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run TypeScript parity suite
+        run: cd typescript && npm test

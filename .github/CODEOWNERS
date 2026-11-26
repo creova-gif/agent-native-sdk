@@ -1,0 +1,7 @@
+# Default repository owner for all source, CI, container, and governance changes
+* @justinmafie
+
+# Security-critical threat model, policy, and authentication enforcement surfaces
+/docs/THREAT_MODEL.md @justinmafie
+/SECURITY.md @justinmafie
+/src/agent_native_sdk/security.py @justinmafie
