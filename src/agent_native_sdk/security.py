@@ -1,4 +1,4 @@
-"""Enterprise gateway security: modes, constant-time API-key tenant auth, rate limiting, redaction, and HTTP headers."""
+"""Enterprise gateway security: modes, JWT + constant-time API-key tenant auth, rate limiting, redaction, and HTTP headers."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn
 
 from starlette.responses import Response
 
+from agent_native_sdk.jwt_auth import JWTVerifier
 from agent_native_sdk.models import AgentActionError, normalize_org_id
 
 if TYPE_CHECKING:
@@ -161,10 +162,7 @@ def _extract_bearer_token(auth_header: str | None) -> str | None:
     return candidate if candidate else None
 
 
-def _extract_api_token(headers: Mapping[str, str]) -> str | None:
-    bearer = _extract_bearer_token(headers.get("Authorization"))
-    if bearer is not None:
-        return bearer
+def _extract_header_api_key(headers: Mapping[str, str]) -> str | None:
     raw_key = headers.get("X-API-Key")
     if raw_key is None:
         return None
@@ -198,23 +196,58 @@ def _verify_org_header_match(raw_org_header: str | None, bound_org: str) -> None
             f"X-Org-Id header does not match authenticated tenant '{bound_org}'.",
             error_code="TENANT_MISMATCH",
             status_code=403,
-            recovery_suggestion="Omit X-Org-Id or match the tenant bound to your API key.",
+            recovery_suggestion="Omit X-Org-Id or match the tenant bound to your API key or JWT.",
         )
 
 
-def authenticate_request_org(
-    request: AnyRequest,
-    api_keys: Mapping[str, str] | None = None,
+def _should_verify_as_jwt(
+    bearer: str | None,
+    api_keys: Mapping[str, str] | None,
+    jwt_verifier: JWTVerifier | None,
+) -> bool:
+    if jwt_verifier is None or bearer is None:
+        return False
+    return api_keys is None or bearer.count(".") == 2
+
+
+def _authenticate_api_key_org(
+    headers: Mapping[str, str],
+    bearer: str | None,
+    api_keys: Mapping[str, str],
 ) -> str:
-    """Resolve and verify tenant org_id via constant-time API-key binding when configured."""
-    if api_keys is None:
-        return normalize_org_id(request.headers.get("X-Org-Id"))
-    token = _extract_api_token(request.headers)
+    token = bearer or _extract_header_api_key(headers)
     if token is None:
         _raise_authentication_required()
     bound_org = _match_api_key_org(token, api_keys)
     if bound_org is None:
         _raise_authentication_required()
+    return bound_org
+
+
+def _resolve_bound_org(
+    headers: Mapping[str, str],
+    api_keys: Mapping[str, str] | None,
+    jwt_verifier: JWTVerifier | None,
+) -> str:
+    bearer = _extract_bearer_token(headers.get("Authorization"))
+    if _should_verify_as_jwt(bearer, api_keys, jwt_verifier):
+        assert jwt_verifier is not None and bearer is not None
+        return jwt_verifier.extract_org_id(bearer)
+    if api_keys is None:
+        _raise_authentication_required()
+    return _authenticate_api_key_org(headers, bearer, api_keys)
+
+
+def authenticate_request_org(
+    request: AnyRequest,
+    api_keys: Mapping[str, str] | None = None,
+    *,
+    jwt_verifier: JWTVerifier | None = None,
+) -> str:
+    """Resolve and verify tenant org_id via JWT federation and/or constant-time API-key binding."""
+    if api_keys is None and jwt_verifier is None:
+        return normalize_org_id(request.headers.get("X-Org-Id"))
+    bound_org = _resolve_bound_org(request.headers, api_keys, jwt_verifier)
     _verify_org_header_match(request.headers.get("X-Org-Id"), bound_org)
     return bound_org
 

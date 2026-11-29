@@ -187,6 +187,8 @@ class IdempotencyStore(Protocol):
 
     def clear(self) -> None: ...
 
+    def ping(self) -> bool: ...
+
     def close(self) -> None: ...
 
 
@@ -1036,6 +1038,14 @@ class SQLiteIdempotencyStore:
         self._conn.execute("DELETE FROM agent_idempotency_records")
         self._conn.execute("DELETE FROM agent_dry_run_approvals")
 
+    def ping(self) -> bool:
+        with self._lock:
+            try:
+                row = self._conn.execute("SELECT 1").fetchone()
+                return row is not None
+            except sqlite3.Error:
+                return False
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -1085,6 +1095,7 @@ class InMemoryIdempotencyStore:
         self._max_records = max(1, max_records)
         self._max_approvals = max(1, max_approvals)
         self._lock = threading.RLock()
+        self._closed: bool = False
         self._seq: int = 0
         self._records: dict[tuple[str, str], tuple[int, StoredIdempotencyRecord]] = {}
         self._approvals: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1485,5 +1496,10 @@ class InMemoryIdempotencyStore:
             self._records.clear()
             self._approvals.clear()
 
+    def ping(self) -> bool:
+        with self._lock:
+            return not self._closed
+
     def close(self) -> None:
-        return None
+        with self._lock:
+            self._closed = True

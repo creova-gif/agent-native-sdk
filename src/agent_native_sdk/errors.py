@@ -1,40 +1,118 @@
+"""Self-correcting validation and domain error builders with schema-driven retry synthesis."""
+
 from __future__ import annotations
 
 import copy
-from typing import Any
+from typing import Any, Final
 
 from pydantic import BaseModel
 
 from agent_native_sdk.models import ActionSpec, AgentActionError, AgentErrorResponse, FieldErrorHint
+
+_IGNORED_LOC_PREFIXES: Final[frozenset[str]] = frozenset({"body", "query", "path"})
+_CONSTRAINT_KEYS: Final[tuple[str, ...]] = (
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "minLength",
+    "maxLength",
+    "pattern",
+)
+
+
+def _without_key(mapping: dict[str, Any], excluded: str) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, val in mapping.items():
+        if key != excluded:
+            result[key] = val
+    return result
+
+
+def _resolve_ref_step(current: dict[str, Any], defs: Any) -> dict[str, Any] | None:
+    if not isinstance(defs, dict):
+        return None
+    ref_name = str(current["$ref"]).split("/")[-1]
+    target = defs.get(ref_name)
+    if not isinstance(target, dict):
+        return None
+    return {**target, **_without_key(current, "$ref")}
+
+
+def _pick_non_null_branch(branches: list[Any]) -> dict[str, Any] | None:
+    for branch in branches:
+        if isinstance(branch, dict) and branch.get("type") != "null":
+            return dict(branch)
+    return None
+
+
+def _strip_any_of_siblings(current: dict[str, Any]) -> dict[str, Any]:
+    siblings: dict[str, Any] = {}
+    for key, val in current.items():
+        if key == "anyOf" or (key == "default" and val is None):
+            continue
+        siblings[key] = val
+    return siblings
+
+
+def _resolve_any_of_step(current: dict[str, Any]) -> dict[str, Any] | None:
+    branches = current.get("anyOf")
+    if not isinstance(branches, list):
+        return None
+    chosen = _pick_non_null_branch(branches)
+    if chosen is None:
+        return None
+    return {**_strip_any_of_siblings(current), **chosen}
+
+
+def _step_schema_node(current: dict[str, Any], defs: Any) -> dict[str, Any] | None:
+    if "$ref" in current:
+        return _resolve_ref_step(current, defs)
+    if "anyOf" in current:
+        return _resolve_any_of_step(current)
+    return None
 
 
 def _resolve_schema_node(node: dict[str, Any], root_schema: dict[str, Any]) -> dict[str, Any]:
     current = dict(node)
     defs = root_schema.get("$defs", {})
     for _ in range(5):
-        if "$ref" in current:
-            ref_name = str(current["$ref"]).split("/")[-1]
-            if isinstance(defs, dict) and isinstance(defs.get(ref_name), dict):
-                siblings = {k: v for k, v in current.items() if k != "$ref"}
-                current = {**defs[ref_name], **siblings}
-                continue
+        stepped = _step_schema_node(current, defs)
+        if stepped is None:
             break
-        if "anyOf" in current and isinstance(current["anyOf"], list):
-            chosen: dict[str, Any] | None = None
-            for branch in current["anyOf"]:
-                if isinstance(branch, dict) and branch.get("type") != "null":
-                    chosen = dict(branch)
-                    break
-            if chosen is not None:
-                siblings = {
-                    k: v
-                    for k, v in current.items()
-                    if k != "anyOf" and not (k == "default" and v is None)
-                }
-                current = {**siblings, **chosen}
-                continue
-        break
+        current = stepped
     return current
+
+
+def _step_array_schema(current: dict[str, Any], root_schema: dict[str, Any]) -> dict[str, Any] | None:
+    items = current.get("items", {})
+    if not isinstance(items, dict):
+        return None
+    return _resolve_schema_node(items, root_schema)
+
+
+def _step_object_property_schema(
+    current: dict[str, Any],
+    part: str,
+    root_schema: dict[str, Any],
+) -> dict[str, Any] | None:
+    props = current.get("properties", {})
+    if not isinstance(props, dict):
+        return None
+    prop = props.get(part, {})
+    if not isinstance(prop, dict):
+        return None
+    return _resolve_schema_node(prop, root_schema)
+
+
+def _step_schema_part(
+    current: dict[str, Any],
+    part: str,
+    root_schema: dict[str, Any],
+) -> dict[str, Any] | None:
+    if part.isdigit():
+        return _step_array_schema(current, root_schema)
+    return _step_object_property_schema(current, part, root_schema)
 
 
 def _extract_schema_at_path(root_schema: dict[str, Any], loc_parts: list[str]) -> dict[str, Any]:
@@ -42,24 +120,126 @@ def _extract_schema_at_path(root_schema: dict[str, Any], loc_parts: list[str]) -
         return {}
     current = _resolve_schema_node(root_schema, root_schema)
     for part in loc_parts:
-        if part.isdigit():
-            items = current.get("items", {})
-            if not isinstance(items, dict):
-                return {}
-            current = _resolve_schema_node(items, root_schema)
-        else:
-            props = current.get("properties", {})
-            if not isinstance(props, dict):
-                return {}
-            prop = props.get(part, {})
-            if not isinstance(prop, dict):
-                return {}
-            current = _resolve_schema_node(prop, root_schema)
+        stepped = _step_schema_part(current, part, root_schema)
+        if stepped is None:
+            return {}
+        current = stepped
     return current
 
 
 def _extract_property_schema(root_schema: dict[str, Any], field_name: str) -> dict[str, Any]:
     return _extract_schema_at_path(root_schema, [field_name])
+
+
+def _explicit_schema_example(resolved: dict[str, Any]) -> tuple[bool, Any]:
+    examples = resolved.get("examples")
+    if isinstance(examples, list) and examples:
+        return True, copy.deepcopy(examples[0])
+    if "default" in resolved and resolved["default"] is not None:
+        return True, copy.deepcopy(resolved["default"])
+    enum_vals = resolved.get("enum")
+    if isinstance(enum_vals, list) and enum_vals:
+        return True, copy.deepcopy(enum_vals[0])
+    return False, None
+
+
+def _synthesize_integer(resolved: dict[str, Any]) -> int:
+    minimum = resolved.get("minimum")
+    if isinstance(minimum, int):
+        return minimum
+    exclusive_min = resolved.get("exclusiveMinimum")
+    if isinstance(exclusive_min, int):
+        return exclusive_min + 1
+    return 1
+
+
+def _synthesize_number(resolved: dict[str, Any]) -> float:
+    minimum = resolved.get("minimum")
+    if isinstance(minimum, (int, float)):
+        return float(minimum)
+    exclusive_min = resolved.get("exclusiveMinimum")
+    if isinstance(exclusive_min, (int, float)):
+        return float(exclusive_min) + 1.0
+    return 100.0
+
+
+def _synthesize_scalar_or_none(schema_type: Any, resolved: dict[str, Any]) -> tuple[bool, Any]:
+    if schema_type == "integer":
+        return True, _synthesize_integer(resolved)
+    if schema_type == "number":
+        return True, _synthesize_number(resolved)
+    if schema_type == "boolean":
+        return True, True
+    return False, None
+
+
+def _synthesize_array(
+    resolved: dict[str, Any],
+    field_name: str,
+    eff_root: dict[str, Any],
+    depth: int,
+) -> list[Any]:
+    min_items = resolved.get("minItems")
+    items_schema = resolved.get("items")
+    if isinstance(min_items, int) and min_items > 0 and isinstance(items_schema, dict) and depth < 5:
+        item_val = _synthesize_field_example(items_schema, field_name, eff_root, depth + 1)
+        return [copy.deepcopy(item_val) for _ in range(min_items)]
+    return []
+
+
+def _synthesize_object_props(
+    props: dict[str, Any],
+    eff_root: dict[str, Any],
+    depth: int,
+) -> dict[str, Any]:
+    nested: dict[str, Any] = {}
+    for sub_name, sub_raw in props.items():
+        if isinstance(sub_raw, dict):
+            sub_schema = _resolve_schema_node(sub_raw, eff_root)
+            nested[sub_name] = _synthesize_field_example(sub_schema, sub_name, eff_root, depth + 1)
+    return nested
+
+
+def _synthesize_object(
+    resolved: dict[str, Any],
+    eff_root: dict[str, Any],
+    depth: int,
+) -> dict[str, Any]:
+    if depth >= 5:
+        return {}
+    props = resolved.get("properties", {})
+    if not isinstance(props, dict):
+        return {}
+    return _synthesize_object_props(props, eff_root, depth)
+
+
+def _synthesize_string(resolved: dict[str, Any], field_name: str) -> str:
+    if "email" in field_name.lower() or resolved.get("format") == "email":
+        return "agent@example.com"
+    return f"sample_{field_name}"
+
+
+def _infer_schema_type(resolved: dict[str, Any]) -> Any:
+    if "type" in resolved:
+        return resolved["type"]
+    return "object" if "properties" in resolved else "string"
+
+
+def _synthesize_by_type(
+    schema_type: Any,
+    resolved: dict[str, Any],
+    field_name: str,
+    eff_root: dict[str, Any],
+    depth: int,
+) -> Any:
+    matched, scalar_val = _synthesize_scalar_or_none(schema_type, resolved)
+    if matched:
+        return scalar_val
+    if schema_type == "array":
+        return _synthesize_array(resolved, field_name, eff_root, depth)
+    if schema_type == "object":
+        return _synthesize_object(resolved, eff_root, depth)
+    return _synthesize_string(resolved, field_name)
 
 
 def _synthesize_field_example(
@@ -68,62 +248,20 @@ def _synthesize_field_example(
     root_schema: dict[str, Any] | None = None,
     depth: int = 0,
 ) -> Any:
-    eff_root = root_schema if root_schema is not None else prop_schema
+    eff_root = prop_schema if root_schema is None else root_schema
     resolved = _resolve_schema_node(prop_schema, eff_root)
-    if "examples" in resolved and isinstance(resolved["examples"], list) and resolved["examples"]:
-        return copy.deepcopy(resolved["examples"][0])
-    if "default" in resolved and resolved["default"] is not None:
-        return copy.deepcopy(resolved["default"])
-    if "enum" in resolved and isinstance(resolved["enum"], list) and resolved["enum"]:
-        return copy.deepcopy(resolved["enum"][0])
-
-    schema_type = resolved.get("type", "object" if "properties" in resolved else "string")
-    if schema_type == "integer":
-        minimum = resolved.get("minimum")
-        exclusive_min = resolved.get("exclusiveMinimum")
-        if isinstance(minimum, int):
-            return minimum
-        if isinstance(exclusive_min, int):
-            return exclusive_min + 1
-        return 1
-    if schema_type == "number":
-        minimum = resolved.get("minimum")
-        exclusive_min = resolved.get("exclusiveMinimum")
-        if isinstance(minimum, (int, float)):
-            return float(minimum)
-        if isinstance(exclusive_min, (int, float)):
-            return float(exclusive_min) + 1.0
-        return 100.0
-    if schema_type == "boolean":
-        return True
-    if schema_type == "array":
-        min_items = resolved.get("minItems")
-        items_schema = resolved.get("items")
-        if isinstance(min_items, int) and min_items > 0 and isinstance(items_schema, dict) and depth < 5:
-            item_val = _synthesize_field_example(items_schema, field_name, eff_root, depth + 1)
-            return [copy.deepcopy(item_val) for _ in range(min_items)]
-        return []
-    if schema_type == "object":
-        if depth >= 5:
-            return {}
-        props = resolved.get("properties", {})
-        if not isinstance(props, dict):
-            return {}
-        nested: dict[str, Any] = {}
-        for sub_name, sub_raw in props.items():
-            if isinstance(sub_raw, dict):
-                sub_schema = _resolve_schema_node(sub_raw, eff_root)
-                nested[sub_name] = _synthesize_field_example(sub_schema, sub_name, eff_root, depth + 1)
-        return nested
-    if "email" in field_name.lower() or resolved.get("format") == "email":
-        return "agent@example.com"
-    return f"sample_{field_name}"
+    has_explicit, explicit_val = _explicit_schema_example(resolved)
+    if has_explicit:
+        return explicit_val
+    schema_type = _infer_schema_type(resolved)
+    return _synthesize_by_type(schema_type, resolved, field_name, eff_root, depth)
 
 
 def build_example_payload_from_schema(
     input_schema: dict[str, Any],
     explicit_example: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Synthesize a deterministic valid request payload example from JSON Schema."""
     if explicit_example:
         return copy.deepcopy(explicit_example)
     resolved_root = _resolve_schema_node(input_schema, input_schema)
@@ -141,39 +279,121 @@ def build_action_error_response(
     exc: AgentActionError,
     spec: ActionSpec | None = None,
 ) -> AgentErrorResponse:
+    """Convert an AgentActionError into a structured AgentErrorResponse."""
+    fallback_example = spec.example_payload if spec else None
     return AgentErrorResponse(
         error_code=exc.error_code,
         message=exc.message,
         action_name=spec.name if spec else None,
         field_hints=exc.field_hints,
-        retry_example=exc.retry_example or (spec.example_payload if spec else None),
+        retry_example=exc.retry_example or fallback_example,
         recovery_suggestion=exc.recovery_suggestion,
     )
+
+
+def _merge_raw_entry(target: dict[str, Any], key: str, val: Any) -> None:
+    if isinstance(target[key], dict) and isinstance(val, dict):
+        _merge_raw_into_example(target[key], val)
+    else:
+        target[key] = copy.deepcopy(val)
 
 
 def _merge_raw_into_example(target: dict[str, Any], raw: dict[str, Any]) -> None:
     for key, val in raw.items():
         if key in target:
-            if isinstance(target[key], dict) and isinstance(val, dict):
-                _merge_raw_into_example(target[key], val)
-            else:
-                target[key] = copy.deepcopy(val)
+            _merge_raw_entry(target, key, val)
+
+
+def _step_example_lookup(current: Any, part: str) -> tuple[bool, Any]:
+    if part.isdigit():
+        idx = int(part)
+        if isinstance(current, list) and idx < len(current):
+            return True, current[idx]
+        return False, None
+    if isinstance(current, dict) and part in current:
+        return True, current[part]
+    return False, None
 
 
 def _lookup_nested_example(base_example: dict[str, Any], loc_parts: list[str]) -> Any:
     current: Any = base_example
     for part in loc_parts:
-        if part.isdigit():
-            idx = int(part)
-            if isinstance(current, list) and idx < len(current):
-                current = current[idx]
-            else:
-                return None
-        elif isinstance(current, dict) and part in current:
-            current = current[part]
-        else:
+        found, next_val = _step_example_lookup(current, part)
+        if not found:
             return None
+        current = next_val
     return copy.deepcopy(current)
+
+
+def _synthesize_dict_at(
+    input_schema: dict[str, Any],
+    prefix_parts: list[str],
+    part: str,
+    depth: int,
+) -> dict[str, Any]:
+    prefix_schema = _extract_schema_at_path(input_schema, prefix_parts)
+    synthesized = _synthesize_field_example(prefix_schema, part, input_schema, depth)
+    return synthesized if isinstance(synthesized, dict) else {}
+
+
+def _advance_array_cursor(
+    current: list[Any],
+    arr_idx: int,
+    next_is_digit: bool,
+    input_schema: dict[str, Any],
+    prefix_parts: list[str],
+    part: str,
+    depth: int,
+) -> Any:
+    while len(current) <= arr_idx:
+        elem = [] if next_is_digit else _synthesize_dict_at(input_schema, prefix_parts, part, depth)
+        current.append(elem)
+    if not next_is_digit and not isinstance(current[arr_idx], dict):
+        current[arr_idx] = _synthesize_dict_at(input_schema, prefix_parts, part, depth)
+    return current[arr_idx]
+
+
+def _advance_dict_cursor(
+    current: dict[str, Any],
+    part: str,
+    next_is_digit: bool,
+    input_schema: dict[str, Any],
+    prefix_parts: list[str],
+    depth: int,
+) -> Any:
+    if next_is_digit:
+        if not isinstance(current.get(part), list):
+            current[part] = []
+        return current[part]
+    if not isinstance(current.get(part), dict):
+        current[part] = _synthesize_dict_at(input_schema, prefix_parts, part, depth)
+    return current[part]
+
+
+def _advance_retry_cursor(
+    current: Any,
+    idx: int,
+    loc_parts: list[str],
+    input_schema: dict[str, Any],
+) -> Any:
+    part = loc_parts[idx]
+    next_is_digit = loc_parts[idx + 1].isdigit()
+    prefix = loc_parts[: idx + 1]
+    if part.isdigit():
+        assert isinstance(current, list)
+        return _advance_array_cursor(current, int(part), next_is_digit, input_schema, prefix, part, idx + 1)
+    assert isinstance(current, dict)
+    return _advance_dict_cursor(current, part, next_is_digit, input_schema, prefix, idx + 1)
+
+
+def _assign_retry_leaf(current: Any, leaf: str, example_val: Any) -> None:
+    if leaf.isdigit() and isinstance(current, list):
+        leaf_idx = int(leaf)
+        while len(current) <= leaf_idx:
+            current.append(copy.deepcopy(example_val))
+        current[leaf_idx] = copy.deepcopy(example_val)
+    elif isinstance(current, dict):
+        current[leaf] = copy.deepcopy(example_val)
 
 
 def _set_nested_retry_value(
@@ -187,53 +407,136 @@ def _set_nested_retry_value(
     if len(loc_parts) == 1:
         retry_example[loc_parts[0]] = copy.deepcopy(example_val)
         return
-
-    has_digits = any(part.isdigit() for part in loc_parts[1:])
-    if not has_digits:
-        cursor = retry_example
-        for idx, part in enumerate(loc_parts[:-1]):
-            if not isinstance(cursor.get(part), dict):
-                prefix_schema = _extract_schema_at_path(input_schema, loc_parts[: idx + 1])
-                synthesized = _synthesize_field_example(prefix_schema, part, input_schema, idx + 1)
-                cursor[part] = synthesized if isinstance(synthesized, dict) else {}
-            cursor = cursor[part]
-        cursor[loc_parts[-1]] = copy.deepcopy(example_val)
-        return
-
     current: Any = retry_example
-    for idx, part in enumerate(loc_parts[:-1]):
-        next_part = loc_parts[idx + 1]
-        if part.isdigit():
-            arr_idx = int(part)
-            assert isinstance(current, list)
-            while len(current) <= arr_idx:
-                elem_schema = _extract_schema_at_path(input_schema, loc_parts[: idx + 1])
-                elem_val = _synthesize_field_example(elem_schema, part, input_schema, idx + 1)
-                current.append(elem_val if not next_part.isdigit() and isinstance(elem_val, dict) else {})
-            if not next_part.isdigit() and not isinstance(current[arr_idx], dict):
-                elem_schema = _extract_schema_at_path(input_schema, loc_parts[: idx + 1])
-                elem_val = _synthesize_field_example(elem_schema, part, input_schema, idx + 1)
-                current[arr_idx] = elem_val if isinstance(elem_val, dict) else {}
-            current = current[arr_idx]
-        elif next_part.isdigit():
-            if not isinstance(current.get(part), list):
-                current[part] = []
-            current = current[part]
-        else:
-            if not isinstance(current.get(part), dict):
-                prefix_schema = _extract_schema_at_path(input_schema, loc_parts[: idx + 1])
-                synthesized = _synthesize_field_example(prefix_schema, part, input_schema, idx + 1)
-                current[part] = synthesized if isinstance(synthesized, dict) else {}
-            current = current[part]
+    for idx in range(len(loc_parts) - 1):
+        current = _advance_retry_cursor(current, idx, loc_parts, input_schema)
+    _assign_retry_leaf(current, loc_parts[-1], example_val)
 
-    leaf = loc_parts[-1]
-    if leaf.isdigit() and isinstance(current, list):
-        leaf_idx = int(leaf)
-        while len(current) <= leaf_idx:
-            current.append(copy.deepcopy(example_val))
-        current[leaf_idx] = copy.deepcopy(example_val)
-    elif isinstance(current, dict):
-        current[leaf] = copy.deepcopy(example_val)
+
+def _resolve_spec_input_schema(spec: ActionSpec | None) -> dict[str, Any]:
+    if spec is None:
+        return {}
+    if spec.input_schema:
+        return spec.input_schema
+    if spec.input_model is not None and issubclass(spec.input_model, BaseModel):
+        return spec.input_model.model_json_schema()
+    return {}
+
+
+def _filter_loc_parts(loc: Any) -> list[str]:
+    parts: list[str] = []
+    for raw_part in loc:
+        text = str(raw_part)
+        if text not in _IGNORED_LOC_PREFIXES:
+            parts.append(text)
+    return parts
+
+
+def _resolve_leaf_field(loc_parts: list[str], field_name: str) -> str:
+    leaf = field_name
+    for part in loc_parts:
+        if not part.isdigit():
+            leaf = part
+    return leaf
+
+
+def _parse_expected_ctx(expected_raw: str) -> list[str]:
+    values: list[str] = []
+    for item in expected_raw.replace(" or ", ",").split(","):
+        cleaned = item.strip().strip("'\"")
+        if cleaned:
+            values.append(cleaned)
+    return values
+
+
+def _extract_allowed_values(prop_schema: dict[str, Any], err: dict[str, Any]) -> list[Any] | None:
+    enum_vals = prop_schema.get("enum")
+    if isinstance(enum_vals, list):
+        return list(enum_vals)
+    ctx = err.get("ctx")
+    if isinstance(ctx, dict) and "expected" in ctx:
+        return _parse_expected_ctx(str(ctx["expected"]))
+    return None
+
+
+def _extract_constraints(prop_schema: dict[str, Any]) -> dict[str, Any]:
+    constraints: dict[str, Any] = {}
+    for key in _CONSTRAINT_KEYS:
+        if key in prop_schema:
+            constraints[key] = prop_schema[key]
+    return constraints
+
+
+def _resolve_hint_example(
+    base_example: dict[str, Any],
+    loc_parts: list[str],
+    prop_schema: dict[str, Any],
+    leaf_field: str,
+    input_schema: dict[str, Any],
+) -> Any:
+    if loc_parts:
+        nested = _lookup_nested_example(base_example, loc_parts)
+        if nested is not None:
+            return nested
+    return _synthesize_field_example(prop_schema, leaf_field, input_schema, 0)
+
+
+def _format_suggested_fix(
+    field_name: str,
+    msg: str,
+    err_type: str,
+    expected_type: str,
+    allowed_values: list[Any] | None,
+    constraints: dict[str, Any],
+    example_val: Any,
+) -> str:
+    if allowed_values:
+        return f"Set '{field_name}' to one of {allowed_values} (e.g., {example_val!r})."
+    if constraints:
+        return f"Provide a '{field_name}' of type '{expected_type}' satisfying {constraints} (e.g., {example_val!r})."
+    if err_type == "missing":
+        return f"Include required field '{field_name}' of type '{expected_type}' (e.g., {example_val!r})."
+    return f"Fix '{field_name}': {msg}. Expected type '{expected_type}' (e.g., {example_val!r})."
+
+
+def _build_single_field_hint(
+    err: dict[str, Any],
+    input_schema: dict[str, Any],
+    base_example: dict[str, Any],
+    retry_example: dict[str, Any],
+) -> FieldErrorHint:
+    loc_parts = _filter_loc_parts(err.get("loc", ()))
+    field_name = ".".join(loc_parts) if loc_parts else "payload"
+    leaf_field = _resolve_leaf_field(loc_parts, field_name)
+    msg = str(err.get("msg", "Invalid value"))
+    err_type = str(err.get("type", "validation_error"))
+    prop_schema = _extract_schema_at_path(input_schema, loc_parts)
+    expected_type = str(prop_schema.get("type", err_type))
+    allowed_values = _extract_allowed_values(prop_schema, err)
+    constraints = _extract_constraints(prop_schema)
+    example_val = _resolve_hint_example(base_example, loc_parts, prop_schema, leaf_field, input_schema)
+    _set_nested_retry_value(retry_example, loc_parts, example_val, input_schema)
+    suggested_fix = _format_suggested_fix(
+        field_name, msg, err_type, expected_type, allowed_values, constraints, example_val
+    )
+    return FieldErrorHint(
+        field=field_name,
+        issue=msg,
+        expected_type=expected_type,
+        allowed_values=allowed_values,
+        constraints=constraints,
+        suggested_fix=suggested_fix,
+        example_value=example_val,
+    )
+
+
+def _format_validation_summary(action_name: str | None, count: int) -> str:
+    if action_name:
+        return (
+            f"Validation failed for action '{action_name}' on {count} field(s). "
+            "Review field_hints and retry_example to self-correct immediately."
+        )
+    return f"Request validation failed on {count} field(s)."
 
 
 def build_validation_error_response(
@@ -241,95 +544,19 @@ def build_validation_error_response(
     spec: ActionSpec | None = None,
     raw_body: dict[str, Any] | None = None,
 ) -> AgentErrorResponse:
-    input_schema: dict[str, Any] = {}
-    if spec is not None and spec.input_schema:
-        input_schema = spec.input_schema
-    elif spec is not None and spec.input_model is not None and issubclass(spec.input_model, BaseModel):
-        input_schema = spec.input_model.model_json_schema()
-
+    """Build a self-correcting AgentErrorResponse with field_hints and merged retry_example."""
+    input_schema = _resolve_spec_input_schema(spec)
     base_example = build_example_payload_from_schema(input_schema, spec.example_payload if spec else None)
     retry_example = copy.deepcopy(base_example)
     if isinstance(raw_body, dict):
         _merge_raw_into_example(retry_example, raw_body)
-
-    field_hints: list[FieldErrorHint] = []
-    for err in errors:
-        loc = err.get("loc", ())
-        loc_parts = [str(part) for part in loc if str(part) not in ("body", "query", "path")]
-        field_name = ".".join(loc_parts) if loc_parts else "payload"
-        non_digit_parts = [part for part in loc_parts if not part.isdigit()]
-        leaf_field = non_digit_parts[-1] if non_digit_parts else field_name
-        msg = str(err.get("msg", "Invalid value"))
-        err_type = str(err.get("type", "validation_error"))
-
-        prop_schema = _extract_schema_at_path(input_schema, loc_parts)
-        expected_type = str(prop_schema.get("type", err_type))
-        allowed_values: list[Any] | None = None
-        if "enum" in prop_schema and isinstance(prop_schema["enum"], list):
-            allowed_values = list(prop_schema["enum"])
-        elif "ctx" in err and isinstance(err["ctx"], dict) and "expected" in err["ctx"]:
-            expected_raw = str(err["ctx"]["expected"])
-            allowed_values = [
-                item.strip().strip("'\"") for item in expected_raw.replace(" or ", ",").split(",") if item.strip()
-            ]
-
-        constraints: dict[str, Any] = {}
-        for constraint_key in (
-            "minimum",
-            "maximum",
-            "exclusiveMinimum",
-            "exclusiveMaximum",
-            "minLength",
-            "maxLength",
-            "pattern",
-        ):
-            if constraint_key in prop_schema:
-                constraints[constraint_key] = prop_schema[constraint_key]
-
-        nested_default = _lookup_nested_example(base_example, loc_parts) if loc_parts else None
-        example_val = (
-            nested_default
-            if nested_default is not None
-            else _synthesize_field_example(prop_schema, leaf_field, input_schema, 0)
-        )
-        _set_nested_retry_value(retry_example, loc_parts, example_val, input_schema)
-
-        if allowed_values:
-            suggested_fix = f"Set '{field_name}' to one of {allowed_values} (e.g., {example_val!r})."
-        elif constraints:
-            suggested_fix = (
-                f"Provide a '{field_name}' of type '{expected_type}' satisfying {constraints} (e.g., {example_val!r})."
-            )
-        elif err_type == "missing":
-            suggested_fix = f"Include required field '{field_name}' of type '{expected_type}' (e.g., {example_val!r})."
-        else:
-            suggested_fix = f"Fix '{field_name}': {msg}. Expected type '{expected_type}' (e.g., {example_val!r})."
-
-        field_hints.append(
-            FieldErrorHint(
-                field=field_name,
-                issue=msg,
-                expected_type=expected_type,
-                allowed_values=allowed_values,
-                constraints=constraints,
-                suggested_fix=suggested_fix,
-                example_value=example_val,
-            )
-        )
-
+    field_hints = [_build_single_field_hint(err, input_schema, base_example, retry_example) for err in errors]
     action_name = spec.name if spec else None
-    summary = (
-        f"Validation failed for action '{action_name}' on {len(field_hints)} field(s). "
-        "Review field_hints and retry_example to self-correct immediately."
-        if action_name
-        else f"Request validation failed on {len(field_hints)} field(s)."
-    )
-
     return AgentErrorResponse(
         error_code="SCHEMA_VALIDATION_FAILED",
-        message=summary,
+        message=_format_validation_summary(action_name, len(field_hints)),
         action_name=action_name,
         field_hints=field_hints,
-        retry_example=retry_example if retry_example else None,
-        recovery_suggestion=("Copy retry_example or apply each field_hints[i].suggested_fix and resubmit the request."),
+        retry_example=retry_example or None,
+        recovery_suggestion="Copy retry_example or apply each field_hints[i].suggested_fix and resubmit the request.",
     )

@@ -13,7 +13,9 @@ if str(_SRC_PKG) not in __path__:
 
 _decorators = importlib.import_module("agent_native_sdk.decorators")
 _diff = importlib.import_module("agent_native_sdk.diff")
+_distributed_stores = importlib.import_module("agent_native_sdk.distributed_stores")
 _errors = importlib.import_module("agent_native_sdk.errors")
+_jwt_auth = importlib.import_module("agent_native_sdk.jwt_auth")
 _models = importlib.import_module("agent_native_sdk.models")
 _openapi = importlib.import_module("agent_native_sdk.openapi")
 _sdk = importlib.import_module("agent_native_sdk.sdk")
@@ -35,12 +37,16 @@ FieldErrorHint = _models.FieldErrorHint
 GatewayMode = _security.GatewayMode
 IdempotencyStore = _store.IdempotencyStore
 InMemoryIdempotencyStore = _store.InMemoryIdempotencyStore
+JWTVerifier = _jwt_auth.JWTVerifier
 MCPDiagnosticsResponse = _models.MCPDiagnosticsResponse
+MCPHealthResponse = _models.MCPHealthResponse
 MCPTextContent = _models.MCPTextContent
 MCPToolAnnotations = _models.MCPToolAnnotations
 MCPToolDefinition = _models.MCPToolDefinition
 MCPToolsManifest = _models.MCPToolsManifest
+PostgresIdempotencyStore = _distributed_stores.PostgresIdempotencyStore
 RateLimitDecision = _security.RateLimitDecision
+RedisIdempotencyStore = _distributed_stores.RedisIdempotencyStore
 ReservationOutcome = _store.ReservationOutcome
 RollbackPreview = _models.RollbackPreview
 RollbackPreviewStep = _models.RollbackPreviewStep
@@ -73,12 +79,16 @@ __all__ = [
     "GatewayMode",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",
+    "JWTVerifier",
     "MCPDiagnosticsResponse",
+    "MCPHealthResponse",
     "MCPTextContent",
     "MCPToolAnnotations",
     "MCPToolDefinition",
     "MCPToolsManifest",
+    "PostgresIdempotencyStore",
     "RateLimitDecision",
+    "RedisIdempotencyStore",
     "ReservationOutcome",
     "RollbackPreview",
     "RollbackPreviewStep",

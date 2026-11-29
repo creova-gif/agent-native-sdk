@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from agent_native_sdk.decorators import agent_action, get_action_spec
 from agent_native_sdk.diff import build_rollback_preview, compute_payload_diff
+from agent_native_sdk.distributed_stores import PostgresIdempotencyStore, RedisIdempotencyStore
 from agent_native_sdk.errors import (
     build_action_error_response,
     build_example_payload_from_schema,
     build_validation_error_response,
 )
+from agent_native_sdk.jwt_auth import JWTVerifier
 from agent_native_sdk.models import (
     ActionSpec,
     AgentActionError,
@@ -17,6 +19,7 @@ from agent_native_sdk.models import (
     DryRunPreview,
     FieldErrorHint,
     MCPDiagnosticsResponse,
+    MCPHealthResponse,
     MCPTextContent,
     MCPToolAnnotations,
     MCPToolDefinition,
@@ -62,12 +65,16 @@ __all__ = [
     "GatewayMode",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",
+    "JWTVerifier",
     "MCPDiagnosticsResponse",
+    "MCPHealthResponse",
     "MCPTextContent",
     "MCPToolAnnotations",
     "MCPToolDefinition",
     "MCPToolsManifest",
+    "PostgresIdempotencyStore",
     "RateLimitDecision",
+    "RedisIdempotencyStore",
     "ReservationOutcome",
     "RollbackPreview",
     "RollbackPreviewStep",

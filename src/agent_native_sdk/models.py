@@ -143,7 +143,7 @@ class MCPToolsManifest(BaseModel):
 
     schema_version: str = "2025-03-26"
     app_name: str
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
     base_url: str
     llms_txt_url: str = "/llms.txt"
     rollback_endpoint: str = "/mcp/rollback/{idempotency_key}"
@@ -151,11 +151,27 @@ class MCPToolsManifest(BaseModel):
     transaction_rollback_endpoint: str = "/mcp/transactions/{transaction_id}/rollback"
     transaction_rollback_preview_endpoint: str = "/mcp/transactions/{transaction_id}/preview-rollback"
     rpc_endpoint: str = "/mcp/rpc"
+    health_endpoint: str = "/mcp/health"
     diagnostics_endpoint: str = "/mcp/diagnostics"
     metrics_endpoint: str = "/mcp/metrics"
     console_endpoint: str | None = "/mcp/console"
     global_rollback_endpoint: str | None = None
     tools: list[MCPToolDefinition]
+
+
+class MCPHealthResponse(BaseModel):
+    """Gateway liveness and idempotency store readiness status for GET /mcp/health."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ok", "degraded"]
+    app_name: str
+    app_version: str
+    mode: str
+    store_backend: str
+    store_healthy: bool
+    registered_actions: int
+    uptime_seconds: float
 
 
 class MCPDiagnosticsResponse(BaseModel):

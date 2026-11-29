@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-native-sdk"
-version = "0.3.0"
+version = "0.4.0"
 description = "Enterprise Agent-First Gateway SDK for FastAPI & TypeScript with /llms.txt, MCP JSON-RPC 2.0, X-Dry-Run previews, zero-trust tenant idempotency, governance console, and LIFO rollbacks."
 readme = "README.md"
 license = { text = "MIT" }
@@ -76,6 +76,5 @@ max-complexity = 5
 [tool.ruff.lint.per-file-ignores]
 "src/agent_native_sdk/demo_crm.py" = ["C901"]
 "src/agent_native_sdk/eval_harness.py" = ["C901"]
-"src/agent_native_sdk/errors.py" = ["C901"]
 "tests/*" = ["C901"]
 "benchmarks/*" = ["C901"]

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import math
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -39,6 +40,7 @@ from agent_native_sdk.errors import (
     build_action_error_response,
     build_validation_error_response,
 )
+from agent_native_sdk.jwt_auth import JWTVerifier
 from agent_native_sdk.models import (
     ActionSpec,
     AgentActionError,
@@ -46,6 +48,7 @@ from agent_native_sdk.models import (
     DryRunPreview,
     FieldErrorHint,
     MCPDiagnosticsResponse,
+    MCPHealthResponse,
     MCPToolAnnotations,
     MCPToolDefinition,
     MCPToolsManifest,
@@ -351,13 +354,40 @@ def _resolve_rpc_rate_org(request: AnyRequest, org_id: str, raw_bytes: bytes, ha
     return _extract_rpc_meta_org(raw_bytes)
 
 
-def _resolve_metrics_org(request: AnyRequest, api_keys: dict[str, str] | None) -> str | None:
-    if api_keys is not None:
-        return authenticate_request_org(request, api_keys)
+def _resolve_metrics_org(
+    request: AnyRequest,
+    api_keys: dict[str, str] | None,
+    jwt_verifier: JWTVerifier | None = None,
+) -> str | None:
+    if api_keys is not None or jwt_verifier is not None:
+        return authenticate_request_org(request, api_keys, jwt_verifier=jwt_verifier)
     query_org = _clean_optional_header(request.query_params.get("org_id"))
     if query_org is not None:
         return query_org
     return _clean_optional_header(request.headers.get("X-Org-Id"))
+
+
+def _validate_action_timeout(timeout: float | None) -> float | None:
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or timeout <= 0 or not math.isfinite(timeout):
+        raise ValueError("action_timeout_seconds must be > 0")
+    return float(timeout)
+
+
+def _build_action_timeout_error(spec: ActionSpec, timeout_seconds: float | None) -> AgentErrorResponse:
+    limit_label = f"{timeout_seconds}s" if timeout_seconds is not None else "configured limit"
+    return AgentErrorResponse(
+        error_code="ACTION_TIMEOUT",
+        message=f"Action '{spec.name}' timed out after {limit_label}.",
+        action_name=spec.name,
+        field_hints=[],
+        retry_example=spec.example_payload,
+        recovery_suggestion=(
+            "Retry with the same Idempotency-Key once downstream latency recovers, "
+            "or reduce request scope."
+        ),
+    )
 
 
 def _copy_api_keys(api_keys: dict[str, str] | None) -> dict[str, str] | None:
@@ -783,7 +813,7 @@ class AgentNativeSDK:
         app: FastAPI | None = None,
         *,
         app_name: str = "SaaS Agent API",
-        app_version: str = "0.3.0",
+        app_version: str = "0.4.0",
         base_url: str = "http://localhost:8000",
         description: str = (
             "Agent-First API surface with /llms.txt, MCP tools, X-Dry-Run previews, "
@@ -795,6 +825,8 @@ class AgentNativeSDK:
         dry_run_ttl_seconds: float = 900.0,
         in_flight_ttl_seconds: float = 60.0,
         api_keys: dict[str, str] | None = None,
+        jwt_verifier: JWTVerifier | None = None,
+        action_timeout_seconds: float | None = None,
         max_body_bytes: int = 1_048_576,
         mode: GatewayMode | None = None,
         enable_console: bool = True,
@@ -809,6 +841,9 @@ class AgentNativeSDK:
         self.dry_run_ttl_seconds = dry_run_ttl_seconds
         self.in_flight_ttl_seconds = in_flight_ttl_seconds
         self.api_keys = _copy_api_keys(api_keys)
+        self.jwt_verifier = jwt_verifier
+        self.action_timeout_seconds = _validate_action_timeout(action_timeout_seconds)
+        self._started_mono = time.monotonic()
         self.max_body_bytes = max_body_bytes
         self.mode: GatewayMode = resolve_gateway_mode(mode)
         self.enable_console = enable_console
@@ -883,6 +918,13 @@ class AgentNativeSDK:
             self._get_mcp_tools_endpoint,
             methods=["GET"],
             response_model=MCPToolsManifest,
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/health",
+            self._get_health_endpoint,
+            methods=["GET"],
+            response_model=MCPHealthResponse,
             include_in_schema=False,
         )
         app.add_api_route(
@@ -986,6 +1028,25 @@ class AgentNativeSDK:
         resp = JSONResponse(status_code=exc.status_code, content=err_resp.model_dump())
         return _maybe_apply_gateway_headers(request.url.path, resp)
 
+    def _auth_org(self, request: AnyRequest) -> str:
+        return authenticate_request_org(request, self.api_keys, jwt_verifier=self.jwt_verifier)
+
+    async def _get_health_endpoint(self) -> Response:
+        self.refresh_routes()
+        healthy = self.store.ping()
+        payload = MCPHealthResponse(
+            status="ok" if healthy else "degraded",
+            app_name=self.app_name,
+            app_version=self.app_version,
+            mode=self.mode,
+            store_backend=type(self.store).__name__,
+            store_healthy=healthy,
+            registered_actions=len(self._actions),
+            uptime_seconds=round(max(0.0, time.monotonic() - self._started_mono), 3),
+        )
+        code = 200 if healthy else 503
+        return apply_security_headers(JSONResponse(status_code=code, content=payload.model_dump()))
+
     async def _get_llms_txt_endpoint(self) -> Response:
         self.refresh_routes()
         return apply_security_headers(PlainTextResponse(content=self.generate_llms_txt()))
@@ -996,24 +1057,24 @@ class AgentNativeSDK:
         return apply_security_headers(JSONResponse(status_code=200, content=manifest.model_dump()))
 
     async def _get_diagnostics_endpoint(self, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         diagnostics = self.telemetry.get_diagnostics(org_id)
         return apply_security_headers(JSONResponse(status_code=200, content=diagnostics.model_dump()))
 
     async def _get_metrics_endpoint(self, request: AnyRequest) -> Response:
-        org_id = _resolve_metrics_org(request, self.api_keys)
+        org_id = _resolve_metrics_org(request, self.api_keys, self.jwt_verifier)
         body = self.telemetry.render_prometheus_metrics(org_id=org_id)
         resp = PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
         return apply_security_headers(resp)
 
     async def _get_records_endpoint(self, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         limit = parse_records_limit(request.query_params.get("limit"))
         payload = build_records_payload(self.store, org_id, limit=limit)
         return apply_security_headers(JSONResponse(status_code=200, content=payload))
 
     async def _get_approvals_endpoint(self, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         payload = build_approvals_payload(self.store, org_id)
         return apply_security_headers(JSONResponse(status_code=200, content=payload))
 
@@ -1032,7 +1093,8 @@ class AgentNativeSDK:
     ) -> tuple[RateLimitDecision | None, Response | None]:
         if self.rate_limiter is None:
             return None, None
-        eff_org = _resolve_rpc_rate_org(request, org_id, raw_bytes, self.api_keys is not None)
+        has_auth = self.api_keys is not None or self.jwt_verifier is not None
+        eff_org = _resolve_rpc_rate_org(request, org_id, raw_bytes, has_auth)
         decision = self.rate_limiter.check(eff_org)
         if decision.allowed:
             return decision, None
@@ -1041,7 +1103,7 @@ class AgentNativeSDK:
         return decision, apply_security_headers(resp)
 
     async def _post_mcp_rpc_endpoint(self, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         raw_bytes = await request.body()
         if len(raw_bytes) > self.max_body_bytes:
             err = _build_payload_too_large_error(None, len(raw_bytes), self.max_body_bytes)
@@ -1053,27 +1115,27 @@ class AgentNativeSDK:
         return apply_security_headers(_attach_optional_rate_headers(resp, decision))
 
     async def _preview_rollback_by_key_endpoint(self, idempotency_key: str, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         preview = self.preview_rollback(idempotency_key, org_id=org_id)
         return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
 
     async def _rollback_by_key_endpoint(self, idempotency_key: str, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         result = await self.rollback(idempotency_key, org_id=org_id)
         return apply_security_headers(_rollback_http_response(result))
 
     async def _preview_transaction_rollback_endpoint(self, transaction_id: str, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         preview = self.preview_transaction_rollback(transaction_id, org_id=org_id)
         return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
 
     async def _rollback_transaction_endpoint(self, transaction_id: str, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         result = await self.rollback_transaction(transaction_id, org_id=org_id)
         return apply_security_headers(_rollback_http_response(result))
 
     async def _rollback_all_endpoint(self, request: AnyRequest) -> Response:
-        org_id = authenticate_request_org(request, self.api_keys)
+        org_id = self._auth_org(request)
         result = await self.rollback_all(org_id=org_id)
         return apply_security_headers(_rollback_http_response(result))
 
@@ -1191,7 +1253,7 @@ class AgentNativeSDK:
         spec: ActionSpec,
     ) -> tuple[_ActionContext, Response | None]:
         try:
-            org_id = authenticate_request_org(request, self.api_keys)
+            org_id = self._auth_org(request)
         except AgentActionError as exc:
             ctx = self._build_action_context(request, spec, org_id="unauthenticated")
             err_resp = build_action_error_response(exc, spec=spec)
@@ -1274,6 +1336,15 @@ class AgentNativeSDK:
         resp = JSONResponse(status_code=200, content=preview.model_dump())
         return self._finalize_action_response(ctx, resp)
 
+    async def _call_next_with_timeout(
+        self,
+        request: AnyRequest,
+        call_next: Callable[[AnyRequest], Awaitable[Response]],
+    ) -> Response:
+        if self.action_timeout_seconds is None:
+            return await call_next(request)
+        return await asyncio.wait_for(call_next(request), timeout=self.action_timeout_seconds)
+
     async def _invoke_downstream_safe(
         self,
         ctx: _ActionContext,
@@ -1281,7 +1352,7 @@ class AgentNativeSDK:
         call_next: Callable[[AnyRequest], Awaitable[Response]],
     ) -> Response:
         try:
-            return await call_next(request)
+            return await self._call_next_with_timeout(request, call_next)
         except AgentActionError as exc:
             err = build_action_error_response(exc, spec=ctx.spec)
             request.state.agent_error_code = err.error_code
@@ -1303,7 +1374,19 @@ class AgentNativeSDK:
         request: AnyRequest,
         call_next: Callable[[AnyRequest], Awaitable[Response]],
     ) -> Response:
-        response = await self._invoke_downstream_safe(ctx, request, call_next)
+        try:
+            response = await self._call_next_with_timeout(request, call_next)
+        except TimeoutError:
+            return self._finalize_error_model(ctx, 504, _build_action_timeout_error(ctx.spec, self.action_timeout_seconds))
+        except AgentActionError as exc:
+            return self._finalize_error_model(ctx, exc.status_code, build_action_error_response(exc, spec=ctx.spec))
+        except Exception as exc:
+            err = _build_internal_error(
+                "INTERNAL_ACTION_ERROR",
+                f"Unhandled exception in action '{ctx.spec.name}': {exc}",
+                ctx.spec,
+            )
+            return self._finalize_error_model(ctx, 500, err)
         err_code: str | None = getattr(request.state, "agent_error_code", None)
         is_agent_err = bool(getattr(request.state, "is_agent_error", False))
         return self._finalize_action_response(ctx, response, error_code=err_code, is_agent_error=is_agent_err)
@@ -1387,7 +1470,39 @@ class AgentNativeSDK:
             self._abort_reserved_execution(ctx, outcome, fingerprint)
             assert snap_err is not None
             return self._finalize_error_model(ctx, snap_err[0], snap_err[1])
-        response = await self._invoke_downstream_safe(ctx, request, call_next)
+        try:
+            response = await self._call_next_with_timeout(request, call_next)
+        except TimeoutError:
+            self._abort_reserved_execution(ctx, outcome, fingerprint)
+            err = _build_action_timeout_error(ctx.spec, self.action_timeout_seconds)
+            return self._finalize_error_model(ctx, 504, err)
+        except Exception as exc:
+            self._abort_reserved_execution(ctx, outcome, fingerprint)
+            return self._finalize_downstream_exception(ctx, exc)
+        return await self._finalize_mutation_response(
+            ctx, request, outcome, fingerprint, validated_payload, pre_snapshot, response
+        )
+
+    def _finalize_downstream_exception(self, ctx: _ActionContext, exc: Exception) -> Response:
+        if isinstance(exc, AgentActionError):
+            return self._finalize_error_model(ctx, exc.status_code, build_action_error_response(exc, spec=ctx.spec))
+        err = _build_internal_error(
+            "INTERNAL_ACTION_ERROR",
+            f"Unhandled exception in action '{ctx.spec.name}': {exc}",
+            ctx.spec,
+        )
+        return self._finalize_error_model(ctx, 500, err)
+
+    async def _finalize_mutation_response(
+        self,
+        ctx: _ActionContext,
+        request: AnyRequest,
+        outcome: ReservationOutcome,
+        fingerprint: str,
+        validated_payload: dict[str, Any],
+        pre_snapshot: dict[str, Any],
+        response: Response,
+    ) -> Response:
         if response.status_code >= 400:
             self._abort_reserved_execution(ctx, outcome, fingerprint)
             err_code: str | None = getattr(request.state, "agent_error_code", None)
@@ -1699,6 +1814,7 @@ class AgentNativeSDK:
             transaction_rollback_endpoint="/mcp/transactions/{transaction_id}/rollback",
             transaction_rollback_preview_endpoint="/mcp/transactions/{transaction_id}/preview-rollback",
             rpc_endpoint="/mcp/rpc",
+            health_endpoint="/mcp/health",
             diagnostics_endpoint="/mcp/diagnostics",
             metrics_endpoint="/mcp/metrics",
             console_endpoint="/mcp/console" if self.enable_console else None,
@@ -1717,8 +1833,8 @@ class AgentNativeSDK:
             "## Agent Interaction Protocol",
             (
                 f"- **MCP Tool Schema, JSON-RPC & Metrics:** `{self.base_url}/mcp/tools.json` "
-                f"| `POST {self.base_url}/mcp/rpc` | `GET {self.base_url}/mcp/diagnostics` "
-                f"| `GET {self.base_url}/mcp/metrics`"
+                f"| `POST {self.base_url}/mcp/rpc` | `GET {self.base_url}/mcp/health` "
+                f"| `GET {self.base_url}/mcp/diagnostics` | `GET {self.base_url}/mcp/metrics`"
             ),
             (
                 "- **Tenant Isolation (`X-Org-Id: <org_id>`):** Scope dry-run approvals, "
