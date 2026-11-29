@@ -1,74 +1,81 @@
+import { CONSOLE_CSP_POLICY, escapeHtml, renderConsoleHtml } from "./console.ts";
 import { buildFetchHandler } from "./gateway.ts";
+import { JWTVerifier } from "./jwt.ts";
 import { buildLlmsTxt, buildMcpManifest, formatPrometheusMetrics } from "./manifest.ts";
 import {
-  authenticateRequestHeaders,
-  compositeTenantKey,
-  computePayloadDiff,
-  computeRequestFingerprint,
-  isPlainObject,
-  normalizeOrgId,
-  redactSensitiveData,
-  resolveGatewayMode,
-  setBoundedFifo,
-  TenantRateLimiter,
+  authenticateRequestHeaders, compositeTenantKey, computePayloadDiff, computeRequestFingerprint,
+  isPlainObject, normalizeOrgId, redactSensitiveData, resolveGatewayMode, setBoundedFifo, TenantRateLimiter,
 } from "./security.ts";
 import type {
-  ActionDefinition,
-  ActiveApprovalSummary,
-  AgentErrorResponse,
-  DryRunPreview,
-  ExecuteHeaders,
-  ExecuteResult,
-  GatewayMode,
-  MCPDiagnosticsResponse,
-  MCPToolsManifest,
-  RateLimitMetadata,
-  RedactedExecutionRecord,
-  RegistryOptions,
-  RollbackPreview,
-  RollbackPreviewStep,
-  RollbackResult,
-  StoredApproval,
-  StoredRecord,
+  ActionDefinition, ActiveApprovalSummary, AgentErrorResponse, DryRunPreview, ExecuteHeaders,
+  ExecuteResult, GatewayMode, MCPDiagnosticsResponse, MCPHealthResponse, MCPToolsManifest,
+  RateLimitMetadata, RedactedExecutionRecord, RegistryOptions, RollbackPreview,
+  RollbackPreviewStep, RollbackResult, StoredApproval, StoredRecord,
 } from "./types.ts";
 
 export {
-  authenticateRequestHeaders,
-  computePayloadDiff,
-  computeRequestFingerprint,
-  normalizeOrgId,
-  redactSensitiveData,
-  resolveGatewayMode,
-  TenantRateLimiter,
+  authenticateRequestHeaders, computePayloadDiff, computeRequestFingerprint, CONSOLE_CSP_POLICY,
+  escapeHtml, JWTVerifier, normalizeOrgId, redactSensitiveData, renderConsoleHtml,
+  resolveGatewayMode, TenantRateLimiter,
 };
 
 export type {
-  ActionDefinition,
-  ActiveApprovalSummary,
-  AgentErrorResponse,
-  AuthResult,
-  DryRunPreview,
-  ExecuteErrorStatus,
-  ExecuteHeaders,
-  ExecuteResult,
-  FieldErrorHint,
-  GatewayMode,
-  HttpMethod,
-  MCPDiagnosticsResponse,
-  MCPToolAnnotations,
-  MCPToolDefinition,
-  MCPToolsManifest,
-  PayloadDiff,
-  PayloadFieldChange,
-  RateLimitDecision,
-  RateLimitMetadata,
-  RedactedExecutionRecord,
-  RegistryOptions,
-  RollbackPreview,
-  RollbackPreviewStep,
-  RollbackResult,
+  ActionDefinition, ActiveApprovalSummary, AgentErrorResponse, AuthResult, ConsoleRenderOptions,
+  DryRunPreview, ExecuteErrorStatus, ExecuteHeaders, ExecuteResult, FieldErrorHint, GatewayMode,
+  HttpMethod, JWTAlgorithm, JWTAuthOptions, JWTAuthResult, JWTVerificationResult,
+  MCPDiagnosticsResponse, MCPHealthResponse, MCPToolAnnotations, MCPToolDefinition,
+  MCPToolsManifest, PayloadDiff, PayloadFieldChange, RateLimitDecision, RateLimitMetadata,
+  RedactedExecutionRecord, RegistryOptions, RollbackPreview, RollbackPreviewStep, RollbackResult,
   TenantRateLimiterOptions,
 } from "./types.ts";
+
+class ActionTimeoutError extends Error {
+  public readonly timeoutMs: number;
+  constructor(actionName: string, timeoutMs: number) {
+    super(`Action '${actionName}' exceeded handler timeout of ${String(timeoutMs)}ms.`);
+    this.name = "ActionTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+async function runHandlerWithTimeout<T>(
+  actionName: string,
+  timeoutMs: number | undefined,
+  invoke: () => Promise<T> | T
+): Promise<T> {
+  if (timeoutMs === undefined) return await invoke();
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => reject(new ActionTimeoutError(actionName, timeoutMs)), timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(invoke), timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
+}
+
+function buildActionTimeoutError(
+  actionName: string,
+  timeoutMs: number,
+  validatedInput: Record<string, unknown>
+): AgentErrorResponse {
+  return {
+    status: "error",
+    errorCode: "ACTION_TIMEOUT",
+    message: `Execution of action '${actionName}' timed out after ${String(timeoutMs)}ms.`,
+    actionName,
+    fieldHints: [{
+      field: "actionTimeoutMs",
+      issue: `Handler did not complete within ${String(timeoutMs)}ms`,
+      expectedType: "number (milliseconds)",
+      constraints: { actionTimeoutMs: timeoutMs },
+      suggestedFix: "Retry with smaller batch parameters or increase actionTimeoutMs on the registry.",
+    }],
+    retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
+    recoverySuggestion: "Retry once downstream latency clears; prior dry-run approval remains valid.",
+  };
+}
 
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 const MAX_DIAGNOSTICS_ORGS = 1000;
@@ -102,11 +109,14 @@ export class AgentNativeTSRegistry {
   public readonly maxBodyBytes: number;
   public readonly enableConsole: boolean;
   public readonly apiKeys: Record<string, string> | undefined;
+  public readonly jwtVerifier: JWTVerifier | undefined;
 
+  private readonly startedAtMs: number;
   private readonly description: string;
   private readonly maxRecords: number;
   private readonly maxApprovals: number;
   private readonly dryRunTtlMs: number;
+  private readonly actionTimeoutMs: number | undefined;
   private readonly enableGlobalRollback: boolean;
   private readonly rateLimitRps: number | undefined;
   private readonly rateLimiter: TenantRateLimiter | undefined;
@@ -117,20 +127,36 @@ export class AgentNativeTSRegistry {
   private readonly pendingFailures = new Map<string, boolean>();
 
   constructor(options: RegistryOptions) {
+    this.startedAtMs = Date.now();
     this.appName = options.appName;
-    this.appVersion = options.appVersion ?? "0.3.0";
+    this.appVersion = options.appVersion ?? "0.4.0";
     this.baseUrl = (options.baseUrl ?? "http://localhost:3000").replace(/\/$/, "");
     this.description =
       options.description ??
       "Agent-First API surface with /llms.txt, MCP tools, X-Dry-Run previews, idempotency, and compensating rollbacks.";
     this.mode = resolveGatewayMode(options.mode);
     this.apiKeys = options.apiKeys ? { ...options.apiKeys } : undefined;
+    if (options.jwtAuth !== undefined) {
+      this.jwtVerifier =
+        options.jwtAuth instanceof JWTVerifier
+          ? options.jwtAuth
+          : new JWTVerifier(options.jwtAuth);
+    }
+    if (
+      options.actionTimeoutMs !== undefined &&
+      (!Number.isFinite(options.actionTimeoutMs) || options.actionTimeoutMs <= 0)
+    ) {
+      throw new Error(
+        `Invalid actionTimeoutMs '${String(options.actionTimeoutMs)}'. Must be > 0.`
+      );
+    }
+    this.actionTimeoutMs = options.actionTimeoutMs;
     this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.maxRecords = options.maxRecords ?? 1000;
     this.maxApprovals = options.maxApprovals ?? 1000;
     this.dryRunTtlMs = options.dryRunTtlMs ?? 900_000;
     this.enableGlobalRollback = options.enableGlobalRollback ?? false;
-    this.enableConsole = options.enableConsole ?? false;
+    this.enableConsole = options.enableConsole ?? true;
     this.rateLimitRps = options.rateLimitRps;
     if (options.rateLimitRps !== undefined && options.rateLimitRps > 0) {
       this.rateLimiter = new TenantRateLimiter({
@@ -172,7 +198,7 @@ export class AgentNativeTSRegistry {
     rawInput: Record<string, unknown>,
     headers: ExecuteHeaders = {}
   ): Promise<ExecuteResult> {
-    const auth = authenticateRequestHeaders(this.apiKeys, headers);
+    const auth = authenticateRequestHeaders(this.apiKeys, headers, this.jwtVerifier);
     if (!auth.ok) {
       return { status: auth.status, body: auth.error };
     }
@@ -295,9 +321,19 @@ export class AgentNativeTSRegistry {
     switch (this.mode) {
       case "disabled": {
         try {
-          const passthroughOutput = await action.handler(validatedInput);
+          const passthroughOutput = await runHandlerWithTimeout(
+            action.name,
+            this.actionTimeoutMs,
+            () => action.handler(validatedInput)
+          );
           return withRateLimit({ status: 200, body: passthroughOutput, replayed: false });
         } catch (err: unknown) {
+          if (err instanceof ActionTimeoutError) {
+            return withRateLimit({
+              status: 504,
+              body: buildActionTimeoutError(action.name, err.timeoutMs, validatedInput),
+            });
+          }
           return withRateLimit({
             status: 500,
             body: {
@@ -468,8 +504,16 @@ export class AgentNativeTSRegistry {
 
     let output: unknown;
     try {
-      output = await action.handler(validatedInput);
+      output = await runHandlerWithTimeout(action.name, this.actionTimeoutMs, () =>
+        action.handler(validatedInput)
+      );
     } catch (err: unknown) {
+      if (err instanceof ActionTimeoutError) {
+        return finalizeOutcome({
+          status: 504,
+          body: buildActionTimeoutError(action.name, err.timeoutMs, validatedInput),
+        });
+      }
       return finalizeOutcome({
         status: 500,
         body: {
@@ -509,6 +553,24 @@ export class AgentNativeTSRegistry {
     }
 
     return finalizeOutcome({ status: 200, body: output, replayed: false });
+  }
+
+  getHealth(): MCPHealthResponse {
+    const storeHealthy =
+      this.records instanceof Map &&
+      this.approvals instanceof Map &&
+      this.diagnostics instanceof Map;
+    const uptimeSeconds = Math.max(0, Number(((Date.now() - this.startedAtMs) / 1000).toFixed(3)));
+    return {
+      status: storeHealthy ? "ok" : "degraded",
+      app_name: this.appName,
+      app_version: this.appVersion,
+      mode: this.mode,
+      store_backend: "in_memory",
+      store_healthy: storeHealthy,
+      registered_actions: this.actions.size,
+      uptime_seconds: uptimeSeconds,
+    };
   }
 
   getDiagnostics(orgId?: string): MCPDiagnosticsResponse {

@@ -1,8 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { JWTVerifier } from "./jwt.ts";
 import type {
   AuthResult,
   ExecuteHeaders,
   GatewayMode,
+  JWTAuthOptions,
   PayloadDiff,
   PayloadFieldChange,
   RateLimitDecision,
@@ -181,52 +183,12 @@ function sha256Digest(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
 }
 
-export function authenticateRequestHeaders(
-  apiKeys: Record<string, string> | undefined,
-  headers: Headers | ExecuteHeaders | Record<string, string | undefined> = {}
+function verifyDeclaredTenantMatch(
+  authenticatedOrgRaw: string,
+  declaredOrgRaw: string | undefined,
+  credentialLabel: string
 ): AuthResult {
-  const { authHeader, apiKey, orgId: declaredOrgRaw } = extractRawAuthInputs(headers);
-  const configuredEntries = apiKeys ? Object.entries(apiKeys) : [];
-
-  if (configuredEntries.length === 0) {
-    return { ok: true, orgId: normalizeOrgId(declaredOrgRaw) };
-  }
-
-  const { candidate, hasCandidate } = extractCandidateApiKey(authHeader, apiKey);
-  const candidateHash = sha256Digest(candidate);
-
-  let matchedOrgRaw: string | null = null;
-  for (const [configuredKey, boundOrg] of configuredEntries) {
-    const configuredHash = sha256Digest(configuredKey);
-    const equal = timingSafeEqual(candidateHash, configuredHash);
-    if (hasCandidate && configuredKey.length > 0 && equal) {
-      matchedOrgRaw = boundOrg;
-    }
-  }
-
-  if (matchedOrgRaw === null) {
-    return {
-      ok: false,
-      status: 401,
-      error: {
-        status: "error",
-        errorCode: "AUTHENTICATION_REQUIRED",
-        message: "Missing or invalid API key.",
-        fieldHints: [
-          {
-            field: "headers.Authorization",
-            issue: "Valid Bearer token or X-API-Key header is required",
-            expectedType: "string (Bearer <api_key>)",
-            suggestedFix: "Provide Authorization: Bearer <api_key> or X-API-Key: <api_key>.",
-            exampleValue: "Bearer sk_live_example",
-          },
-        ],
-        recoverySuggestion: "Attach a valid tenant API key in Authorization or X-API-Key and retry.",
-      },
-    };
-  }
-
-  const authenticatedOrg = normalizeOrgId(matchedOrgRaw);
+  const authenticatedOrg = normalizeOrgId(authenticatedOrgRaw);
   const declaredTrimmed = (declaredOrgRaw ?? "").trim();
   if (declaredTrimmed.length > 0 && declaredTrimmed !== authenticatedOrg) {
     return {
@@ -235,23 +197,136 @@ export function authenticateRequestHeaders(
       error: {
         status: "error",
         errorCode: "TENANT_MISMATCH",
-        message: `Authenticated API key is bound to organization '${authenticatedOrg}', not '${declaredTrimmed}'.`,
+        message: `Authenticated ${credentialLabel} is bound to organization '${authenticatedOrg}', not '${declaredTrimmed}'.`,
         fieldHints: [
           {
             field: "headers.X-Org-Id",
-            issue: `Requested org '${declaredTrimmed}' conflicts with API key tenant '${authenticatedOrg}'`,
+            issue: `Requested org '${declaredTrimmed}' conflicts with ${credentialLabel} tenant '${authenticatedOrg}'`,
             expectedType: "string",
             allowedValues: [authenticatedOrg],
             suggestedFix: `Set X-Org-Id to '${authenticatedOrg}' or omit X-Org-Id so it defaults to the authenticated tenant.`,
             exampleValue: authenticatedOrg,
           },
         ],
-        recoverySuggestion: "Align X-Org-Id / _meta.orgId with the authenticated API key tenant and retry.",
+        recoverySuggestion: `Align X-Org-Id / _meta.orgId with the authenticated ${credentialLabel} tenant and retry.`,
+      },
+    };
+  }
+  return { ok: true, orgId: authenticatedOrg };
+}
+
+export function authenticateRequestHeaders(
+  apiKeys: Record<string, string> | undefined,
+  headers: Headers | ExecuteHeaders | Record<string, string | undefined> = {},
+  jwtAuth?: JWTAuthOptions | JWTVerifier
+): AuthResult {
+  const { authHeader, apiKey, orgId: declaredOrgRaw } = extractRawAuthInputs(headers);
+  const configuredEntries = apiKeys ? Object.entries(apiKeys) : [];
+  const hasApiKeys = configuredEntries.length > 0;
+  const verifier =
+    jwtAuth === undefined
+      ? undefined
+      : jwtAuth instanceof JWTVerifier
+        ? jwtAuth
+        : new JWTVerifier(jwtAuth);
+
+  if (!hasApiKeys && verifier === undefined) {
+    return { ok: true, orgId: normalizeOrgId(declaredOrgRaw) };
+  }
+
+  const trimmedAuthHeader = authHeader?.trim();
+  const bearerToken =
+    trimmedAuthHeader !== undefined && /^bearer\s+/i.test(trimmedAuthHeader)
+      ? trimmedAuthHeader.replace(/^bearer\s+/i, "").trim()
+      : undefined;
+
+  if (verifier !== undefined && bearerToken !== undefined && bearerToken.split(".").length === 3) {
+    const jwtResult = verifier.extractOrgId(bearerToken);
+    if (!jwtResult.ok) {
+      return { ok: false, status: jwtResult.status, error: jwtResult.error };
+    }
+    return verifyDeclaredTenantMatch(jwtResult.orgId, declaredOrgRaw, "JWT");
+  }
+
+  if (hasApiKeys) {
+    const { candidate, hasCandidate } = extractCandidateApiKey(authHeader, apiKey);
+    const candidateHash = sha256Digest(candidate);
+
+    let matchedOrgRaw: string | null = null;
+    for (const [configuredKey, boundOrg] of configuredEntries) {
+      const configuredHash = sha256Digest(configuredKey);
+      const equal = timingSafeEqual(candidateHash, configuredHash);
+      if (hasCandidate && configuredKey.length > 0 && equal) {
+        matchedOrgRaw = boundOrg;
+      }
+    }
+
+    if (matchedOrgRaw !== null) {
+      return verifyDeclaredTenantMatch(matchedOrgRaw, declaredOrgRaw, "API key");
+    }
+
+    if (verifier !== undefined && bearerToken !== undefined && bearerToken.includes(".")) {
+      const malformedJwt = verifier.extractOrgId(bearerToken);
+      if (!malformedJwt.ok) {
+        return { ok: false, status: malformedJwt.status, error: malformedJwt.error };
+      }
+    }
+  } else if (verifier !== undefined && trimmedAuthHeader !== undefined && trimmedAuthHeader.length > 0) {
+    if (bearerToken !== undefined) {
+      const malformedJwt = verifier.extractOrgId(bearerToken);
+      if (!malformedJwt.ok) {
+        return { ok: false, status: malformedJwt.status, error: malformedJwt.error };
+      }
+    }
+    return {
+      ok: false,
+      status: 401,
+      error: {
+        status: "error",
+        errorCode: "INVALID_AUTH_TOKEN",
+        message: "Malformed Authorization header; expected 'Bearer <jwt>'.",
+        fieldHints: [
+          {
+            field: "headers.Authorization",
+            issue: "Authorization header must use Bearer JWT scheme",
+            expectedType: "string (Bearer <jwt>)",
+            suggestedFix: "Provide Authorization: Bearer <signed_jwt>.",
+          },
+        ],
+        recoverySuggestion: "Attach a valid Bearer JWT in Authorization and retry.",
       },
     };
   }
 
-  return { ok: true, orgId: authenticatedOrg };
+  return {
+    ok: false,
+    status: 401,
+    error: {
+      status: "error",
+      errorCode: "AUTHENTICATION_REQUIRED",
+      message: hasApiKeys
+        ? "Missing or invalid API key."
+        : "Missing required Bearer JWT authentication token.",
+      fieldHints: [
+        {
+          field: "headers.Authorization",
+          issue:
+            verifier !== undefined && hasApiKeys
+              ? "Valid Bearer JWT, Bearer API key, or X-API-Key header is required"
+              : verifier !== undefined
+                ? "Valid Bearer JWT header is required"
+                : "Valid Bearer token or X-API-Key header is required",
+          expectedType: verifier !== undefined ? "string (Bearer <token>)" : "string (Bearer <api_key>)",
+          suggestedFix:
+            verifier !== undefined && !hasApiKeys
+              ? "Provide Authorization: Bearer <jwt>."
+              : "Provide Authorization: Bearer <token> or X-API-Key: <api_key>.",
+          exampleValue: "Bearer sk_live_example",
+        },
+      ],
+      recoverySuggestion: "Attach valid tenant credentials in Authorization or X-API-Key and retry.",
+    },
+  };
 }
 
 function isSensitiveKeyName(key: string): boolean {

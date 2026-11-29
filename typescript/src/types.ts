@@ -1,3 +1,5 @@
+import type { JWTVerifier } from "./jwt.ts";
+
 export type GatewayMode = "enforcing" | "shadow" | "disabled";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -95,6 +97,7 @@ export interface MCPToolsManifest {
   llms_txt_url: string;
   rpc_endpoint: string;
   console_endpoint: string | null;
+  health_endpoint: string;
   diagnostics_endpoint: string;
   metrics_endpoint: string;
   rollback_endpoint: string;
@@ -103,6 +106,17 @@ export interface MCPToolsManifest {
   transaction_rollback_preview_endpoint: string;
   global_rollback_endpoint: string | null;
   tools: MCPToolDefinition[];
+}
+
+export interface MCPHealthResponse {
+  status: "ok" | "degraded";
+  app_name: string;
+  app_version: string;
+  mode: GatewayMode;
+  store_backend: "in_memory";
+  store_healthy: boolean;
+  registered_actions: number;
+  uptime_seconds: number;
 }
 
 export interface MCPDiagnosticsResponse {
@@ -169,6 +183,34 @@ export interface TenantRateLimiterOptions {
   nowFn?: () => number;
 }
 
+export type JWTAlgorithm = "HS256" | "RS256";
+
+export interface JWTAuthOptions {
+  secret?: string;
+  secretsByKid?: Record<string, string>;
+  publicKeysByKid?: Record<string, string>;
+  issuer?: string;
+  audience?: string;
+  orgClaim?: string;
+  clockSkewSeconds?: number;
+  allowedAlgorithms?: ReadonlyArray<JWTAlgorithm>;
+  nowFn?: () => number;
+}
+
+export type JWTVerificationResult =
+  | { ok: true; header: Record<string, unknown>; claims: Record<string, unknown> }
+  | { ok: false; status: 401; error: AgentErrorResponse };
+
+export type JWTAuthResult =
+  | { ok: true; orgId: string; claims: Record<string, unknown> }
+  | { ok: false; status: 401 | 403; error: AgentErrorResponse };
+
+export interface ConsoleRenderOptions {
+  appName: string;
+  appVersion: string;
+  mode: GatewayMode;
+}
+
 export type AuthResult =
   | { ok: true; orgId: string }
   | { ok: false; status: 401 | 403; error: AgentErrorResponse };
@@ -209,6 +251,8 @@ export interface RegistryOptions {
   description?: string;
   mode?: GatewayMode;
   apiKeys?: Record<string, string>;
+  jwtAuth?: JWTAuthOptions | JWTVerifier;
+  actionTimeoutMs?: number;
   rateLimitRps?: number;
   rateLimitBurst?: number;
   maxBodyBytes?: number;
@@ -228,7 +272,7 @@ export interface ExecuteHeaders {
   apiKey?: string;
 }
 
-export type ExecuteErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 428 | 429 | 500;
+export type ExecuteErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 428 | 429 | 500 | 504;
 
 export type ExecuteResult =
   | { status: 200; body: unknown; replayed?: boolean; rateLimit?: RateLimitMetadata }

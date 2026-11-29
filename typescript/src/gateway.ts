@@ -1,3 +1,5 @@
+import { CONSOLE_CSP_POLICY, renderConsoleHtml } from "./console.ts";
+import type { JWTVerifier } from "./jwt.ts";
 import { authenticateRequestHeaders, isPlainObject } from "./security.ts";
 import type {
   ActionDefinition,
@@ -8,6 +10,7 @@ import type {
   GatewayMode,
   HttpMethod,
   MCPDiagnosticsResponse,
+  MCPHealthResponse,
   MCPToolsManifest,
   RateLimitMetadata,
   RedactedExecutionRecord,
@@ -23,11 +26,13 @@ export interface GatewayAdapterTarget {
   readonly maxBodyBytes: number;
   readonly enableConsole: boolean;
   readonly apiKeys: Record<string, string> | undefined;
+  readonly jwtVerifier?: JWTVerifier | undefined;
   getRegisteredActions(): Iterable<ActionDefinition<Record<string, unknown>, unknown>>;
   hasAction(actionName: string): boolean;
   listActionNames(): string[];
   generateLlmsTxt(): string;
   generateMcpManifest(): MCPToolsManifest;
+  getHealth(): MCPHealthResponse;
   getDiagnostics(orgId?: string): MCPDiagnosticsResponse;
   renderPrometheusMetrics(orgId?: string): string;
   listRecords(orgId?: string, limit?: number): RedactedExecutionRecord[];
@@ -306,11 +311,33 @@ function extractRpcId(payload: unknown): string | number | null {
   return null;
 }
 
+function pickStringMeta(meta: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    if (typeof meta[key] === "string") {
+      return meta[key];
+    }
+  }
+  return undefined;
+}
+
+function pickBooleanMeta(meta: Record<string, unknown>, keys: readonly string[]): boolean | undefined {
+  for (const key of keys) {
+    if (typeof meta[key] === "boolean") {
+      return meta[key];
+    }
+  }
+  return undefined;
+}
+
 async function handleMcpRpc(
   target: GatewayAdapterTarget,
   request: Request
 ): Promise<Response> {
-  const transportAuth = authenticateRequestHeaders(target.apiKeys, request.headers);
+  const transportAuth = authenticateRequestHeaders(
+    target.apiKeys,
+    request.headers,
+    target.jwtVerifier
+  );
   if (!transportAuth.ok) {
     return jsonResponse(target.mode, transportAuth.status, transportAuth.error);
   }
@@ -470,38 +497,18 @@ async function handleMcpRpc(
     const toolArguments: Record<string, unknown> = rawArgs ?? {};
 
     const meta = isPlainObject(rawParams._meta) ? rawParams._meta : {};
-    const metaOrgId =
-      typeof meta.orgId === "string"
-        ? meta.orgId
-        : typeof meta.org_id === "string"
-          ? meta.org_id
-          : typeof meta["X-Org-Id"] === "string"
-            ? meta["X-Org-Id"]
-            : undefined;
-    const metaDryRun =
-      typeof meta.dryRun === "boolean"
-        ? meta.dryRun
-        : typeof meta.dry_run === "boolean"
-          ? meta.dry_run
-          : typeof meta["X-Dry-Run"] === "boolean"
-            ? meta["X-Dry-Run"]
-            : undefined;
-    const metaIdempotencyKey =
-      typeof meta.idempotencyKey === "string"
-        ? meta.idempotencyKey
-        : typeof meta.idempotency_key === "string"
-          ? meta.idempotency_key
-          : typeof meta["Idempotency-Key"] === "string"
-            ? meta["Idempotency-Key"]
-            : undefined;
-    const metaTransactionId =
-      typeof meta.transactionId === "string"
-        ? meta.transactionId
-        : typeof meta.transaction_id === "string"
-          ? meta.transaction_id
-          : typeof meta["X-Agent-Transaction-Id"] === "string"
-            ? meta["X-Agent-Transaction-Id"]
-            : undefined;
+    const metaOrgId = pickStringMeta(meta, ["orgId", "org_id", "X-Org-Id"]);
+    const metaDryRun = pickBooleanMeta(meta, ["dryRun", "dry_run", "X-Dry-Run"]);
+    const metaIdempotencyKey = pickStringMeta(meta, [
+      "idempotencyKey",
+      "idempotency_key",
+      "Idempotency-Key",
+    ]);
+    const metaTransactionId = pickStringMeta(meta, [
+      "transactionId",
+      "transaction_id",
+      "X-Agent-Transaction-Id",
+    ]);
 
     const httpOrgHeader = request.headers.get("x-org-id");
     const httpDryRunHeader = request.headers.get("x-dry-run");
@@ -521,11 +528,15 @@ async function handleMcpRpc(
         ? httpTxHeader.trim()
         : metaTransactionId;
 
-    const callAuth = authenticateRequestHeaders(target.apiKeys, {
-      authHeader: request.headers.get("authorization") ?? undefined,
-      apiKey: request.headers.get("x-api-key") ?? undefined,
-      orgId: effectiveRequestedOrg,
-    });
+    const callAuth = authenticateRequestHeaders(
+      target.apiKeys,
+      {
+        authHeader: request.headers.get("authorization") ?? undefined,
+        apiKey: request.headers.get("x-api-key") ?? undefined,
+        orgId: effectiveRequestedOrg,
+      },
+      target.jwtVerifier
+    );
     if (!callAuth.ok) {
       return jsonResponse(target.mode, callAuth.status, callAuth.error);
     }
@@ -590,10 +601,14 @@ async function handleMcpRpc(
   });
 }
 
-function renderMinimalConsoleHtml(appName: string, appVersion: string): string {
-  const safeTitle = appName.replace(/[<>&"']/g, "");
-  const safeVersion = appVersion.replace(/[<>&"']/g, "");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${safeTitle} v${safeVersion} Console</title></head><body><h1>${safeTitle} (v${safeVersion}) Agent Console</h1><p>Endpoints: /llms.txt, /mcp/tools.json, /mcp/diagnostics, /mcp/metrics, /mcp/records, /mcp/approvals</p></body></html>`;
+function invalidUrlParameterResponse(mode: GatewayMode, message: string): Response {
+  return jsonResponse(mode, 400, {
+    status: "error",
+    errorCode: "INVALID_URL_PARAMETER",
+    message,
+    fieldHints: [],
+    recoverySuggestion: "Percent-encode path parameters as valid UTF-8 and retry.",
+  } satisfies AgentErrorResponse);
 }
 
 export function buildFetchHandler(
@@ -633,14 +648,18 @@ export function buildFetchHandler(
     }
 
     const authenticateWithQueryOrg = () =>
-      authenticateRequestHeaders(target.apiKeys, {
-        authHeader: request.headers.get("authorization") ?? undefined,
-        apiKey: request.headers.get("x-api-key") ?? undefined,
-        orgId:
-          request.headers.get("x-org-id") ??
-          parsedUrl.searchParams.get("org_id") ??
-          undefined,
-      });
+      authenticateRequestHeaders(
+        target.apiKeys,
+        {
+          authHeader: request.headers.get("authorization") ?? undefined,
+          apiKey: request.headers.get("x-api-key") ?? undefined,
+          orgId:
+            request.headers.get("x-org-id") ??
+            parsedUrl.searchParams.get("org_id") ??
+            undefined,
+        },
+        target.jwtVerifier
+      );
 
     if (method === "GET" && pathname === "/llms.txt") {
       return textResponse(
@@ -655,16 +674,31 @@ export function buildFetchHandler(
       return jsonResponse(target.mode, 200, target.generateMcpManifest());
     }
 
-    if (method === "GET" && pathname === "/mcp/console" && target.enableConsole) {
-      const auth = authenticateWithQueryOrg();
-      if (!auth.ok) {
-        return jsonResponse(target.mode, auth.status, auth.error);
+    if (method === "GET" && pathname === "/mcp/health") {
+      const health = target.getHealth();
+      return jsonResponse(target.mode, health.status === "ok" ? 200 : 503, health);
+    }
+
+    if (method === "GET" && pathname === "/mcp/console") {
+      if (!target.enableConsole) {
+        return jsonResponse(target.mode, 404, {
+          status: "error",
+          errorCode: "CONSOLE_DISABLED",
+          message: "Embedded governance console is disabled on this registry instance.",
+          fieldHints: [],
+          recoverySuggestion: "Set enableConsole: true on AgentNativeTSRegistry to serve /mcp/console.",
+        } satisfies AgentErrorResponse);
       }
       return textResponse(
         target.mode,
         200,
-        renderMinimalConsoleHtml(target.appName, target.appVersion),
-        "text/html; charset=utf-8"
+        renderConsoleHtml({
+          appName: target.appName,
+          appVersion: target.appVersion,
+          mode: target.mode,
+        }),
+        "text/html; charset=utf-8",
+        { "Content-Security-Policy": CONSOLE_CSP_POLICY }
       );
     }
 
@@ -683,10 +717,11 @@ export function buildFetchHandler(
       }
       const explicitOrg =
         request.headers.get("x-org-id") ?? parsedUrl.searchParams.get("org_id");
-      const hasConfiguredKeys =
-        target.apiKeys !== undefined && Object.keys(target.apiKeys).length > 0;
+      const hasConfiguredAuth =
+        (target.apiKeys !== undefined && Object.keys(target.apiKeys).length > 0) ||
+        target.jwtVerifier !== undefined;
       const metricsOrg =
-        hasConfiguredKeys || (explicitOrg !== null && explicitOrg.trim().length > 0)
+        hasConfiguredAuth || (explicitOrg !== null && explicitOrg.trim().length > 0)
           ? auth.orgId
           : undefined;
       return textResponse(
@@ -730,13 +765,7 @@ export function buildFetchHandler(
     if (method === "GET" && rollbackPreviewMatch) {
       const decoded = safeDecodeSegment(rollbackPreviewMatch[1] ?? "");
       if (!decoded.ok) {
-        return jsonResponse(target.mode, 400, {
-          status: "error",
-          errorCode: "INVALID_URL_PARAMETER",
-          message: "Malformed URL-encoded idempotency key.",
-          fieldHints: [],
-          recoverySuggestion: "Percent-encode path parameters as valid UTF-8 and retry.",
-        } satisfies AgentErrorResponse);
+        return invalidUrlParameterResponse(target.mode, "Malformed URL-encoded idempotency key.");
       }
       const auth = authenticateWithQueryOrg();
       if (!auth.ok) {
@@ -749,13 +778,7 @@ export function buildFetchHandler(
     if (method === "GET" && txPreviewMatch) {
       const decoded = safeDecodeSegment(txPreviewMatch[1] ?? "");
       if (!decoded.ok) {
-        return jsonResponse(target.mode, 400, {
-          status: "error",
-          errorCode: "INVALID_URL_PARAMETER",
-          message: "Malformed URL-encoded transaction ID.",
-          fieldHints: [],
-          recoverySuggestion: "Percent-encode path parameters as valid UTF-8 and retry.",
-        } satisfies AgentErrorResponse);
+        return invalidUrlParameterResponse(target.mode, "Malformed URL-encoded transaction ID.");
       }
       const auth = authenticateWithQueryOrg();
       if (!auth.ok) {
@@ -772,13 +795,7 @@ export function buildFetchHandler(
     if (method === "POST" && rollbackSingleMatch) {
       const decoded = safeDecodeSegment(rollbackSingleMatch[1] ?? "");
       if (!decoded.ok) {
-        return jsonResponse(target.mode, 400, {
-          status: "error",
-          errorCode: "INVALID_URL_PARAMETER",
-          message: "Malformed URL-encoded idempotency key.",
-          fieldHints: [],
-          recoverySuggestion: "Percent-encode path parameters as valid UTF-8 and retry.",
-        } satisfies AgentErrorResponse);
+        return invalidUrlParameterResponse(target.mode, "Malformed URL-encoded idempotency key.");
       }
       const auth = authenticateWithQueryOrg();
       if (!auth.ok) {
@@ -792,13 +809,7 @@ export function buildFetchHandler(
     if (method === "POST" && txRollbackMatch) {
       const decoded = safeDecodeSegment(txRollbackMatch[1] ?? "");
       if (!decoded.ok) {
-        return jsonResponse(target.mode, 400, {
-          status: "error",
-          errorCode: "INVALID_URL_PARAMETER",
-          message: "Malformed URL-encoded transaction ID.",
-          fieldHints: [],
-          recoverySuggestion: "Percent-encode path parameters as valid UTF-8 and retry.",
-        } satisfies AgentErrorResponse);
+        return invalidUrlParameterResponse(target.mode, "Malformed URL-encoded transaction ID.");
       }
       const auth = authenticateWithQueryOrg();
       if (!auth.ok) {
@@ -873,7 +884,11 @@ export function buildFetchHandler(
       } satisfies AgentErrorResponse);
     }
 
-    const restAuth = authenticateRequestHeaders(target.apiKeys, request.headers);
+    const restAuth = authenticateRequestHeaders(
+      target.apiKeys,
+      request.headers,
+      target.jwtVerifier
+    );
     if (!restAuth.ok) {
       return jsonResponse(target.mode, restAuth.status, restAuth.error);
     }
