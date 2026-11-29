@@ -12,6 +12,7 @@ import type {
   RollbackResult,
 } from "../src/index.ts";
 import { runV03GatewayAndSecuritySuites } from "./gateway_security.test.ts";
+import { runV04FeatureSuites } from "./v04_features.test.ts";
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
@@ -565,11 +566,12 @@ async function testFifoEvictionTtlExpiryAndManifests(): Promise<void> {
 
   const manifest = sdk.generateMcpManifest();
   assert.equal(manifest.schema_version, "2025-03-26");
-  assert.equal(manifest.app_version, "0.3.0");
+  assert.equal(manifest.app_version, "0.4.0");
   assert.equal(manifest.base_url, "https://api.example.com");
   assert.equal(manifest.llms_txt_url, "/llms.txt");
   assert.equal(manifest.rpc_endpoint, "/mcp/rpc");
-  assert.equal(manifest.console_endpoint, null);
+  assert.equal(manifest.console_endpoint, "/mcp/console");
+  assert.equal(manifest.health_endpoint, "/mcp/health");
   assert.equal(manifest.diagnostics_endpoint, "/mcp/diagnostics");
   assert.equal(manifest.metrics_endpoint, "/mcp/metrics");
   assert.equal(manifest.rollback_endpoint, "/mcp/rollback/{idempotency_key}");
@@ -581,6 +583,12 @@ async function testFifoEvictionTtlExpiryAndManifests(): Promise<void> {
   );
   assert.equal(manifest.global_rollback_endpoint, null);
   assert.equal(manifest.tools.length, 2);
+
+  const noConsoleSdk = new AgentNativeTSRegistry({
+    appName: "NoConsoleSDK",
+    enableConsole: false,
+  });
+  assert.equal(noConsoleSdk.generateMcpManifest().console_endpoint, null);
 
   const updateTool = manifest.tools[0];
   assert.ok(updateTool);
@@ -632,7 +640,8 @@ async function runTests(): Promise<void> {
   await testPartialRollbackAndGlobalRollbackGate();
   await testFifoEvictionTtlExpiryAndManifests();
   await runV03GatewayAndSecuritySuites();
-  console.log("TypeScript SDK v0.3.0 verification passed (all 12 parity, gateway & security suites).");
+  await runV04FeatureSuites();
+  console.log("TypeScript SDK v0.4.0 verification passed (all parity, gateway, security, JWT, WCAG console, health & timeout suites).");
 }
 
 await runTests();

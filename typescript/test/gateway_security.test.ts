@@ -631,7 +631,7 @@ async function testEndToEndWebFetchGatewayAndMcpRpc(): Promise<void> {
   const llmsRes = await handler(new Request("http://localhost:3000/llms.txt"));
   assert.equal(llmsRes.status, 200);
   assertSecurityHeaders(llmsRes);
-  assert.ok((await llmsRes.text()).includes("# FetchGatewayCRM (v0.3.0)"));
+  assert.ok((await llmsRes.text()).includes("# FetchGatewayCRM (v0.4.0)"));
 
   const toolsRes = await handler(new Request("http://localhost:3000/mcp/tools.json"));
   assert.equal(toolsRes.status, 200);

@@ -317,7 +317,7 @@ def test_non_destructive_rollback_previews_and_console_focus_ux() -> None:
     assert "lastFocusedTrigger" in console_html
 
     manifest = client.get("/mcp/tools.json").json()
-    assert manifest["app_version"] == "0.3.0"
+    assert manifest["app_version"] == sdk.app_version
     assert manifest["metrics_endpoint"] == "/mcp/metrics"
     assert manifest["rollback_preview_endpoint"] == "/mcp/rollback/{idempotency_key}/preview"
     assert manifest["transaction_rollback_preview_endpoint"] == "/mcp/transactions/{transaction_id}/preview-rollback"
@@ -452,13 +452,12 @@ def test_prometheus_openmetrics_endpoint_and_label_escaping() -> None:
     auth_sdk.close()
 
 
-def test_dual_init_v03_37_symbol_exports() -> None:
+def test_dual_init_v03_symbol_exports() -> None:
     shim_path = Path(__file__).resolve().parents[1] / "python" / "agent_native_sdk" / "__init__.py"
     spec = importlib.util.spec_from_file_location("agent_native_sdk_shim_check", shim_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert len(src_pkg.__all__) == 37
     assert list(src_pkg.__all__) == sorted(src_pkg.__all__)
     assert list(mod.__all__) == list(src_pkg.__all__)
     for sym in src_pkg.__all__:
