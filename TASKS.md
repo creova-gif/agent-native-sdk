@@ -33,5 +33,12 @@
 - [x] Ship TypeScript Web Standard Fetch gateway (`registry.createFetchHandler()`) with `GatewayMode` (`AGENT_SDK_MODE`), SHA-256 `crypto.timingSafeEqual` `apiKeys` auth, rate limiting, OpenMetrics, and rollback previews (`typescript/src/index.ts`)
 - [x] Publish `ADR-004`, updated `THREAT_MODEL.md` (`T-07`, `T-11`), `SECURITY.md`, `API_REFERENCE.md`, `OPERATIONS_RUNBOOK.md` (Playbooks 4 & 5, Prometheus config), `CHANGELOG.md`, `TODOS.md`, and reproducible `README.md` benchmarks
 
-## Wave 4: External Design-Partner Validation
+## Wave 4: v0.4.0 Distributed Stores, Zero-Dependency JWT Federation, Store Health Probes, Action Timeouts & TS Console Parity
+- [x] Ship multi-pod `PostgresIdempotencyStore` (PEP-249 `INSERT ... ON CONFLICT` + `DELETE ... RETURNING`) and `RedisIdempotencyStore` (atomic Lua `eval` scripts + `INCR` LIFO `seq`) in `distributed_stores.py` with zero mandatory C/Rust driver dependencies
+- [x] Ship zero-dependency `JWTVerifier` (`jwt_auth.py`) and TypeScript `JWTAuthOptions` / `verifyJwtToken` (`typescript/src/jwt.ts`) with strict `"alg"` allowlisting (`"none"` rejected), `kid` rotation maps, `exp`/`nbf`/`iss`/`aud`, `403 MISSING_TENANT_CLAIM`, and `api_keys` coexistence
+- [x] Add `IdempotencyStore.ping()`, `GET /mcp/health` (`200` / `503` `MCPHealthResponse`), `Dockerfile` `/mcp/health` `HEALTHCHECK`, and `action_timeout_seconds` / `actionTimeoutMs` (`504 ACTION_TIMEOUT` with lease abort and dry-run approval restore)
+- [x] Refactor `errors.py` to remove the final `C901` complexity exemption (`CC <= 5` universal) and mount `GET /mcp/console`, `GET /mcp/records`, and `GET /mcp/approvals` on TypeScript `createFetchHandler()`
+- [x] Publish `ADR-005`, updated `THREAT_MODEL.md` (`T-12`, `T-13`), `SECURITY.md`, `API_REFERENCE.md`, `OPERATIONS_RUNBOOK.md` (Kubernetes probes, PostgreSQL/Redis multi-pod guidance, Playbook 6), `.env.example`, `CHANGELOG.md`, `TODOS.md`, and `TASKS.md`
+
+## Wave 5: External Design-Partner Validation
 - [ ] Run first external design-partner or open-source release

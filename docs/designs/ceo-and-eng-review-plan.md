@@ -42,20 +42,20 @@
 
 Premise count: `unverified=0`
 
-REALITY: premise-table pass All 4 core premises verified with file:line receipts (unverified=0) antigravity/agent-native-sdk/PROJECT_SPEC.md:14-27
-REALITY: already-done pass Wave 1 and Wave 2 core SDK and 10-task CRM eval are implemented in working tree antigravity/agent-native-sdk/src/agent_native_sdk/sdk.py:51-632
-REALITY: surface-check pass Verified /llms.txt, /mcp/tools.json, /mcp/rollback/{idempotency_key}, /mcp/transactions/{transaction_id}/rollback, and /mcp/rollback-all routes antigravity/agent-native-sdk/src/agent_native_sdk/sdk.py:296-328
-REALITY: binding-decisions pass Checked gstack-decision-search and ADR-001; open-core MIT SDK + hosted analytics/RBAC model honored antigravity/agent-native-sdk/docs/adr/001-dry-run-and-self-correcting-errors.md:1-33
-REALITY: numbers pass Re-derived 10-task benchmark across 7 runs: 32.58ms median [measured: eval_harness.py], 3800 vs 10076 tokens (-62.29%) [measured: eval_harness.py], 4 vs 33 retries (-87.88%) [measured: eval_harness.py] antigravity/agent-native-sdk/src/agent_native_sdk/eval_harness.py:45-318
-REALITY: deferred-asks pass Wave 3 external design-partner release tracked in TASKS.md antigravity/agent-native-sdk/TASKS.md:14-16
-REALITY: pr-count pass Single-wave cohesive SDK + Demo CRM implementation (pr_count=1) antigravity/agent-native-sdk/pyproject.toml:1-43
-REALITY: prior-art pass Evaluated OpenAPI-in-prompt, cross-turn SQL locks, and passive fastapi-mcp translation vs active @agent_action governance + 8 Control Plane UI references antigravity/agent-native-sdk/docs/adr/001-dry-run-and-self-correcting-errors.md:22-27
-REALITY: transaction-semantics pass SQLite isolation_level=None with WAL, BEGIN IMMEDIATE IN_FLIGHT lease, single-tx COMMITTED + dry-run delete, and prefix-committing mark_rolled_back_batch verified antigravity/agent-native-sdk/src/agent_native_sdk/store.py:51-85
-REALITY: contract-assumptions pass Verified against FastAPI 0.165.0, Starlette 1.10.0, Pydantic 2.14.4, httpx 0.28.1, and Node 22 --experimental-strip-types antigravity/agent-native-sdk/pyproject.toml:11-23
-REALITY: units pass Explicit unit suffixes across boundaries: dry_run_ttl_seconds=900.0 & in_flight_ttl_seconds=60.0 (s), SQLite busy_timeout (ms), latency_ms (ms), TS dryRunTtlMs=900_000 (ms) antigravity/agent-native-sdk/src/agent_native_sdk/store.py:176-234
-REALITY: perf-table pass Measured 32.58ms p50 / 36.96ms prior median on 10-task CRM eval (N=7, Darwin arm64, Python 3.12, reproduced on main) and 0.67ms/call ASGITransport loopback (N=50) antigravity/agent-native-sdk/src/agent_native_sdk/eval_harness.py:45-318
-REALITY: dependency-fallback pass Zero external runtime services or OTel/npm deps: stdlib sqlite3 WAL + W3C traceparent parser + node:crypto; T1 adds PEP 735 [dependency-groups] dev antigravity/agent-native-sdk/pyproject.toml:12-24
-REALITY: obligation-tiers pass Tasks stratified into P1 blocking safety/security/CI parity (T1..T4), P2 accepted 10-star gateway expansion (T5..T8), and Phase 2/3 TODOS.md deferrals antigravity/agent-native-sdk/TASKS.md:3-16
+REALITY: premise-table pass All 4 core premises verified with file:line receipts (unverified=0) PROJECT_SPEC.md:14-27
+REALITY: already-done pass Wave 1 and Wave 2 core SDK and 10-task CRM eval are implemented in working tree src/agent_native_sdk/sdk.py:51-632
+REALITY: surface-check pass Verified /llms.txt, /mcp/tools.json, /mcp/rollback/{idempotency_key}, /mcp/transactions/{transaction_id}/rollback, and /mcp/rollback-all routes src/agent_native_sdk/sdk.py:296-328
+REALITY: binding-decisions pass Checked gstack-decision-search and ADR-001; open-core MIT SDK + hosted analytics/RBAC model honored docs/adr/001-dry-run-and-self-correcting-errors.md:1-33
+REALITY: numbers pass Re-derived 10-task benchmark across 7 runs: 32.58ms median [measured: eval_harness.py], 3800 vs 10076 tokens (-62.29%) [measured: eval_harness.py], 4 vs 33 retries (-87.88%) [measured: eval_harness.py] src/agent_native_sdk/eval_harness.py:45-318
+REALITY: deferred-asks pass Wave 3 external design-partner release tracked in TASKS.md TASKS.md:14-16
+REALITY: pr-count pass Single-wave cohesive SDK + Demo CRM implementation (pr_count=1) pyproject.toml:1-43
+REALITY: prior-art pass Evaluated OpenAPI-in-prompt, cross-turn SQL locks, and passive fastapi-mcp translation vs active @agent_action governance + 8 Control Plane UI references docs/adr/001-dry-run-and-self-correcting-errors.md:22-27
+REALITY: transaction-semantics pass SQLite isolation_level=None with WAL, BEGIN IMMEDIATE IN_FLIGHT lease, single-tx COMMITTED + dry-run delete, and prefix-committing mark_rolled_back_batch verified src/agent_native_sdk/store.py:51-85
+REALITY: contract-assumptions pass Verified against FastAPI 0.165.0, Starlette 1.10.0, Pydantic 2.14.4, httpx 0.28.1, and Node 22 --experimental-strip-types pyproject.toml:11-23
+REALITY: units pass Explicit unit suffixes across boundaries: dry_run_ttl_seconds=900.0 & in_flight_ttl_seconds=60.0 (s), SQLite busy_timeout (ms), latency_ms (ms), TS dryRunTtlMs=900_000 (ms) src/agent_native_sdk/store.py:176-234
+REALITY: perf-table pass Measured 32.58ms p50 / 36.96ms prior median on 10-task CRM eval (N=7, Darwin arm64, Python 3.12, reproduced on main) and 0.67ms/call ASGITransport loopback (N=50) src/agent_native_sdk/eval_harness.py:45-318
+REALITY: dependency-fallback pass Zero external runtime services or OTel/npm deps: stdlib sqlite3 WAL + W3C traceparent parser + node:crypto; T1 adds PEP 735 [dependency-groups] dev pyproject.toml:12-24
+REALITY: obligation-tiers pass Tasks stratified into P1 blocking safety/security/CI parity (T1..T4), P2 accepted 10-star gateway expansion (T5..T8), and Phase 2/3 TODOS.md deferrals TASKS.md:3-16
 
 ### 0C. Dream State Mapping
 ```
@@ -405,7 +405,7 @@ None. All `AskUserQuestion` prompts (`D1..D6`) were answered and applied.
 
 ## Engineering Review (`/gstack-plan-eng-review`)
 
-- **Fixed Target:** `/Users/justinmafie/Documents/antigravity/agent-native-sdk/CEO_REVIEW_PLAN.md` (backed by promoted design doc `/Users/justinmafie/Documents/antigravity/agent-native-sdk/docs/designs/agent-native-sdk-10star-gateway.md`)
+- **Fixed Target:** `/Users/justinmafie/Documents/CEO_REVIEW_PLAN.md` (backed by promoted design doc `/Users/justinmafie/Documents/docs/designs/agent-native-sdk-10star-gateway.md`)
 - **Step 0B Scope Record:** `feature answers: none (CEO D3..D6 scope retained); structure: A — Original arrangement (18 files, 3 new Python modules: telemetry.py, rpc.py, openapi.py + 3 new classes, ref Eng D1); accepted scope: T1..T8 complete 10-star gateway & control plane spec (scope accepted as-is); pending remedies: none (ENG-ARCH-1..ENG-PERF-1 resolved in Eng D2..D5)`
 - **Step 0C Scope Challenge Findings:** No issues found. (`Scope Challenge result: scope accepted as-is`, `MODE: FULL_REVIEW`)
 
@@ -888,17 +888,1453 @@ None (`0` unresolved decisions in this review; `0` unresolved decisions from pri
 ### Suppressed findings
 None (`0` low-confidence 3–4/10 findings suppressed).
 
+# Whole-Repo Re-Review — v0.4.0 Baseline (2026-11-28)
+
+- **Project:** `agent-native-sdk`
+- **Branch:** `main` (base branch: `main`; no remote configured — local workspace)
+- **Review Depth:** Implementation-ready
+- **Review Target:** Whole-repo re-review of Waves 1–4 state, including the uncommitted v0.4.0 diff (approved `D1` this run, Option C "Whole repo re-review")
+- **Reviewed plan (storage):** this file, appended; prior Wave 1–2 review content above retained verbatim
+
+## Decision Ledger (this run)
+
+| ID and owner | Contract and evidence | Current | Proposed | Status | Exact approval and scope |
+|---|---|---|---|---|---|
+| `REVIEW-TARGET` (Justin Mafie) | Whole-repo re-review of current codebase state (Waves 1–4 + uncommitted v0.4.0: 32 files, +1401/-615) | v0.2.0-era review complete above; Waves 2.5–4 implemented without a committed CEO review artifact | A) v0.4.0 diff only; B) Wave 5 planning; C) whole repo | approved | D1 answer `C) Whole repo re-review`: re-run CEO review end-to-end on current state |
+| `MODE` (Justin Mafie) | Review mode for the re-review | SCOPE EXPANSION | SELECTIVE EXPANSION recommended; user chose SCOPE EXPANSION | approved | D2 answer `SCOPE EXPANSION` — whole product surface challenged, per-candidate opt-in ceremony |
+| `EXP-A` (Justin Mafie) | Hosted multi-cluster control plane + Stripe metered billing (XL) | deferred P2 in TODOS.md | ADD / DEFER / SKIP | approved | D3 answer `Add to scope` — user override of defer recommendation |
+| `EXP-B` (Justin Mafie) | OAuth 2.0 on-behalf-of delegated identity (M-L) | absent | ADD / DEFER / SKIP | approved | D4 answer `Add to scope` — matched recommendation |
+| `EXP-C` (Justin Mafie) | Remote JWKS fetcher + rotation cache (S) | deferred P3 in TODOS.md | ADD / DEFER / SKIP | approved | D5 answer `Add to scope` — matched recommendation |
+| `EXP-D` (Justin Mafie) | asyncpg/redis.asyncio store wrappers (S) — shipped as optional extras/dependency-groups, zero-mandatory-deps invariant preserved | deferred P3 in TODOS.md | ADD / DEFER / SKIP | approved | D6 answer `Add to scope` — user override of defer recommendation |
+| `EXP-E` (Justin Mafie) | Versioned tool manifests + signed audit export (M) | absent | ADD / DEFER / SKIP | approved | D7 answer `Add to scope` — matched recommendation; cut to runtime packaging, no UI |
+| `EXP-F` (Justin Mafie) | Wave-5 partner readiness: eval report card + release packaging incl. version-unpinned test asserts + PyPI/npm publish checklist (S-M) | absent | ADD / DEFER / SKIP | approved | D8 answer `Add to scope` — matched recommendation |
+| `EXP-A-SHAPE` (Justin Mafie) | EXP-A build shape after spec-review feasibility flag | unset | phase (contract+ADR) / full XL build here / re-defer | approved | D9 answer `Full build here` — entire hosted SaaS reviewed in this plan |
+| `EXP-B-IDENT` (Justin Mafie) | OBO identity mechanism | unset | RFC 8693 exchange / delegation claims / both | approved | D10 answer `Both paths` — delegation claims (`sub`+`act`) verify/propagate only, in scope now; token issuance out of scope; RFC 8693 exchange deferred (follow-on) |
+| `EXP-E-SIGN` (Justin Mafie) | Audit export signing mechanism | unset | HMAC+Ed25519 extra / Ed25519 only / unsigned+checksums | approved | D11 answer `Unsigned + checksums` — plain export with SHA-256 manifest |
+| `EXP-A-DATAPATH` (Justin Mafie) | How governance data reaches the hosted plane | zero external runtime services | opt-in push / plane pull / both | approved | D12 answer `Both paths` — opt-in push primary; pull via self-hostable plane in customer VPC per D13 |
+| `EXP-B-RFC8693` (Justin Mafie) | RFC 8693 exchange disposition | delegation claims in scope | in-scope sequential / TODOS deferral | approved | D10 accepted option text `Delegation claims now, RFC 8693 exchange as follow-on` — follow-on = TODOS.md deferral |
+| `EXP-A-PULL-TOPO` (Justin Mafie) | D12 pull-leg topology | pull leg undefined | self-hostable plane / vendor VPC peering / drop pull | approved | D13 answer `Self-hostable plane` — customer-deployable plane artifact (container/Helm + license tier) added to EXP-A; pull works in customer VPC |
+| `PY-CRYPTO` (Justin Mafie) | Python asymmetric-JWT mechanism — outside review proved `jwt_auth.py` is HS256 + `custom_signature_verifier` only (no `public_keys_by_kid`, no built-in RS256); EXP-C and EXP-B's Python leg dead without it | HS256-only Python | optional `cryptography` extra / custom-verifier-only / TS-only | approved | D15 answer `Optional crypto extra` — `agent-native-sdk[crypto]` adds RS256/ES256 via `cryptography`; `public_keys_by_kid` added to Python `JWTVerifier` behind the extra; zero-mandatory-deps invariant preserved (opt-in extra) |
+| `SELFHOST-BILLING` (Justin Mafie) | Self-host plane monetization vs metering — customer-VPC plane defeats usage metering unless it phones home | metered billing assumed for all topologies | license-flat self-host / metered-via-egress / both offered | approved | D16 answer `Both offered` — self-host customer chooses flat-annual license (no phone-home) or metered-with-billing-egress; user override of flat+metered-split recommendation |
+| `PLANE-UI` (Justin Mafie) | Control-plane UI stack — stale `control-plane-ui-spec.md` (Next.js 15 + shadcn/ui, different product) vs S11 zero-build direction | stale spec on disk | extend console.py zero-build / Next.js rewrite / defer to design review | approved | D17 answer `Next.js rewrite` — React/shadcn stack retained; spec rewritten for new architecture (ingestion API, push/pull topology, self-host packaging, plane operator authn); user override of zero-build recommendation |
+
+## Step 0: System Audit & Scope Challenge (re-review)
+
+### Pre-Review System Audit
+- **Platform & Base Branch:** local git workspace, `main`, no remote (`git remote get-url origin` empty).
+- **Live verification (this run, evidence kind: unit test + lint + typecheck + measured benchmark):**
+  - `ruff check src tests` — clean (0 findings).
+  - `mypy --strict src tests` — clean (20 source files).
+  - `pytest` — **2 failed / 34 passed**: `test_v03_enterprise_evolution.py::test_non_destructive_rollback_previews_and_console_focus_ux` asserts `app_version == "0.3.0"` (code returns `"0.4.0"`, `tests/test_v03_enterprise_evolution.py:320`); `test_dual_init_v03_37_symbol_exports` asserts `len(__all__) == 37` (actual 41 after v0.4.0 exports). Both stale version pins, not product defects — but red.
+  - `npm test` (typescript) — all parity, gateway, security, JWT, WCAG console, health & timeout suites pass.
+  - `benchmarks/run_benchmarks.py --check` — 100.0% task completion (vs 70.0% raw REST), -62.43% tokens, -87.88% retries, `exact_restore=True`, 5363 req/s 100-req burst (10 tenants), `sdk_sqlite_wal_commit` p50=0.481ms, `sdk_mcp_jsonrpc_tools_call` p50=1.077ms.
+- **Public surface:** 41 `__all__` exports (`src/agent_native_sdk/__init__.py`), 14 mounted routes (`sdk.py:909-997`): `/llms.txt`, `/mcp/tools.json`, `/mcp/health`, `/mcp/diagnostics`, `/mcp/metrics`, `/mcp/records`, `/mcp/approvals`, `/mcp/console`, `/mcp/rpc`, `/mcp/rollback/{key}/preview`, `/mcp/rollback/{key}`, `/mcp/transactions/{tx}/preview-rollback`, `/mcp/transactions/{tx}/rollback`, `/mcp/rollback-all`.
+- **Size:** ~9,618 LOC Python (`src/agent_native_sdk/`), ~3,846 LOC TypeScript (`typescript/src/`), ~4,802 LOC tests. No `TODO`/`FIXME`/`HACK`/`XXX` markers in source.
+- **Stashes:** none. **In-flight diff:** v0.4.0 (ADR-005) — `distributed_stores.py`, `jwt_auth.py`, `typescript/src/jwt.ts`, `typescript/src/console.ts` + 28 modified files.
+- **Taste calibration (re-review):**
+  - *Good references:* `src/agent_native_sdk/distributed_stores.py:1-60` (structural Protocol stores, zero C/Rust deps), `src/agent_native_sdk/jwt_auth.py:1-50` (typed NoReturn raise helpers, strict alg allowlist), `src/agent_native_sdk/store.py` (lease_token fencing).
+  - *Anti-patterns flagged:* `src/agent_native_sdk/sdk.py` (1,870 LOC — largest module, middleware + 14 route handlers + manifests); `tests/test_v03_enterprise_evolution.py:320` (version-pin assertions that break every release — pattern bug, not a one-off).
+
+### 0A. Premise Challenge (re-derived)
+- **Real Problem:** B2B SaaS teams need enterprise AI agents to execute multi-step workflows reliably without opaque 400/422s, unpreviewed destructive mutations, or corrupted partial state — and now across multi-pod deployments (Postgres/Redis) and federated identity (JWT).
+- **Target Outcome (PROJECT_SPEC §4):** `>= 95%` agent task completion (measured `100.0%` vs `70.0%` baseline), `>= 50%` fewer tokens/retries (measured `-62.43%`, `-87.88%`), `100%` rollback state restoration (measured `exact_restore=True`). All thresholds still met at v0.4.0.
+- **Do-Nothing Cost:** enterprise buyers block agent rollouts on destructive-risk grounds; teams hand-roll MCP servers, idempotency, and undo. Cost unchanged since prior review; what changed is the SDK now claims multi-pod + federated-auth production readiness — the premise shifts from "can a single host govern agents" to "can a fleet".
+- **Proxy check:** the plan solves the pain directly (dry-run, idempotency, rollback, self-healing errors all ship and are measured); the remaining proxy is *adoption* — Wave 5 design-partner validation is the only unproven leg.
+
+### 0B. Existing Code Leverage & Reality Check
+
+| Premise | Claim | File:Line Receipt | Verdict |
+|---|---|---|---|
+| `P1` | All PROJECT_SPEC §4 acceptance thresholds still met at v0.4.0 | `benchmarks/run_benchmarks.py` output this run (100%, -62.43%, -87.88%, exact_restore) | verified |
+| `P2` | Multi-pod store claim: Postgres + Redis adapters implement the 14-method `IdempotencyStore` contract | `src/agent_native_sdk/distributed_stores.py:1-60`, `store.py` Protocol | verified (structural; no live PG/Redis test) |
+| `P3` | Zero-dependency JWT federation with alg allowlist, kid rotation, `exp/nbf/iss/aud`, `org_claim` | `src/agent_native_sdk/jwt_auth.py:1-50`, `typescript/src/jwt.ts` | verified |
+| `P4` | `org_id` tenant isolation across store, approvals, fingerprints, rollback routes | `docs/THREAT_MODEL.md:2-4`, `store.py`, `sdk.py:909-997` | verified |
+| `P5` | 2 stale test assertions pin v0.3.0 (`app_version`, `__all__` count) | `tests/test_v03_enterprise_evolution.py:320,461` | finding (test-side, not product) |
+
+Premise count: `unverified=0` (1 test-suite finding, not a premise failure).
+
+REALITY: premise-table pass All 5 re-review premises verified with file:line receipts (unverified=0) PROJECT_SPEC.md:14-27
+REALITY: already-done finding Waves 1-3 committed on main; v0.4.0 (Wave 4) fully implemented but uncommitted — 32 files, +1401/-615 with no prior review artifact TASKS.md:44
+REALITY: surface-check pass Verified 14 mounted routes src/agent_native_sdk/sdk.py:909-997, benchmark CLI benchmarks/run_benchmarks.py, ruff/mypy/pytest/npm all execute src/agent_native_sdk/sdk.py:909-997
+REALITY: binding-decisions pass Prior ledger CEO D1..D6 + Eng D1..D5 honored; decision-search shows only cross-repo entries; no overruled defaults reintroduced docs/designs/ceo-and-eng-review-plan.md:12-18
+REALITY: numbers pass Re-derived benchmarks this run: 100.0% completion [measured: benchmarks/run_benchmarks.py --check], -62.43% tokens [measured: benchmarks/run_benchmarks.py --check], -87.88% retries [measured: benchmarks/run_benchmarks.py --check], 5363 req/s burst [measured: benchmarks/run_benchmarks.py --check], p50=0.481ms WAL commit [measured: benchmarks/run_benchmarks.py --check] benchmarks/run_benchmarks.py:1
+REALITY: deferred-asks pass TODOS.md tracks 3 deferrals (asyncpg/redis.asyncio stores P3, remote JWKS fetcher P3, hosted control plane + Stripe P2); TASKS.md Wave 5 unchecked TODOS.md:1-34
+REALITY: pr-count pass No .gstack/ship-policy.json — default 1 PR/wave; v0.4.0 is one wave (32 files) CHANGELOG.md:9
+REALITY: transaction-semantics pass lease_token fencing + BEGIN IMMEDIATE claims carried into Postgres (ON CONFLICT/RETURNING) and Redis (Lua eval) stores src/agent_native_sdk/distributed_stores.py:26-60
+REALITY: contract-assumptions pass Verified against FastAPI 0.165.0, Starlette 1.10.0, Pydantic 2.14.4, httpx, Node 22 --experimental-strip-types pyproject.toml:11-23
+REALITY: units pass Unit suffixes consistent: dry_run_ttl_seconds/in_flight_ttl_seconds/action_timeout_seconds (s), busy_timeout (ms), latency_ms (ms), TS dryRunTtlMs/actionTimeoutMs (ms) src/agent_native_sdk/store.py
+REALITY: perf-table pass Measured this run: sdk_sqlite_wal_commit p50=0.481ms p95=1.268ms [measured: benchmarks/run_benchmarks.py --check]; sdk_mcp_jsonrpc_tools_call p50=1.077ms [measured: benchmarks/run_benchmarks.py --check]; 100-req burst 5363 req/s (n=200) [measured: benchmarks/run_benchmarks.py --check] benchmarks/run_benchmarks.py:1
+REALITY: dependency-fallback pass Zero mandatory runtime deps: structural PEP-249/redis-py Protocols, stdlib JWT, optional [dependency-groups] pyproject.toml:11-24
+REALITY: obligation-tiers pass P1/P2/P3 stratification maintained in TASKS.md; TODOS.md holds P2/P3 deferrals TASKS.md:3-44
+REALITY: prior-art pass Prior review evaluated OpenAPI-in-prompt, fastapi-mcp, cross-turn SQL locks; nothing new claims re-review changes that docs/adr/001-dry-run-and-self-correcting-errors.md:22-27
+
+### 0C. Dream State Mapping
+```
+  CURRENT STATE (v0.4.0 tree)              THIS RE-REVIEW                  12-MONTH IDEAL
+  Single+multi-pod governed gateway:   ---> Verify wave scope holds,       Hosted multi-cluster
+  SQLite/Postgres/Redis stores, JWT        challenge what "agent-first"    Control Plane + Stripe
+  federation, console, metrics, 14         demands next (hosted plane,     billing ($149-$499/mo),
+  routes, zero mandatory deps              SDK registry, marketplace)      design-partner proof
+```
+
+`Mode: SCOPE EXPANSION; approved decisions: REVIEW-TARGET=D1.` (D2 — explicit user choice over SELECTIVE EXPANSION recommendation; no question log, QUESTION_TUNING=false)
+
+### 0F & 0G. Scope Expansion Framing (re-review)
+
+**Landscape synthesis (Aside unavailable → WebSearch):**
+- [Layer 1] MCP gateways commoditized: schema virtualization, scoped keys, per-second rate limits, 24h `Idempotency-Key` replay (Arcade, ApexMCP, Kong/WSO2 estates).
+- [Layer 2] Nobody in the results ships transactional dry-run previews + compensating LIFO rollback as a primitive — still this SDK's moat. Two visible gaps vs the field: OAuth 2.0 on-behalf-of delegated identity and versioned tool provisioning + compliance audit export.
+- [Layer 3] Eureka candidate: agent failures are state-corruption + lost user-identity failures, not schema-mismatch failures — the durable edge is rollback-as-primitive *plus* delegated authority, not wider schema coverage.
+
+**10x check:** turn "drop-in SDK" into "the trust layer every enterprise agent request flows through" — delegated user identity (OBO), verifiable audit export, and a hosted control plane that monetizes the governance data the gateway already collects. ~2x the remaining unimplemented-surface effort, 10x product.
+**Platonic ideal:** install SDK → agent request carries the human's delegated authority → every mutation previewed, versioned, auditable, undoable → operator sees all of it in a hosted plane and bills for it.
+**Delight scan (30-min candidates):**
+1. Replace version-pinned test assertions (`app_version`, `__all__` count) with metadata-derived checks — kills the every-release-red pattern (the 2 current failures). **[FOLDED into EXP-F via accepted D8 option text — no longer a separate opt-in]**
+2. `GET /mcp/records` cursor pagination params. **[opt-in pending — owner: Justin Mafie, decided at next delight opt-in ceremony]**
+3. `/llms.txt` section documenting rollback-preview endpoints. **[opt-in pending — owner: Justin Mafie, decided at next delight opt-in ceremony]**
+4. `X-Agent-Transaction-Id` echo on error responses. **[opt-in pending — owner: Justin Mafie, decided at next delight opt-in ceremony]**
+5. README quickstart for Postgres/Redis stores + JWT federation. **[opt-in pending — owner: Justin Mafie, decided at next delight opt-in ceremony]**
+6. Per-action `rate_limit_rps` overrides. **[opt-in pending — owner: Justin Mafie, decided at next delight opt-in ceremony]**
+
+**Expansion proposals (each gets its own ceremony):**
+
+| ID | Proposal | Felt user experience | Effort | Risk | Impact |
+|---|---|---|---|---|---|
+| `EXP-A` | Hosted multi-cluster Control Plane + Stripe metered billing, $149–499/mo tiers (TODOS P2; D9 full build; D12 push-primary + same-VPC pull) | Operator opens one URL, sees every cluster's records/approvals/rollbacks, provisions org keys, gets metered billing tiers | XL (human ~8–12wk / CC ~1.5–2.5wk incl. self-hostable plane packaging per D13; revised up from ~2wk after spec-review feasibility flag — estimate covers build, not operated production at scale) | high — first hosted surface, auth, billing ops, first outbound data path | the revenue path; converts OSS goodwill into $149-499/mo |
+| `EXP-B` | OAuth 2.0 on-behalf-of delegated identity (extends `jwt_auth.py`) | Agent acts *as* the human who triggered it; tenant permissions follow the user, not a god-mode service key | M-L (human ~3d / CC ~1h) | medium — token exchange edge cases | closes the visible gap vs Arcade/CIO-pattern competitors |
+| `EXP-C` | Remote JWKS fetcher w/ rotation cache (TODOS P3) | IdP rotates keys; gateway keeps verifying without redeploy or stale-key 401s | S (human ~1d / CC ~25m) | low | operational must-have for real IdP deployments |
+| `EXP-D` | Async store wrappers (asyncpg / redis.asyncio) (TODOS P3) | High-concurrency single-process users stop paying sync socket waits | S (human ~1d / CC ~25m) | low | removes the last sync bottleneck for edge runtimes |
+| `EXP-E` | Versioned tool provisioning + compliance audit export | Publish tool-set v3, diff v2→v3, export audit log for SOC2 review [signed→unsigned+checksum manifest per D11] | M (human ~2d / CC ~40m) | medium | enterprise-checklist parity with ApexMCP; sells to regulated buyers |
+| `EXP-F` | Wave-5 partner readiness: eval report card + release packaging (version-unpinned test asserts, PyPI/npm publish checklist) | Design partner runs one command, gets a scored compatibility report they can forward to their CISO | S-M (human ~1d / CC ~30m) | low | unblocks the only unchecked TASKS item with evidence, not vibes |
+
+_Note: retained `NOT in scope` and `deferred` lists above (historical sections ~306–311, ~780–788) are records of the prior Waves 1–2/Eng reviews — items shipped since (`AGENT_SDK_MODE`, `createFetchHandler`, payload diff, preview-rollback) or superseded this run (control plane + Stripe via D3; PyPI/npm publish checklist via D8 — automated publish workflows REMAIN deferred (checklist ≠ automation); remote JWKS fetcher via D5; asyncpg/redis.asyncio wrappers via D6) are superseded by this run's decisions._
+
+## 0G. EXPANSION CEREMONY RESULTS (D2 → SCOPE EXPANSION)
+
+| ID | Candidate | Decision | Rationale |
+|----|-----------|----------|-----------|
+| D3 / EXP-A | Hosted multi-cluster control plane + Stripe billing | ADD (D9: full XL build in this plan, not phased) | User override of defer recommendation — SaaS path is in scope; D9 keeps whole build here |
+| D4 / EXP-B | OAuth 2.0 on-behalf-of delegated identity | ADD (D10: delegation claims + RFC 8693 exchange follow-on) | Matched recommendation — competitor-flagged gap; D10 carries both identity semantics |
+| D5 / EXP-C | Remote JWKS fetcher + rotation cache | ADD | Matched recommendation — completes EXP-B federation story |
+| D6 / EXP-D | asyncpg / redis.asyncio store wrappers | ADD | User override of defer recommendation — completes store matrix |
+| D7 / EXP-E | Versioned tool manifests + audit export | ADD (D11: unsigned export + SHA-256 checksum manifest) | Matched recommendation; D11 drops signing to checksum-manifest integrity |
+| D8 / EXP-F | Wave-5 partner readiness (eval report card + release packaging) | ADD | Matched recommendation — unblocks last unchecked milestone |
+
+All six candidates accepted. The three prior TODOS.md deferrals (EXP-A/C/D inputs) are now approved into scope — TODOS.md on disk still lists them and must be rewritten during implementation (task to be tracked in Sections 1–11); RFC 8693 exchange is additionally deferred per D10. Remaining scope = whole-repo Waves 1–4 re-review PLUS the six expansion workstreams. Every added item must clear the same 11-section review as pre-existing scope.
+
+## 0I. Temporal Interrogation (SCOPE EXPANSION)
+
+```
+  HOUR 1 (foundations):   Land v0.4.0 first — commit the 32-file diff, fix the 2 red
+                          version pins (EXP-F scope: metadata-derived asserts). Absorb
+                          invariants: zero mandatory deps, org_id tenant isolation on
+                          every record/approval/fingerprint, lease_token fencing,
+                          BEGIN IMMEDIATE claims, 14-method IdempotencyStore contract,
+                          mypy --strict / ruff / Pydantic v2, no bare except. Carry
+                          D9–D13 shapes as the decision context.
+  HOUR 2-3 (core logic):  Ambiguities the implementer will hit:
+                          - EXP-B: where `act` claim extraction lives in JWTVerifier,
+                            may_act policy surface, how actor identity composes with
+                            org_claim tenant scoping and audit records (verify/
+                            propagate only — no issuance endpoint this cycle).
+                          - EXP-C: JWKS transport (httpx is already a dep), TTL bounds,
+                            stale-while-error cache semantics, kid-miss fetch trigger,
+                            SSRF-shaped JWKS URLs (allowlist + TLS-only).
+                          - EXP-D: parity proof — same 14-method contract, shared SQL
+                            schema + Lua scripts, extras packaging (zero mandatory deps).
+                          - EXP-E: manifest version storage layout, diff format, JSONL
+                            export schema, checksum-manifest verification command.
+                          - EXP-A: ingestion API contract, org-key provisioning model,
+                            metering event schema, egress buffering semantics.
+  HOUR 4-5 (integration): What will surprise them:
+                          - EXP-A: SDK's first outbound path — egress failure must never
+                            break gateway request handling; buffer/retry on plane-down;
+                            metering events must not be lost or double-counted. Pull leg
+                            needs the self-hostable plane artifact (D13) — decide same-
+                            codebase vs sibling package + license-key mechanism.
+                          - EXP-B×C: JWKS fetcher validates IdP-minted tokens that carry
+                            the delegation claims — verify-only leg depends on EXP-C
+                            landing first or pinning keys manually.
+                          - EXP-E×D11: unsigned export means "verifiable" = recomputable
+                            checksum manifest — ship a verify command auditors can run.
+                          - EXP-F: test asserts become metadata-derived (no version pin);
+                            publish checklist is manual — automation stays deferred.
+  HOUR 6+ (polish/tests): What they'll wish they'd planned:
+                          - THREAT_MODEL.md updates for egress path, OBO claims, audit
+                            export surface.
+                          - JWKS URL egress allowlist + TLS-only fetch.
+                          - Benchmarks extension: async store latency, JWKS cache hit
+                            rate, egress buffer overhead.
+                          - TS parity for delegation claims in typescript/src/jwt.ts.
+                          - TODOS.md rewrite: remove pulled-in deferrals, add RFC 8693
+                            leg + automated publish workflows.
+                          - PyPI/npm publish checklist mechanics (version bump, tag,
+                            build matrix, provenance attestations).
+                          - Eval report card scoring rubric (what makes a partner "pass").
+```
+
+**Feasibility blockers resolved at scope layer:** EXP-A shape (D9 full build, D12 push+pull, D13 self-hostable plane), EXP-B mechanism (D10 claims-only this cycle), EXP-E signing (D11 unsigned+manifest). **No unresolved feasibility blockers remain.**
+
+**Pending choices (carried into Sections):** per-section implementation contracts (error/rescue rows, test matrices, deploy sequencing), delights 2–6 (opt-in pending, owner: Justin Mafie), EXP-A sibling-package vs same-codebase decision for the self-hostable artifact.
+
+**Effort roll-up:** v0.4.0 landing ~2h human / ~10m CC; EXP-B claims leg ~1.5d / ~30m; EXP-C ~1d / ~25m; EXP-D ~1d / ~25m; EXP-E ~2d / ~40m; EXP-F ~1d / ~30m; EXP-A ~8–12wk / ~1.5–2.5wk (build, not operated production). Total ~8.5–12.5wk human / ~1.7–2.8wk CC+gstack for EXP-A..F alone. **Review-mandated remediation outside that roll-up (outside review, M8):** route-registry extraction from `sdk.py` (~2d human), THREAT_MODEL rewrite + ADR-006 (~1d), TODOS.md rewrite (~0.5d), PG/Redis env-parity lane (~1d), DESIGN.md extraction, plane authn/RBAC + license mechanism + plane datastore + `control-plane-ui-spec.md` rewrite (inside EXP-A), Python `cryptography` extra + RS256/ES256 verifier (+~1d on EXP-C per D15). **Adjusted total ~9.5–14wk human / ~2–3wk CC+gstack.**
+
+## Section 1: Architecture Review
+
+**Current architecture (v0.4.0 tree):**
+
+```
+                        ┌──────────────────────────────────────────────┐
+                        │            sdk.py  (1,870 LOC)               │
+                        │  FastAPI app · middleware · 14 /mcp/* routes │
+                        │  manifests · admin console mount             │
+                        └──┬────────┬─────────┬──────────┬─────────────┘
+                           │        │         │          │
+              ┌────────────▼──┐  ┌──▼─────────▼──┐  ┌────▼─────┐  ┌──────────┐
+              │ jwt_auth.py   │  │ store.py       │  │telemetry │  │console.py│
+              │ (184 LOC)     │  │ (1,505 LOC)   │  │ .py      │  │ (1,101)  │
+              │ verify_token  │  │ SQLite +      │  │ OpenMet- │  │ HTML UI  │
+              │ extract_org   │  │ Idempotency-  │  │ rics     │  │          │
+              │ alg allowlist │  │ Store Proto-  │  │          │  │          │
+              │ kid rotation  │  │ col, fencing  │  │          │  │          │
+              └───────────────┘  └──┬────────────┘  └──────────┘  └──────────┘
+                                    │ shares schema/fencing contract
+                          ┌─────────▼──────────────┐
+                          │ distributed_stores.py  │
+                          │ (1,604 LOC)            │
+                          │ Postgres (PEP-249) +   │
+                          │ Redis (Lua eval)       │
+                          └────────────────────────┘
+   Supporting: errors.py (562), models.py (265), openapi.py (363), rpc.py (261),
+   security.py (290), decorators.py (64), diff.py (103), eval_harness.py (318),
+   demo_crm.py (801)
+```
+
+**Accepted expansion components and their boundaries:**
+
+```
+   ┌── EXP-C ──────────────┐   ┌── EXP-B ──────────────┐   ┌── EXP-D ─────────────┐
+   │ RemoteJWKSFetcher     │   │ DelegationClaims      │   │ AsyncPostgresStore   │
+   │ → feeds jwt_auth.py   │   │ → extends verify_     │   │ AsyncRedisStore      │
+   │   public_keys_by_kid  │   │   token (act claim,   │   │ → shares SQL schema/ │
+   │ TTL + stale-while-err │   │   may_act policy;     │   │   Lua with sync      │
+   │ URL allowlist, TLS    │   │   verify/propagate    │   │   stores; optional   │
+   │ only; SSRF-guarded    │   │   only, no issuance)  │   │   extras deps        │
+   └───────────────────────┘   └───────────────────────┘   └──────────────────────┘
+   ┌── EXP-E ──────────────────────────┐   ┌── EXP-F ────────────────────────────┐
+   │ ManifestRegistry (versioned       │   │ EvalReportCard → wraps              │
+   │ MCPToolsManifest: diff+rollback)  │   │ benchmarks/run_benchmarks.py,       │
+   │ AuditExporter → reads store       │   │ emits scored artifact; release      │
+   │ records → JSONL export + SHA-256  │   │ packaging incl. metadata-derived    │
+   │ checksum manifest + verify cmd    │   │ test asserts (fixes 2 red pins)     │
+   └───────────────────────────────────┘   └─────────────────────────────────────┘
+   ┌── EXP-A ──────────────────────────────────────────────────────────────────┐
+   │ EgressClient (opt-in, SDK-side): buffers records/approvals/metering       │
+   │   events → push to PlaneIngestionAPI. Zero-dep invariant preserved:       │
+   │   disabled by default; failure never blocks gateway path.                 │
+   │ ControlPlane service (NEW top-level): multi-cluster records/approvals/    │
+   │   rollback visibility, org-key provisioning, Stripe metered billing,      │
+   │   pull-poll mode. Self-hostable artifact (container/Helm + license)       │
+   │   per D13 — same service, two topologies.                                 │
+   └───────────────────────────────────────────────────────────────────────────┘
+```
+
+**Data flow — four paths for each new flow:**
+
+1. JWKS fetch (EXP-C):
+   - Happy: background refresh → GET JWKS URL (allowlisted, TLS) → parse kid→key map → atomically swap cache → `JWTVerifier` reads map.
+   - Nil: JWKS endpoint returns empty key set → keep prior map, log `jwks_empty_keys`, do not poison cache.
+   - Empty/malformed: non-JSON or missing `keys` → parse failure → retain stale cache (stale-while-error), metric `jwks_fetch_errors`.
+   - Error: timeout/5xx/DNS → bounded TTL exceeded → keep stale map up to `stale_max_age`, then verify-fail-closed on unknown `kid` only (known kids still verify).
+2. OBO delegation verify (EXP-B): `verify_token` already returns claims dict — `act` extraction adds `actor` to the identity result; `may_act` evaluated via a **host-supplied `delegation_policy` callback** (same pattern as `custom_signature_verifier` — the SDK does not own a grant store; grants live in the tenant's own authz layer). No callback configured → delegation claims still extracted/org-bound/audit-propagated but `act` confers no grant (default-deny on privileged actions). Nil `act` → plain service-account behavior (backwards compatible). Malformed `act` (non-object, missing `sub`) → `INVALID_AUTH_TOKEN` 401. `delegation_policy` deny → 403, audit-logged.
+3. Egress push (EXP-A): store write → local durable buffer (SQLite-backed queue) → batch flush to ingestion API. Plane down → buffer grows to bound → drop-oldest with metric, gateway unaffected. Empty buffer → no-op tick.
+4. Audit export (EXP-E): read records range → serialize JSONL → compute per-entry SHA-256 + manifest digest → write manifest. Empty range → manifest with zero-count (valid export). Store error → abort, no partial file marked complete.
+
+**State machines:** existing `ReservationState` (RESERVED→IN_FLIGHT→COMPLETED/FAILED→ROLLED_BACK) unchanged. New: JWKS cache `FRESH→STALE→EXPIRED` (drives fetch retry + fail modes); egress buffer `IDLE→BUFFERING→FLUSHING→BACKPRESSURE`; manifest `DRAFT→PUBLISHED→SUPERSEDED` (rollback target = prior PUBLISHED).
+
+**Coupling findings:**
+- **WARNING:** `sdk.py` at 1,870 LOC is the coupling sink — every expansion (OBO middleware claims, egress lifecycle hooks, manifest routes, export endpoints) lands there. Pre-existing; the review's tasks should include a route-registry extraction before EXP-A adds more surface, not after.
+- **OK:** EXP-D zero new coupling — shared schema/Lua is deliberate reuse, the cleanest possible adapter boundary.
+- **WARNING:** EXP-B+C create a new dependency: `JWTVerifier` on remote fetcher. Must stay optional (pinning keys manually still works) or the zero-external-services invariant breaks silently.
+- **OK:** Egress client depends on store records post-write (no call-chain coupling into request path).
+
+**Scaling characteristics:** what breaks first — egress buffer under sustained plane outage (bounded drop policy needed); JWKS fetch stampede across many pods on shared kid-miss (jitter + per-pod cache is fine, not shared). At 100x: Postgres store is the floor — sync pool exhaustion before Redis; EXP-D async wrappers target exactly this.
+
+**Single points of failure:**
+- JWKS URL = new SPOF *only if* verification depends on fetch freshness → mitigated by stale-while-error + pinned fallback.
+- Egress client = deliberately not a SPOF (buffered, best-effort).
+- Plane ingestion API = SPOF for EXP-A's own product, not for SDK users.
+
+**Security architecture (new boundaries):** JWKS fetch (egress, SSRF surface — URL allowlist, TLS, redirect deny); OBO `act` claim (privilege boundary — actor must not escalate beyond `may_act`); egress client (carries tenant records outbound — org-scoped API key, no payload beyond contract); audit export (contains sensitive records — export route needs admin-scope auth + its own org filter); plane ingestion (untrusted inbound — per-org ingestion key, replay protection).
+
+**Production failure scenarios:**
+1. IdP rotates keys mid-incident while JWKS endpoint 5xxs → stale cache past `stale_max_age` → unknown kid 401s → handled by alerting on `jwks_fetch_errors` + pinned emergency key.
+2. Plane outage 24h → egress buffer saturates → oldest metering events dropped → billing under-count → needs reconciliation event (`gap_marker`) so billing can flag, not silently lose revenue.
+3. Async store (EXP-D) event-loop stall during Lua eval — same Lua scripts as sync store, so parity tests catch divergence, not prod.
+4. Malformed `act` claim from buggy IdP → 401 for all user-delegated traffic — mitigated by delegations being opt-in per-route.
+
+**Rollback posture:** every new component is additive/opt-in — JWKS fetcher (config flag off = static keys), egress client (flag off = zero outbound), async stores (separate classes), export/manifests (new routes only). Rollback = config flip, not data migration. Only irreversible piece: EXP-A plane's own store of provisioned keys (its own problem space).
+
+**Value test for artifacts:** eval report card → consumed by design partner's CISO for adoption decision (D8 explicit); checksum manifest → consumed by auditor's recompute step (D11 explicit); metering events → consumed by Stripe billing. All pass — each has a named consumer and a decision it changes.
+
+**EXPANSION additions:**
+- Elegant/obvious: the 14-method `IdempotencyStore` contract already abstracts every store — new engineers see one interface, four implementations. Keep it that way: async wrappers must not leak `async` into the Protocol (separate `AsyncIdempotencyStore` protocol).
+- Platform infrastructure: the egress buffer + ingestion API is the primitive that later features (fleet config push, remote kill-switch, marketplace installs) will reuse — design the event envelope (`type`, `org_id`, `cluster_id`, `seq`, `payload`, `occurred_at`) generically now, not billing-specific. `cluster_id` added per D25 (design review): the fleet view cannot attribute records to clusters without it; SDK stamps its configured cluster identity.
+
+**Decision gate (Analyze → Resolve → Apply):**
+- Ledger carries D1–D13, all approved — no contradictions found in section analysis.
+- **New pending row `PLANE-LAYOUT`:** where the control-plane code lives — `control_plane/` top-level package in this repo vs sibling repo vs `typescript/`-style directory. Non-blocking for sections (tasks can name "control_plane/ (or sibling package — PLANE-LAYOUT pending, owner: Justin Mafie)"); flagged for the report, not asked now.
+- **New pending row `EGRESS-TRANSPORT`:** httpx (already a dep) vs stdlib urllib for JWKS/egress clients — implementation-ready choice, owner: implementer, verified by Section 5 conventions check.
+- No prior approvals contradicted; EXP-A's new outbound path recorded as accepted-risk architecture change (D12).
+
+## Section 2: Error & Rescue Map
+
+**Existing v0.4.0 codepaths:**
+
+```
+  METHOD/CODEPATH                     | WHAT CAN GO WRONG              | EXCEPTION CLASS
+  ------------------------------------|--------------------------------|------------------
+  PostgresStore._run_tx               | conn failure / SQL error       | Exception→rollback+raise  OK
+  PostgresStore._get_conn             | store closed                   | RuntimeError              OK (loud)
+  Postgres/Redis.health_check         | conn dead / ping fail          | Exception→return False    OK (probe semantics; degraded not hidden)
+  RedisStore Lua eval                 | script error / cluster MOVED   | redis.RedisError→raise    OK (propagates to caller)
+  JWTVerifier.verify_token            | malformed/expired/bad sig/     | AgentActionError 401/403  OK (typed, per-claim error_code)
+                                      | missing tenant/alg             |                          
+  sdk._invoke_downstream_safe         | downstream raises              | AgentActionError→status;  OK
+                                      |                                | Exception→500 w/ action   (context preserved)
+  sdk._handle_readonly_request        | action timeout                 | TimeoutError→504 typed    OK
+  store.record_* (SQLite)             | BUSY/locked                    | sqlite3.OperationalError  OK (busy_timeout + retry policy in store)
+```
+
+**New expansion codepaths (capability rows — owner must prove before implementation):**
+
+```
+  CODEPATH                  | WHAT CAN GO WRONG                  | RESCUE REQUIRED
+  --------------------------|------------------------------------|------------------------------
+  RemoteJWKSFetcher.fetch   | egress timeout / DNS / TLS failure | retain stale cache + metric;
+                            |                                    | never raise into verify path
+                            | non-JSON / missing `keys`          | parse-guard → keep prior map
+                            | empty key set                      | treat as malformed, keep prior
+                            | SSRF-shaped URL (metadata IP etc.) | allowlist + TLS-only + no redirects
+                            | kid-miss during verify             | trigger background refresh,
+                            |                                    | fail-closed 401 — NEVER a
+                            |                                    | blocking in-request fetch  ← CRITICAL DESIGN RULE
+  DelegationClaims.verify   | malformed `act` (non-obj/no sub)   | INVALID_AUTH_TOKEN 401 typed
+                            | `delegation_policy` deny           | 403 typed, audit-logged
+                            | delegation chain depth exceeded    | bound chain at max_depth=2, 401
+  AsyncPG/Redis stores      | asyncio.TimeoutError / Cancelled-  | same rescue contract as sync
+                            | Error / conn reset                 | stores + cancellation must
+                            |                                    | not corrupt record state (lease
+                            |                                    | fencing still applies on release)
+  AuditExporter.export      | store read failure mid-range       | abort export; no manifest marked
+                            |                                    | complete; partial file cleaned
+                            | empty range                        | valid zero-count manifest
+                            | checksum compute OOM (huge range)  | stream entries, never materialize
+  EgressClient.flush        | plane API 5xx / timeout            | exponential backoff, buffer holds;
+                            |                                    | NEVER propagate to request path
+                            | buffer saturation                  | bounded drop-oldest + gap_marker
+                            |                                    | event so billing can reconcile  ← GAP if unbounded
+                            | auth failure (org key revoked)     | circuit-breaker open + alert; buffer holds
+  ManifestRegistry.publish  | version conflict (same version id) | reject loudly; no silent supersede
+                            | rollback to nonexistent version    | validation error, no state change
+  EvalReportCard.run        | benchmark subprocess failure       | score = INCOMPLETE, not crash;
+                            |                                    | card still emits with failed dims
+```
+
+**Cross-cutting gaps flagged:**
+
+- **GAP (design rule):** JWKS kid-miss must never trigger a synchronous in-request fetch — an IdP deploy with a new kid would turn every request into a blocking egress call. Rescue: background refresh + fail-closed on unknown kid; owner: implementer of EXP-C.
+- **GAP:** egress buffer needs a bounded drop policy + `gap_marker` reconciliation event, or a 24h plane outage silently loses metering events (revenue impact, invisible).
+- **WARNING:** health-probe `except Exception: return False` swallows are correct for probe semantics but currently emit no metric — add `store_health_probe_failures` counter so a permanently-dead Redis isn't silent.
+- **OK:** no bare `except Exception: pass` anywhere in source (verified — AGENTS.md rule honored). All middleware catch-alls build context-carrying typed errors, satisfying the "log what was attempted, with what args" rule.
+
+**Decision gate:** findings map to registries (Required Outputs). Design-rule gaps (JWKS no-blocking-fetch, bounded egress buffer) are contract requirements carried into tasks — no new user decisions needed; they fall inside D5/D12's accepted scope. No contradictions with prior approvals.
+
+## Section 3: Security & Threat Model
+
+Existing model (docs/THREAT_MODEL.md): STRIDE T-01..T-0x, TB-1..TB-4 boundaries, assets A-01..A-05 — covers everything through v0.4.0. New surface introduced by accepted scope:
+
+```
+  THREAT                                      | LIKELIHOOD | IMPACT  | MITIGATION REQUIRED
+  --------------------------------------------|------------|---------|----------------------------
+  S-1 JWKS URL as trust root (EXP-C)          | Med        | CRITICAL| JWKS URL is trust configuration:
+  Attacker-controlled/misconfigured JWKS URL  |            |         | admin-only config, never per-
+  → attacker mints keys → full auth bypass    |            |         | request input; URL allowlist,
+  (the verifier would fetch attacker's keys)  |            |         | TLS-required, HTTPS scheme only
+  --------------------------------------------|------------|---------|----------------------------
+  S-2 SSRF via JWKS/egress URLs (EXP-C/A)     | Med        | High    | Allowlist + resolve-check: deny
+  Metadata endpoints (169.254.169.254), RFC-  |            |         | link-local/loopback/private
+  1918, no redirect-following, DNS rebinding  |            |         | ranges; pinned DNS resolution;
+  guard                                       |            |         | no redirect hops to new host
+  --------------------------------------------|------------|---------|----------------------------
+  S-3 OBO privilege escalation (EXP-B)        | High       | CRITICAL| `act` claim is untrusted input:
+  Agent presents crafted act claim claiming   |            |         | `delegation_policy` callback evaluated
+  to act as admin — confused-deputy           |            |         | server-side; actor MUST scope
+                                            |            |         | inside same org_claim (no cross-
+                                            |            |         | tenant delegation); chain depth
+                                            |            |         | bound; both sub+act written to
+                                            |            |         | every record for repudiation
+  --------------------------------------------|------------|---------|----------------------------
+  S-4 Audit export = bulk exfiltration (EXP-E)| Med        | High    | Export route = admin-scope +
+  Org admin key leak → entire tenant history  |            |         | mandatory org filter (no
+  readable in one call                        |            |         | cross-org export); redact_
+                                            |            |         | sensitive_data applied to export
+                                            |            |         | payload same as /mcp/records
+  --------------------------------------------|------------|---------|----------------------------
+  S-5 Unsigned export authenticity gap        | Low        | Med     | ACCEPTED RISK (D11): checksum
+  (D11): recompute detects tampering only     |            |         | manifest gives integrity to the
+  if auditor holds the original manifest —    |            |         | holder, not authenticity to a
+  an attacker who controls both files can     |            |         | third party. Documented in
+  recompute the checksum                      |            |         | export docs; Ed25519 stays a
+                                            |            |         | future extra if a partner's
+                                            |            |         | auditor demands non-repudiation
+  --------------------------------------------|------------|---------|----------------------------
+  S-6 Egress client carries tenant records    | Med        | High    | Org-scoped ingestion key
+  outbound (EXP-A): key compromise at plane   |            |         | (per-org, revocable); payload
+  leaks all orgs' governance data; replayed   |            |         | contract excludes raw bodies —
+  metering events → billing fraud             |            |         | metadata+fingerprints only;
+                                            |            |         | event seq + monotonic nonce for
+                                            |            |         | replay rejection at ingestion
+  --------------------------------------------|------------|---------|----------------------------
+  S-7 Plane ingestion endpoint abuse (EXP-A)  | Med        | High    | Per-org ingestion keys, rate
+  Forged/batched fake records pollute plane   |            |         | limits, seq-gap detection,
+  data / inflate billing                      |            |         | idempotent ingestion by
+                                            |            |         | (org_id, event_id) dedupe
+  --------------------------------------------|------------|---------|----------------------------
+  S-8 Self-hostable plane license bypass      | Med        | Med     | License key = signed entitlement
+  (D13): cracked key → unpaid self-host tier  |            |         | (same JWT machinery reuse —
+                                            |            |         | zero-dep); offline grace period;
+                                            |            |         | accept partial bypass as cost
+                                            |            |         | of self-hosting (standard model)
+  --------------------------------------------|------------|---------|----------------------------
+  S-9 Stripe webhook forgery (EXP-A)          | Med        | High    | Stripe signing-secret webhook
+  Fake subscription events provision tiers    |            |         | verification — standard Stripe
+                                            |            |         | requirement, must be designed
+                                            |            |         | into plane, not retrofitted
+  --------------------------------------------|------------|---------|----------------------------
+  S-10 Export path traversal (EXP-E)          | Low        | Med     | Export writes to caller-chosen
+  `?path=../../etc/...` writes outside export |            |         | dir → confine to configured
+  dir                                         |            |         | export root, sanitize filename
+```
+
+**Input validation additions:** JWKS document (must be JSON object with `keys` array, each key typed `kty`/`kid`), `act` claim (object with `sub` string, optional nested `act` ≤ depth 2), manifest version string (semver pattern, no path chars), export range params (bounded `from`/`to`, max range).
+
+**Authorization additions:** export endpoint and manifest publish/rollback are new admin mutations — same `security.py` key-check path, plus org filter enforcement (user A must not export org B records by manipulating `?org=` param — mirror T-01's org-mismatch test).
+
+**Dependency risk:** EXP-D adds `asyncpg` + `redis.asyncio` as OPTIONAL extras — track record: both are mature, first-party (redis.asyncio is the official redis-py asyncio path). EXP-A Stripe: `stripe` package inside plane only, never SDK mandatory. No new mandatory deps — invariant holds.
+
+**Injection vectors:** JWKS URL allowlist (config injection); export filename sanitize; manifest version regex; org param scoping on export.
+
+**Audit logging additions:** OBO actor propagation into records (sub+act both stored — required for repudiation defense); export events themselves audited (who exported what range when); manifest publish/rollback events recorded in the same record store they export.
+
+**THREAT_MODEL.md update required:** new STRIDE rows S-1..S-10 (→ T-XX numbering), new asset A-06 (delegated user identity / act claims) + A-07 (exported audit data + plane-held governance data), new boundary TB-5 (SDK→plane egress). Task-carried.
+
+**Decision gate:** S-5 is the only acceptance-adjusting item — D11 explicitly declined non-repudiation, so it is recorded as accepted risk, not a gap. S-3's org-scoped `act` binding is a contract requirement carried into EXP-B tasks. No new user decisions needed.
+
+## Section 4: Data Flow & Async Ordering Edge Cases
+
+**Data flow traces (INPUT → VALIDATION → TRANSFORM → PERSIST → OUTPUT + shadow paths):**
+
+Flow 1 — JWKS refresh:
+```
+GET {allowlisted_url} → TLS verify → body cap (≤256KB) → JSON parse →
+keys[] typed (kty/kid/alg) → build kid→key map → ATOMIC SWAP → verifier reads
+  nil body → keep prior map, metric+1
+  empty keys[] → keep prior map, metric+1
+  malformed JSON → keep prior map, metric+1
+  timeout/5xx → exponential backoff, stale-while-error
+  unknown kid at verify → flag stale, trigger refresh, 401 (fail-closed)
+```
+
+Flow 2 — Egress event (EXP-A):
+```
+record commit → SAME-TX enqueue to local buffer table → commit →
+background flusher batch → POST ingestion → 2xx → delete batch
+  crash between record-commit and enqueue → MUST NOT HAPPEN (single tx is the invariant)
+  plane 5xx → retain batch, backoff + jitter
+  buffer > bound → drop-oldest + gap_marker event (billing reconciliation)
+  duplicate flush (retry after 2xx+lost-response) → plane dedupes on event_id
+```
+
+Flow 3 — Audit export:
+```
+GET /mcp/audit/export?org=&from=&to= → auth(admin-scope, org match) →
+stream store rows → serialize JSONL → per-entry sha256 → manifest.json
+  org mismatch → 403 TENANT_MISMATCH (mirror T-01 test)
+  empty range → valid manifest, count=0
+  mid-range store error → abort, unlink partial files
+  huge range → streamed, constant memory
+```
+
+Flow 4 — Manifest publish/rollback:
+```
+POST manifest v{n} → semver validate → store as DRAFT → publish → PUBLISHED
+(n-1 becomes SUPERSEDED) → diff(v_a,v_b) reads two stored versions
+  concurrent publish of same version → unique constraint → 409, no silent supersede
+  rollback → set v{n-1} PUBLISHED again (pointer flip, immutable history preserved)
+```
+
+**Async ordering — shared mutable state schedules:**
+
+Invariant I-1 (JWKS cache): a verify call must never observe a torn kid map.
+```
+  Fetcher thread          Verifier A            Verifier B
+  -------------           ----------            ----------
+  fetch keys              read kid map          read kid map
+  build NEW dict          verify vs map₁        verify vs map₁
+  SWAP reference    →     verify vs map₂        verify vs map₁
+                          (sees new map)        (sees old map — OK,
+                                               complete snapshot)
+```
+Both orders safe IF swap is an atomic reference replacement of an immutable dict. **Design rule: never mutate the cached map in place** (mutating lets verifier B read a half-updated map — torn state). Mechanism: `self._key_map = new_map` single-assignment; readers take the reference once.
+
+Invariant I-2 (egress ordering): an event must never exist in plane without the record, nor record committed without its event.
+```
+  Writer                  Flusher
+  ------                  -------
+  BEGIN                   poll buffer
+  INSERT record           read batch (unflushed)
+  INSERT buffer_event     POST ingestion
+  COMMIT                  2xx → mark flushed
+  --- crash between INSERTs → same tx → both rolled back → safe
+  --- crash after COMMIT before flush → event persisted in buffer → safe
+```
+Single-transaction record+buffer insert is the mechanism; pull the enqueue inside `store.record_*`'s transaction (hook point identified: store layer emits event rows, not client-side after-commit).
+
+Invariant I-3 (async store cancellation): task cancelled mid-transaction must not leave a wedged connection.
+```
+  Task A                  Pool
+  ------                  ----
+  BEGIN (conn₁)
+  INSERT ... CANCELLED →
+                          conn₁ now in aborted-tx state
+                          MUST be discarded or reset — not returned to pool
+```
+Mechanism: on `CancelledError`/`TimeoutError`, asyncpg connection executes implicit rollback on release (verify: asyncpg returns conn with active tx → reset). **Owner must prove:** cancelled task never poisons pooled conn — test: cancel mid-commit, next operation on same pooled conn must succeed cleanly.
+
+Invariant I-4 (manifest snapshot): export of manifest set must be a consistent version view.
+Publish and export both go through the store's per-org lock — export takes a read snapshot at open (records the manifest set version list first, then streams), so a mid-export publish cannot inject a torn v-list. Mechanism: version list materialized at export start. **Contract addition (outside review M5):** the store contract gains `iter_records_range(org_id, seq_lo, seq_hi)` — a seq-range read — implemented across all 5 impls: 4 Python backends (SQLite, InMemory, Postgres, Redis) + the TS in-memory impl. TS has NO store protocol — store_backend is hardcoded in_memory (typescript/src/index.ts:569); contract-test mirrors TS only for its single impl; `list_recent_records(limit=50)` cannot serve export. On Redis, records carry `EX` TTLs → range reads are best-effort with documented gap semantics (expired keys skipped + counted in the export's integrity manifest).
+
+**Interaction edge cases:**
+
+```
+  INTERACTION                         | EDGE CASE                    | HANDLED?
+  ------------------------------------|------------------------------|------------
+  POST action (existing)              | double submit same key       | OK — fencing+409 (T-05 tests)
+  rollback-all (existing)             | disabled by default          | OK — 403 + manifest omits
+  JWKS refresh (new)                  | fetch during pod stampede    | GAP → per-pod cache + jitter;
+                                      |                              | no shared invalidation needed
+  Egress flush (new)                  | retry-after-2xx-lost-response| OK — event_id dedupe at plane
+  Export download (new)               | stale/duplicate download     | OK — deterministic manifest id
+  Export download (new)               | export of 10M rows           | GAP → streaming required;
+                                      |                              | max-range cap + async job for
+                                      |                              | large ranges (plane-side)
+  Manifest publish (new)              | publish while export running | OK — snapshot at open (I-4)
+  Report card (new)                   | run twice, differing scores  | OK — deterministic, seeded;
+                                      |                              | same-tree = same score
+  Delight 2 (pending) records cursor  | zero/large list              | pending opt-in — flag when asked
+```
+
+**Unhandled gaps flagged:** JWKS stampede jitter (design note), export streaming + range cap (contract requirement). Both carried into registries/tasks — no user decision needed (inside D5/D7 scope).
+
+## Section 5: Code Quality Review
+
+**Measured (this run):** zero functions >5 branches across `sdk.py`, `distributed_stores.py`, `store.py` (AST walk — verified). No `TODO`/`FIXME`/`HACK`/`XXX` in source. Shared-helper extraction already proven: `distributed_stores.py` imports `_evaluate_existing_record`, `_resolve_restored_expiry`, `_parse_status`, `_encode/_decode_*` from `store.py` rather than duplicating — the exact rubric pattern to keep.
+
+**Findings:**
+
+- **WARNING (organization):** `sdk.py` 1,870 LOC holds middleware + 14 route handlers + manifests + error plumbing. Every accepted workstream adds more surface (OBO claims in middleware, export/manifest routes, egress lifecycle). Extract route handlers into `routes/` modules (or at minimum a `route_table.py` registry mirroring the gstack `table.ts` convention) BEFORE EXP-E/A land — otherwise the monolith crosses ~2.4k LOC and review becomes archaeology. Task-carried.
+- **WARNING (organization):** `distributed_stores.py` 1,604 LOC holds PG + Redis + shared protocol scaffolding. EXP-D's async wrappers should live in `distributed_stores_async.py` — NOT in this file — because optional-import isolation requires the asyncpg/redis.asyncio imports to live behind a module boundary that is only touched when the extra is installed. Importing them at this file's top would break the zero-mandatory-deps invariant.
+- **OK (duplication):** the four sync stores share helpers correctly; async stores MUST reuse the same SQL string constants and Lua scripts verbatim (import, don't copy) — parity tests assert sync/async produce identical state transitions.
+- **OK (naming):** `JWTVerifier`, `PostgresIdempotencyStore`, `lease_token`, `normalize_org_id` all name what they are. Keep `RemoteJWKSFetcher`, `DelegationClaims`, `EgressClient` at the same descriptive level — no `JWKSManager`-style fuzz.
+- **WARNING (error patterns):** distributed-store `except Exception: conn.rollback(); raise` is correct rescue but loses the driver-specific exception class — callers can't distinguish a serialization failure (retryable) from a constraint violation (not). Log/raise wrapped errors preserving `type(exc).__name__` for observability.
+- **OK (edge cases):** nil/empty/timeout paths are handled at every existing boundary (verified Sections 2/4). New code must preserve: `act=None` → service-account path; empty JWKS → keep prior; empty export range → valid manifest.
+- **WARNING (over-engineering risk):** EXP-A's metering event schema is the one place a premature abstraction would calcify — the envelope (`type`, `org_id`, `cluster_id`, `seq`, `payload`, `occurred_at`) must be generic, but the *plane-side* consumer should not speculate on event types beyond records/approvals/metering for v1. YAGNI boundary stated.
+- **WARNING (under-engineering risk):** the egress buffer must be durable — a restart must not lose buffered events. **Resolution (outside review M6):** the buffer lives in a **SQLite sidecar** (`sdk_egress_queue.db`, WAL mode) regardless of record-store backend — Redis `EX` TTLs + `maxmemory` eviction cannot meet restart-durability, so a Redis-table buffer is disqualified. On PG/SQLite record stores the sidecar write shares the record transaction (I-2 same-tx); on Redis deployments the sidecar enqueue precedes the record write, with a reconcile pass covering the gap window — documented degradation, explicit in the contract.
+
+**Decision gate:** all findings map to contract requirements inside accepted scope — task-carried, no new user decisions. `PLANE-LAYOUT` pending row unaffected.
+
+## Section 6: Test Review
+
+**Diagram of new things → required coverage:**
+
+```
+  NEW THING                    | UNIT | INTEGRATION | SYSTEM/E2E | STATUS
+  -----------------------------|------|-------------|------------|--------------
+  RemoteJWKSFetcher            |  ✔   |  ✔ (mock    |      —     | NO TESTS YET
+  (parse, TTL, stale-cache,    |      | JWKS server)|            | — draft headers
+  allowlist/SSRF, atomic swap) |      |  fixture    |            |   below
+  DelegationClaims (act parse, |  ✔   |      —      |      —     | NO TESTS —
+  delegation_policy, org binding, depth) |      |             |            | verify-only leg
+  AsyncPG/Redis stores         |  ✔   |  ✔ (contract|  —         | NO TESTS —
+  (14-method contract parity   |      | suite shared|            | optional extras
+  vs sync, cancel-safety I-3)  |      | w/ sync)    |            | gate CI
+  AuditExporter + manifest     |  ✔   |  ✔ (org-iso,|      —     | NO TESTS
+  checksum + verify cmd        |      |  tamper det)|            |
+  ManifestRegistry (versioned  |  ✔   |  ✔ (concur- |      —     | NO TESTS
+  manifests, diff, rollback)   |      |  rent 409)  |            |
+  EgressClient + buffer        |  ✔   |  ✔ (same-tx |  —         | NO TESTS —
+  (I-2, backoff, drop+marker,  |      |  enqueue,   |            | plane API is
+  dedupe)                      |      |  plane-down)|            | stubbed
+  ControlPlane ingestion +     |  ✔   |  ✔          |  ✔ (self-  | NO TESTS —
+  Stripe webhooks + org keys   |      |             |  host pkg  | new service
+  EvalReportCard               |  ✔   |      —      |      —     | NO TESTS —
+  (deterministic score,        |      |             |            | needs rubric
+  INCOMPLETE on failure)       |      |             |            |
+  Metadata-derived version     |  ✔   |      —      |      —     | EXISTS AS
+  asserts (EXP-F)              |      |             |            | BUG — 2 red
+```
+
+**Key test headers (drafted within accepted scope):**
+
+- `test_jwks_fetch_refreshes_kid_map_and_preserves_prior_on_empty` — rotation ride-through: fetch v1 map → kid rotates upstream → fetch v2 → old-kid tokens still verify while cached; empty `keys[]` response must not evict prior map. `no_claim=real IdP acceptance (mocked HTTP fixture; unit+integration only)`.
+- `test_jwks_kid_miss_triggers_background_refresh_not_blocking_fetch` — the Section 2 CRITICAL rule: measure that verify_token with unknown kid returns in <10ms and emits refresh trigger, never a synchronous HTTP call. `no_claim=latency bound approximate (asserts non-blocking, not ms-precision)`.
+- `test_delegation_claims_actor_scoped_to_same_org` — hostile: crafted `act.sub` in org_b while token org_claim=org_a → 403, event audit-logged. `no_claim=none beyond protects`.
+- `test_async_store_contract_parity_with_sync` — run the existing 14-method scenario suite twice (sync+async adapters) asserting identical state transitions and error codes. `no_claim=driver-level behavior (fake conn factory; contract parity proven, driver quirks not)`.
+- `test_async_pg_cancelled_task_does_not_poison_pooled_conn` — I-3: cancel mid-commit; next op on pooled conn succeeds clean. `no_claim=none beyond protects`.
+- `test_egress_record_and_buffer_enqueue_are_same_transaction` — I-2: kill between simulated commit points; replay must show either both or neither. `no_claim=crash-injection approximate (fault-injected tx boundary, not SIGKILL)`.
+- `test_audit_export_tamper_byte_detected_by_verify_command` — flip one byte in JSONL → manifest verify fails; truncate file → chain break detected. `no_claim=integrity only, authenticity declined per D11`.
+- `test_export_cross_org_denied` — org_a key + `?org=org_b` → 403 (mirror T-01). `no_claim=none beyond protects`.
+- `test_manifest_concurrent_same_version_publish_409` — two publishes of v3 → one 409, no silent supersede. `no_claim=none beyond protects`.
+- `test_eval_report_card_deterministic_same_tree_same_score` — seeded run → identical score bytes. **Contract (outside review L11):** the card records quantized pass/fail per `--check` threshold dimension + bucketed metrics (p50/p95 bands), not raw measured values — raw p95/rps vary run to run and `gateway_overhead_p95 < 15ms` can flake on slow CI. Determinism applies to the quantized card bytes. `no_claim=score value meaningfulness (determinism proven, rubric quality is design)` .
+- `test_version_asserts_derived_from_metadata` — replaces pins at `tests/test_v03_enterprise_evolution.py:320,461` — asserts against `importlib.metadata`/manifest source of truth, not literals. `no_claim=none beyond protects`.
+
+**Assertion-check sweep:** 2 stale assertions (`app_version == "0.3.0"`, `len(__all__) == 37`) — exact-count pins translated from semantic requirement "manifest version and export count match package metadata" — correct fix is metadata-derived equality, NOT updating literals to "0.4.0"/41 (that re-creates the pattern bug). Carried into EXP-F.
+
+**Test ambition check:**
+- 2am-Friday confidence test: `test_async_store_contract_parity` + JWKS ride-through — the two places a silent divergence hurts most.
+- Hostile-QA test: `test_delegation_claims_actor_scoped_to_same_org` (crafted act escalation) + JWKS poisoned-doc fixture.
+- Chaos test: plane-down-for-24h egress buffer saturation → gap_marker + gateway unaffected; IdP down → stale JWKS + known-kid traffic continues.
+
+**Pyramid check:** existing suite is integration-heavy via TestClient — healthy. New work keeps the same shape: ~12 unit files, ~5 integration fixtures, 1 system test (self-host plane smoke). Not inverted.
+
+**Flakiness risks:** JWKS TTL tests must use injectable clock (jwt_auth already passes `now` — keep pattern); async cancel tests must use `asyncio.Event` handshakes not `sleep()`; mock JWKS/ingestion servers must be local fixtures — forbid real egress in tests (add a socket-block fixture or marker).
+
+**Load/stress:** async store throughput benchmark vs sync baseline (prove the claimed concurrency win, not just absence of regression); egress flush rate under 10k buffered events; export stream of 100k rows memory-bound.
+
+**LLM/prompt changes:** none in this scope — no eval suite applies.
+
+**Decision gate:** all listed tests are directly required by accepted-scope contracts (D4–D13) — carried to registries/tasks. No re-asking. Two genuinely new verification-scope items (async-store throughput benchmark, plane self-host smoke test) are marked: benchmark is inside D6's accepted "completes the store matrix" claim; self-host smoke is inside D13's accepted packaging. No new user decisions needed.
+
+## Section 7: Performance Review
+
+- **N+1:** Audit export must stream via cursor/batched fetch, not per-record queries — flagged as contract (S4). `/mcp/records` cursor pagination remains a pending delight; export can't reuse the unpaginated path for large ranges.
+- **Memory:** JWKS key map is small (<100 kids); egress buffer is DB-backed (not in-memory — durability rule S5); export streamed (constant memory contract); manifest diffs bounded by version-count. OK.
+- **Indexes:** new egress buffer table needs `(flushed, seq)` covering index for the flusher's read pattern; manifest versions need `UNIQUE(org_id, name, version)`; export range scan uses `iter_records_range` over existing `(org_id, seq)` ordering — no new index needed if seq-ordered range.
+- **Caching:** JWKS cache is the feature; add manifest read cache (published manifests are immutable → trivially cacheable); never cache export payloads (correctness over speed).
+- **Background job sizing:** JWKS refresh ~10–50KB payload every TTL minutes — trivial; egress flusher batch ~500 events/flush; export is the only unbounded job → range cap + async job for large ranges (S4 gap carried).
+- **Slow paths (top 3):** (1) export generation — p99 bound only via streaming + range cap; (2) egress flush batch — target <500ms/batch at plane; (3) async store ops — must not regress vs sync p50=0.481ms WAL commit baseline; benchmark required (S6).
+- **Hot-path guard:** `verify_token` runs per request — delegation-claims extraction is O(1) dict access; JWKS is a cached dict read; **zero new I/O allowed on the verify path** (the Section-2 critical rule restated as a perf invariant).
+- **Connection pools:** asyncpg pool sizing is caller-configured (same as sync conn_factory pattern); egress client reuses a shared `AsyncClient` (pattern established in prior eng review R4).
+
+**Decision gate:** all items are contract requirements inside accepted scope; no new decisions.
+
+## Section 8: Observability & Debuggability Review
+
+- **Metrics (new, all OpenMetrics-consistent):** `jwks_fetch_errors_total`, `jwks_cache_age_seconds`, `jwks_refresh_total`, `egress_buffer_depth`, `egress_flushed_total`, `egress_dropped_total` (+`gap_marker` count), `export_bytes_total`, `export_duration_seconds`, `manifest_publish_total`, `delegation_denied_total`, `store_health_probe_failures_total` (from S2 warning).
+- **Logs:** structured entries at every new boundary — JWKS fetch (url-hash, kid count, latency, result), egress flush (batch size, status, retry count), export (org, range, entry count, duration), manifest publish/rollback (actor, version). Log what was attempted with org/request context — consistent with existing redacted JSON logs.
+- **Tracing:** egress events carry the producing request's `request_id`/trace context — a missing event must trace back to the record that should have produced it (I-2 debugging).
+- **Alerts:** `jwks_cache_age_seconds > stale_max_age` (auth-degradation warning), `egress_buffer_depth > 80%` bound, egress circuit-breaker open, sustained `store_health_probe_failures`, `delegation_denied_total` spike (attack signal).
+- **Dashboards:** EXP-A's plane IS the multi-cluster dashboard — per-cluster health, buffer depth, metering totals must be first-class panels, not an afterthought page.
+- **Debuggability (3-weeks-later test):** gap_marker events explain dropped window; export manifests are self-describing (range+org+count in filename); every record carries sub+act for OBO forensics. OK.
+- **Admin tooling:** JWKS force-refresh as a CLI/store-level operation (avoid a new admin route — surface minimization); org-ingestion-key revoke+rotate runbook; egress drain on graceful shutdown (flush-then-exit with bounded wait).
+- **Runbooks:** IdP-rotation-during-outage (pinned emergency key path), plane-outage reconciliation (gap_marker → billing audit), async-store pool exhaustion.
+- **EXPANSION addition (joy-to-operate):** a single `sdk.diagnostics()` call that already powers `/mcp/diagnostics` extended to include egress buffer state + JWKS cache age — the operator's one-stop health answer.
+
+**Decision gate:** no new decisions; observability requirements carried to tasks.
+
+## Section 9: Deployment & Rollout Review
+
+- **Migration safety:** all new tables (egress buffer, manifest versions) follow the existing `CREATE TABLE IF NOT EXISTS` pattern — additive, backward-compatible, no locks on hot tables. Zero destructive migrations.
+- **Feature flags:** every expansion lands behind opt-in config — JWKS fetcher (static keys remain the default path), egress client (default off), delegation claims (per-route opt-in), async stores (opt-in extras import). Default-off posture preserves the zero-external-services invariant.
+- **Rollout order (CRITICAL):** **v0.4.0 lands FIRST** — commit the 32-file diff + the metadata-derived test-assert fix (EXP-F's first task) before any expansion code. Keeps the reviewable diff bounded and the suite green at every commit. Then: EXP-C (JWKS) → EXP-B (delegation claims — depends on verifier seam) → EXP-D (async stores, independent) → EXP-E (manifests+export, independent) → EXP-F (packaging, depends on green suite) → EXP-A (largest, last; plane code per PLANE-LAYOUT).
+- **Rollback plan:** config flips for all SDK-side features (S1). Plane service rolls back independently (its own deploy). No data-migration reversibility needed except plane-side store.
+- **Deploy-time risk window:** mixed-version pods — new tables created by new pods are ignored by old pods (additive); JWKS fetcher rolling out across pods needs no coordination (per-pod cache).
+- **Environment parity:** **GAP** — PG/Redis stores have no live-service integration env (structural verification only, per reality row P2). Add a docker-compose or testcontainers lane for real PG+Redis before the multi-pod production claim hardens; required for EXP-D's parity proof too.
+- **Post-deploy verification:** first 5 min — `/mcp/health` 200, JWKS cache age sane if enabled, egress buffer depth 0/draining; first hour — `benchmarks/run_benchmarks.py --check` + eval report card (EXP-F is itself the smoke artifact).
+- **Smoke tests:** the existing `--check` gate + new report card; self-host plane gets a container-boot smoke (D13 packaging).
+- **EXPANSION addition (routine shipping):** EXP-F's publish checklist IS this section's deliverable — version bump → tag → PyPI build → npm build → provenance attest → report card artifact attached to release notes.
+
+**Decision gate:** ordering rule (v0.4.0 commits first) is a workflow requirement, not a scope change — recorded. Env-parity gap is real but within EXP-D's accepted testing scope. No new decisions.
+
+## Section 10: Long-Term Trajectory Review
+
+- **Technical debt:** (a) `sdk.py` monolith — pre-existing, worsens with every route added; route-registry extraction is the highest-leverage debt payment in this plan. (b) `PLANE-LAYOUT` undecided — the plane's code location shapes repo structure for years; pending row flagged for user. (c) Unsigned-export D11 is documented product debt (acceptable — upgrade path exists).
+- **Path dependency:** delegation-claims leg deliberately designed to accept the deferred RFC 8693 leg (same `act` claim semantics — verify-only now, exchange endpoint later without rework). Good forward design.
+- **Knowledge concentration:** ADRs 001–005 already carry the "why"; this wave needs ADR-006 (expansion wave: plane architecture, OBO model, export format) — task-carried. New engineer in 12 months reads ADRs + THREAT_MODEL.
+- **Reversibility:** SDK features 5/5 (config flips); async stores 5/5 (drop-in alternative classes); manifests/export 5/5 (new routes); plane 3/5 (provisioned data lives in plane — industry-normal); self-host packaging 4/5.
+- **Ecosystem fit:** consistent — same zero-dep/Protocol/typed-error conventions extended, no framework deviations introduced.
+- **The 1-year question:** a new engineer understands the store matrix + JWT seam quickly; the plane is the only piece that can't be learned from this repo alone if PLANE-LAYOUT resolves to sibling — another reason to prefer in-repo `control_plane/`.
+- **What comes after (platform potential):** the egress event envelope is the primitive for fleet config push, remote kill-switch, and marketplace installs; versioned manifests are the substrate for a tool marketplace; the report card is the seed of a certification program. The trajectory holds — each accepted item builds on the last.
+- **Retrospective on scope:** all six acceptances are load-bearing for the 10x vision except EXP-D (accepted against recommendation — defensible as matrix completion, lowest risk of the set). No rejected expansion was load-bearing (none rejected).
+
+**Decision gate:** `PLANE-LAYOUT` remains the single open strategic row — surfaced in the report. No other new decisions.
+
+## Section 11: Design & UX Review
+
+**UI scope detected** — existing `/mcp/console` (1,101 LOC HTML), EXP-A control plane (new UI product), EXP-F report card (shareable artifact). Evaluating.
+
+- **Information architecture (plane):** operator opens → fleet health summary first (clusters, buffer depth, alerting, **pending-approval badges per D28**) → **cluster drill-down second (D26: Fleet→Cluster→Org→Records; org is a cross-cluster filter, not a level)** → records/approvals third → billing last. Reuses console.py's proven IA at fleet scale — consistent.
+- **Interaction state coverage map:**
+```
+  FEATURE                  | LOADING | EMPTY          | ERROR             | SUCCESS | PARTIAL
+  -------------------------|---------|----------------|-------------------|---------|--------
+  Console (existing)       |aria-busy| zero records   | store degraded    | records | partial replay
+  Plane fleet view         | spinner | no clusters    | cluster offline   | grid    | degraded badge
+  Plane records/approvals  | paginate| empty org      | ingestion lag     | table   | gap_marker flag
+  Org-key provisioning     | form    | no keys        | revoked key       | issued  | expiring badge
+  Billing/Stripe           | meters  | free tier      | webhook failed    | invoice | dunning state
+  Audit export             | progress| zero-count     | aborted export    | manifest| partial=abort
+  Eval report card         | progress| n/a            | INCOMPLETE dims   | scored  | failed dims shown
+  Egress buffer (D29)      | filling | empty queue    | saturated: gap_marker | draining | circuit-breaker open → recovered
+  Connect ceremony (D31)   |listening| no clusters yet| key rejected      | cluster named | pull: container pending
+  Operator login (D36)     | spinner | n/a            | bad creds / SSO err| session  | locked-out
+  Billing flat track (D32) | license | no license     | invalid/expired/grace | active | n/a
+  Billing metered (D32)    | meters  | free tier      | webhook failed    | invoice | dunning state
+```
+  GAPS: plane empty states + degraded-cluster badge + dunning path are the three most-forgotten states — specified above.
+- **User journey coherence:** operator arc = install SDK → (opt-in) **6-step connect ceremony (D31): topology picker (push/pull) → org-key mint (copy-once) → config snippet → live 'listening for first event' wait state → first-event confirmation → name cluster; X-Org-Id↔plane-org binding incl. 'default' handling** → watch first cluster appear → **choose billing track (D32: flat license vs metered — PERSUADE surface)** → see first rollback preview → receive first invoice. **Freshness contract (D30): per-cluster 'last ingest Ns ago' + approval-row TTL countdowns (amber <120s) + stale-data banner when ingest lag >2× flush interval.** The "they thought of that" moment: plane shows the SDK's own measured benchmark deltas per cluster — the governance data sells itself.
+- **AI slop risk:** MODERATE-HIGH (design-review upgrade) — shadcn/Radix defaults ARE the generic-SaaS-in-slate failure mode until DESIGN.md lands; 'extend console.py's aesthetic' was a mood, not a system. **Typography (D33): plane = IBM Plex Sans UI + JetBrains Mono data, 13px/1.45 (spec stack canonical); console.py keeps system-ui + ui-monospace as a documented zero-build constraint — named constraint, not drift.**
+- **DESIGN.md alignment:** none exists in repo — console.py's existing style (system fonts, dense tables, zero-build) is the de-facto design system; document it or accept drift between console and plane.
+- **Responsive intention (D35):** console is desktop-operator-focused; plane **Approvals queue gets the full mobile pass (approve before TTL expiry from a phone) + billing/settings** as planned; fleet/records stay desktop-primary. **44px touch targets where interactive** (console ships 40px — plane meets the standard).
+- **Accessibility:** existing WCAG console tests set the bar — plane inherits: keyboard nav through tables, ARIA on status badges, contrast ≥ AA on health colors (red/green badges need a non-color signal too).
+- **EXPANSION additions (inevitable feel):** (a) rollback preview rendered as a visual before/after diff in-plane (the product's signature move — make it the visual centerpiece); (b) "replay this exact agent request" button on any record row — the demo moment that sells.
+- **30-min UI touches:** copy-as-curl on records rows; JSON pretty-print toggle; org-switcher keyboard shortcut; last-fetch timestamp on JWKS panel.
+
+**User flow diagram:**
+```
+  login (D36) → Fleet Health ──degraded──→ Cluster Detail ──record──→ Action Record
+     │   pending-approval badges (D28)      │                        │
+     │   last-ingest freshness (D30)        │                        ├─→ Rollback Preview → Confirm†
+     ├─→ Approvals queue (expiry-ordered)   │                        └─→ Export Range → manifest
+     ├─→ Org Keys (provision/revoke)        └─→ Buffer Depth → 5 states (D29)
+     ├─→ Billing: track select (D32)             (†pull-gated per D27 —
+     └─→ Connect ceremony (D31)                    push clusters read-only
+                                                   + deep-link console)
+```
+
+**Recommendation (RESOLVED — ran 2026-11-29):** `/plan-design-review` ran; D38 makes the spec rewrite + DESIGN.md (T11a) a gate on all plane UI code (T11b).
+**Post-implementation:** `/design-review` on the live plane + console.
+
+**Decision gate:** no new decisions; design requirements carried to tasks. PLANE-LAYOUT and DESIGN.md-extraction noted as pending items.
+
+## Outside Voice Integration (Native Fallback — in-host subagent)
+
+**Coverage record:** `codex` (`plan-review`) STATUS=`unavailable` — catalog model `gpt-6.2-astra` returned `MODEL_UNUSABLE` (service tier `priority` unsupported). Provider failure routed to the bounded native fallback: 5-min host timer + read-only in-host subagent with the same prepared prompt. The subagent completed within the bound, VERDICT: FINDINGS, 13 findings. **Per coverage rule: native findings count as integrated findings but never as outside coverage — `OUTSIDE COVERAGE` remains `unavailable`.**
+
+| # | Severity | Finding | Disposition |
+|---|----------|---------|-------------|
+| C1 | Critical | EXP-C scoped on false premise — Python `JWTVerifier` is HS256 + `custom_signature_verifier` only; JWKS useless without asymmetric verify; EXP-B Python leg dead too. Verified in `jwt_auth.py:96-114`. | **RESOLVED — D15** (user): optional `cryptography` extra adds RS256/ES256 + `public_keys_by_kid` on Python; EXP-C re-estimated +~1d; EXP-B unblocked. TODOS.md:29-30 overclaim corrected. |
+| C2 | Critical | EXP-A XL monetization build before any distribution/validated demand; no go/no-go gate. | **Disagreement preserved** — this re-argues the phasing recommendation declined at D9 (`Full build here`); reviewer agreement is not new evidence. Recorded verbatim per integration rule. |
+| H3 | High | "Implementation-ready" but no tasks/registry/verdict section. | **Premise corrected** — Required Outputs (tasks, registries, verdict) are produced next in this workflow, post-outside-voice; reviewer lacked the sequence context. |
+| H4 | High | `may_act` presupposes an authz/grant model that doesn't exist. | **RESOLVED** — `delegation_policy` host-supplied callback (same pattern as `custom_signature_verifier`); SDK never owns a grant store; default-deny without callback; extraction+org-binding+audit-propagation ship regardless. |
+| M5 | Medium | No range-read primitive; export needs `iter_records_range` across 6 backends; Redis TTL gaps. | **RESOLVED** — contract amendment applied (Section 4/7 text); Redis best-effort gap semantics documented. |
+| M6 | Medium | Egress-buffer durability unsatisfiable on Redis backend (TTL/eviction). | **RESOLVED** — SQLite sidecar `sdk_egress_queue.db` (WAL) for all backends; Redis path uses enqueue-then-record + reconcile, degradation documented. |
+| M7 | Medium | `control-plane-ui-spec.md` is a stale Next.js spec for a different product; contradicts S11; plane authn unspecified. | **RESOLVED — D17** (user): Next.js rewrite retained the React/shadcn stack; spec must be rewritten for ingestion API, push/pull, self-host packaging, plane operator authn — rewrite is an EXP-A task. |
+| M8 | Medium | Effort roll-up omitted review-mandated remediation. | **RESOLVED** — roll-up amended (route-registry extraction, THREAT_MODEL, ADR-006, TODOS rewrite, env lane, DESIGN.md, plane internals, spec rewrite, crypto extra): ~9.5–14wk human / ~2–3wk CC. |
+| M9 | Medium | Self-host plane defeats metered billing — D13 topology vs D3 pricing contradict. | **RESOLVED — D16** (user): both models offered — flat-no-egress or metered-with-egress, customer chooses. |
+| M10 | Medium | Vendor compliance surface absent (DPA/retention/residency for plane-held tenant data). | **RESOLVED** — EXP-A scope note: data-handling terms (DPA, retention, residency) required for A-07 asset; procurement blocker for regulated buyers. |
+| L11 | Low | Report-card determinism contradicts measured metrics; p95 SLO can flake. | **RESOLVED** — card = quantized pass/fail over `--check` thresholds + bucketed metrics; determinism applies to quantized bytes. |
+| L12 | Low | P2 premise marked "verified" without live PG/Redis test. | **Already satisfied** — premise row reads `verified (structural; no live PG/Redis test)`; no change needed. |
+| L13 | Low | Python requires numeric `exp`, TS treats as optional — OBO parity divergence. | **RESOLVED** — EXP-B contract note: delegation tokens MUST carry `exp`; parity test covers both verifiers. |
+
+**Additional EXP-A scope notes from integration:** (a) billing is dual-track per D16 — plane ships both license-key validation (flat, no phone-home) and a billing-egress path (metered); (b) data-handling terms (DPA/retention/residency) per M10; (c) `control-plane-ui-spec.md` rewrite + plane operator authn per D17/M7 — carried to `/plan-design-review` as a flagged input.
+
+**Cross-model tension:** none — no completed outside review; all 13 findings are single-source (native fallback). C2 re-argues a declined recommendation and is preserved as disagreement, not reopened.
+
+## Implementation Tasks
+
+Synthesized from this review's findings. Each task derives from a specific
+finding above. Run with Claude Code or Codex; checkbox as you ship.
+
+- [ ] **T1 (P1, human: ~3h / CC: ~15min)** — release — Land v0.4.0: commit the 32-file diff; fix the 2 stale version-pin asserts to derive from package metadata (EXP-F scope)
+  - Surfaced by: Step 0 audit — `test_v03_enterprise_evolution.py:320` + `:461` red on `"0.3.0"`/37-export pins; Section 9 rollout order (v0.4.0 lands FIRST)
+  - Files: `tests/test_v03_enterprise_evolution.py`, all v0.4.0 files (already written)
+  - Verify: `pytest` 36/36 green at the commit
+- [ ] **T2 (P1, human: ~2d / CC: ~2h)** — architecture — Extract route registry from `sdk.py` (1,870 LOC monolith) into `routes/` modules BEFORE EXP-E/A add surface
+  - Surfaced by: Section 1/5 WARNING — sdk.py is the coupling sink; outside review M8
+  - Files: `src/agent_native_sdk/sdk.py`, new `src/agent_native_sdk/routes/`
+  - Verify: all 14 `/mcp/*` routes still mounted; `pytest` + `mypy --strict` + `ruff` clean
+- [ ] **T3 (P1, human: ~2d / CC: ~45min)** — auth — EXP-C: JWKS fetcher (TTL + stale-while-error, kid-miss background refresh, SSRF allowlist/TLS) + Python `[crypto]` extra adding RS256/ES256 + `public_keys_by_kid` (D15)
+  - Surfaced by: D5/D15; Section 2 GAP (no synchronous in-request JWKS fetch); outside review C1
+  - Files: `src/agent_native_sdk/jwt_auth.py`, new `src/agent_native_sdk/jwks.py`, `typescript/src/jwt.ts`, `pyproject.toml`
+  - Verify: new tests — RS256 round-trip on both runtimes, kid-miss triggers background fetch, unknown kid fails closed
+- [ ] **T4 (P1, human: ~1.5d / CC: ~30min)** — auth — EXP-B: delegation claims (`sub`+`act`) verify/propagate + `delegation_policy` host callback (default-deny) + `exp` parity contract
+  - Surfaced by: D4/D10; Section 3 S-3 org-binding; outside review H4 + L13
+  - Files: `src/agent_native_sdk/jwt_auth.py`, `src/agent_native_sdk/sdk.py` (middleware), `typescript/src/jwt.ts`
+  - Verify: tests — malformed `act` → 401, `delegation_policy` deny → 403 audit-logged, `act` propagates to audit records, exp-less OBO token fails both runtimes
+- [ ] **T5 (P2, human: ~1d / CC: ~25min)** — stores — EXP-D: asyncpg/redis.asyncio wrappers in `distributed_stores_async.py` (import isolation preserves zero-mandatory-deps)
+  - Surfaced by: D6; Section 5 WARNING (optional-import boundary)
+  - Files: new `src/agent_native_sdk/distributed_stores_async.py`, `pyproject.toml` extras
+  - Verify: same 14-method `IdempotencyStore` contract parity tests; `pip install agent-native-sdk` still imports with no asyncpg
+- [ ] **T6 (P2, human: ~2d / CC: ~40min)** — governance — EXP-E: versioned tool manifests + audit export + `iter_records_range` across 5 impls + unsigned export + SHA-256 checksum manifest
+  - Surfaced by: D7/D11; Section 4 (streaming snapshot semantics); outside review M5
+  - Files: `src/agent_native_sdk/store.py` (+6 backends), `src/agent_native_sdk/sdk.py` (export route, admin-scoped + org filter), `typescript/src/`
+  - Verify: streaming 100k-row export memory-bound; checksum manifest recompute passes; Redis gap semantics documented + counted
+- [ ] **T7 (P2, human: ~1d / CC: ~30min)** — release — EXP-F: eval report card (quantized pass/fail over `--check` thresholds) + PyPI/npm publish checklist
+  - Surfaced by: D8; outside review L11 (determinism = quantized bytes only)
+  - Files: `benchmarks/`, `scripts/`, release docs
+  - Verify: `test_eval_report_card_deterministic_same_tree_same_score` — identical quantized card bytes across runs
+- [ ] **T8 (P2, human: ~1d / CC: ~30min)** — docs — Rewrite THREAT_MODEL.md (new boundaries: JWKS egress/SSRF, `act` claim, egress client, export, plane ingestion) + ADR-006
+  - Surfaced by: Section 3; outside review M8
+  - Files: `THREAT_MODEL.md`, `docs/adr/006-*.md`
+  - Verify: STRIDE rows cover all five new boundaries; ADR records D9–D17
+- [ ] **T9 (P2, human: ~0.5d / CC: ~15min)** — docs — Rewrite TODOS.md: accepted deferrals removed, RFC 8693 + automated publish workflows stay deferred
+  - Surfaced by: 0G ceremony; D10 follow-on text; spec-review launches
+  - Files: `TODOS.md`
+  - Verify: no stale "deferred" entries for EXP-A/C/D; JWKS overclaim already corrected this run
+- [ ] **T10 (P2, human: ~1d / CC: ~30min)** — tests — PG/Redis env-parity lane (docker-compose or testcontainers) for live multi-pod verification
+  - Surfaced by: Section 9 GAP; reality row P2 structural-only; required for EXP-D parity proof
+  - Files: `docker-compose.test.yml` or `tests/testcontainers/`, CI config
+  - Verify: integration lane runs real PG+Redis contract tests green
+- [ ] **T11 (P3, human: ~8–12wk / CC: ~1.5–2.5wk)** — platform — EXP-A XL: hosted control plane (ingestion API + per-org keys + replay protection) + opt-in push egress (SQLite-sidecar buffer, `gap_marker`, bounded drop) + pull via self-hostable artifact (container/Helm) + dual-track billing (flat license no-phone-home OR metered-with-egress, D16) + Next.js UI rewrite (D17, spec rewrite incl. plane authn) + compliance terms (M10)
+  - Surfaced by: D3/D9/D12/D13/D16/D17; Sections 1–11; outside review C2/M6/M7/M9/M10
+  - Files: `control_plane/` or sibling (PLANE-LAYOUT pending, owner: Justin Mafie), `src/agent_native_sdk/egress.py`, `docs/designs/control-plane-ui-spec.md` (rewrite)
+  - Verify: ingestion auth + replay tests; buffer survives restart; license + metered paths both function; plane container boots (self-host smoke)
+- [ ] **T12 (P3, human: ~0.5d / CC: ~15min)** — design — Extract DESIGN.md from console.py design language; carry plane-UI inputs (empty states, degraded-cluster badge, dunning path) to `/plan-design-review`
+  - Surfaced by: Section 11; outside review M7
+  - Files: `DESIGN.md` (new), `docs/designs/control-plane-ui-spec.md`
+  - Verify: DESIGN.md lists console tokens; design review ingests the flagged inputs
+
+_No new tasks invented beyond findings; delights 2–6 remain pending opt-in (owner: Justin Mafie), EGRESS-TRANSPORT delegated to implementer._
+
+## Eng Review — Step 0 Audit (2026-11-28, second pass)
+Review target: this plan's re-review section (v0.4.0 remediation + accepted
+expansion EXP-A–F). Report file: this file.
+
+**Eng-review scope record:** feature answers: none (no cuts proposed — all scope
+explicitly user-approved D3–D9); structure: A) Original arrangement (D20 — separate
+ingestion API service retained for independent scaling); accepted scope: EXP-A–F +
+remediation tasks, unchanged; pending remedies: PLANE-LAYOUT, route-registry
+extraction depth, contract amendments from Scope Challenge findings.
+
+### R-PLANE: control-plane code location (PLANE-LAYOUT)
+Finding: SC-1, INFORMATIONAL, confidence 10/10 — decision was never asked; owner Justin Mafie
+Plan baseline: unresolved — "control_plane/ (or sibling package — PLANE-LAYOUT pending)"
+Runtime evidence: repo is a single package + typescript/ dir; D20 chose separate API service; T11 files listed as `control_plane/` or sibling
+Comparison grid:
+| Choice | Current | A | B | C |
+|---|---|---|---|---|
+| location | pending | in-repo control_plane/ | sibling repo | in-repo control-plane/ dir (typescript/-style) |
+| version coupling | — | same semver cadence as SDK | independent | independent |
+| single-repo learnability | — | yes (1-year question favors it) | no | yes |
+Question D21: Where does the control-plane code live?
+Header: Plane layout
+Options:
+A) In-repo control_plane/ — Python-package-style top-level dir, versioned with the SDK
+B) Sibling repo — independent repo, own CI/versioning
+C) In-repo control-plane/ — typescript/-style directory, independent toolchain in same repo
+
+State: approved
+Actual answer: C) In-repo control-plane/ — typescript/-style directory, independent toolchain, same repo (D21)
+Accepted scope: control plane lives at control-plane/ (own package.json/CI lane, own versioning)
+History: carried from Section 1 (PLANE-LAYOUT row, owner Justin Mafie); resolved D21 matched recommendation
+
+
+Review target: this plan's re-review section (v0.4.0 remediation + accepted
+expansion EXP-A–F). Report file: this file.
+
+### Premise table (factual claims the eng review relies on)
+
+| premise | claim | file:line receipt | verdict |
+|---|---|---|---|
+| Python JWT HS256-only | `allowed_algorithms: frozenset({"HS256"})` | src/agent_native_sdk/jwt_auth.py:106 | VERIFIED |
+| TS JWT has RS256 + kid map | `publicKeysByKid`, RS256 branch | typescript/src/jwt.ts:79,94,131 | VERIFIED |
+| No range-read primitive | only `list_recent_records(limit=50)`; `iter_records_range` grep empty | src/agent_native_sdk/store.py:175,847,1413 | VERIFIED |
+| JWKS is net-new | no `jwks`/`well-known` route in sdk.py or TS index | grep both files: empty | VERIFIED |
+| pyproject HAS optional-dependencies | `[project.optional-dependencies]` dev extra exists | pyproject.toml:37-43 | VERIFIED (corrects earlier "none today") |
+| Delegation identity net-new | no `delegation_policy`/`may_act`/`act:` in either JWT impl | grep both files: empty | VERIFIED |
+| Public surface 41 exports, 14 routes | from Step 0 audit earlier today | measured via `__all__` + route grep | VERIFIED |
+
+unverified=0 (existing-state claims). Claims about proposed future code are
+proposals, not premises.
+
+### Reality rows
+
+REALITY: premise-table pass — 6/6 claims verified above, unverified=0 (src/agent_native_sdk/store.py:175)
+REALITY: already-done pass — no remote configured; `git log -- <named files>` clean; proposed modules (jwks, control-plane, manifest.py) absent; `list_recent_records` exists but range reader does not (src/agent_native_sdk/store.py:175)
+REALITY: surface-check pass — all named existing surfaces verified (41 exports, 14 /mcp routes); `agent-native-sdk[crypto]` extra and `/.well-known/jwks.json` are proposals (pyproject has no optional-dependencies today — crypto extra is net-new)
+REALITY: binding-decisions pass — plan's own `## Decision ledger` D1–D19 is the binding set; D15–D17 override earlier defaults intentionally; zero-dep invariant carve-outs already recorded (EXP-D extras, D15 crypto extra); gstack-decision-search helper timed out → ledger read directly
+REALITY: numbers pass — LOC/export/route figures `[measured: wc -l, __all__, route grep]`; benchmarks `[measured: benchmark.py run — 5363 req/s burst, −62.43% tokens]` (benchmark.py); effort roll-up `[estimated]`, flagged as such
+REALITY: deferred-asks pass — no linked issue filed against this plan; nothing silently dropped
+REALITY: pr-count finding — no `.gstack/ship-policy.json` → default 1 PR/wave; the rollout sequence spans many PRs (v0.4.0 commit, remediation, EXP-A–F); queue cost per extra PR is implicitly in the effort roll-up but the PR split itself isn't enumerated
+REALITY: prior-art n/a — no vendored/patched deps; `cryptography` is standard
+REALITY: transaction-semantics finding — control-plane Postgres + AsyncActionStorePool introduce pooled transactions; crash-robot/LIFO rollback across idle pooled connections isn't spelled out for the pool or the new plane schema
+REALITY: contract-assumptions finding — Stripe webhook signature defaults, aioredis/asyncpg/`cryptography` APIs assumed from docs, not pinned; must re-check against pinned versions at implementation
+REALITY: units pass — benchmark units unchanged (req/s, %); no unit change
+REALITY: perf-table pass — benchmarks measured this session on this machine, 5363 req/s burst, −62.43% tokens (benchmarks/run_benchmarks.py); not interleaved base/branch — EXP-A adds a new path needing its own baseline
+REALITY: dependency-fallback pass — rollout order (0I) defines what ships without each predecessor; EXP-D async extras optional
+REALITY: obligation-tiers pass — T1–T12 carry P1/P2 priorities; deferred items explicitly in NOT in scope
+
+### Eng Scope Challenge — findings & amendments (2026-11-28)
+
+Findings (C): all INFORMATIONAL, contract-level — no feature scope cut.
+
+| # | Finding | Severity/Confidence | Disposition |
+|---|---|---|---|
+| SC-1 | PLANE-LAYOUT unresolved | INFO 10/10 | RESOLVED — D21 = C) in-repo control-plane/ |
+| SC-2 | Pooled-transaction semantics unspecified for AsyncActionStorePool + plane schema | INFO 8/10 | AMENDED — contract below |
+| SC-3 | External-dep APIs unpinned (Stripe constructEvent, aioredis, asyncpg, cryptography) | INFO 7/10 | AMENDED — pin+verify step |
+| SC-4 | PR split under 1-PR/wave default not enumerated | INFO 9/10 | AMENDED — PR cut enumerated |
+| SC-5 | JWKS + Stripe webhook contracts missing canonical details | INFO 9/10 | AMENDED — contract below |
+
+**Amendments (contract refinements inside accepted scope — no new decisions):**
+
+1. *JWKS fetcher (EXP-C):* cache TTL (5–10min, configurable), refetch on unknown
+   `kid`, rate-limited refetches (one retry per TTL window, then serve cache —
+   kid-flood DoS guard). TS + Python parity.
+1b. *JWKS↔verifier seam (outside review M7):* `JWTVerifier` is
+   `@dataclass(frozen=True, slots=True)` (jwt_auth.py:96) — the fetcher CANNOT
+   swap `_key_map` on the instance. Contract: the fetcher OWNS the key map
+   (single swap point, parse-then-swap); `public_keys_by_kid` accepts
+   `Mapping | Callable[[], Mapping]` — verifier reads the fetcher's snapshot
+   through the callable each verify. Frozen stays.
+2. *Stripe webhooks (EXP-A):* raw-body capture before JSON parse, `v1` scheme
+   only, timestamp tolerance 300s, constant-time signature compare, dedupe by
+   event ID, return 401 without detail.
+2b. *EXP-D mechanism (D23, user):* executor-wrapped sync stores —
+   AsyncIdempotencyStore wraps existing backends via run_in_executor on a
+   dedicated bounded ThreadPoolExecutor (max_workers ~8, configurable);
+   NO asyncpg/redis.asyncio (shared SQL/Lua verbatim). Extras [asyncio].
+   NEW contract: middleware gains an await seam preferring the async store
+   when configured (current call sites are sync-on-loop sdk.py:1439,1528,1653).
+   `AsyncActionStorePool` corrected — no ActionStore exists; the pool wraps
+   IdempotencyStore impls only.
+3. *Pooled transactions (SC-2):* the async executor pool and plane Postgres schema
+   use connection-scoped transactions; LIFO rollback verified against pooled +
+   idle connections (crash-robot rerun on the pool path).
+4. *Dependency pinning (SC-3):* pin Stripe SDK, aioredis, asyncpg, cryptography,
+   Next.js versions at implementation; verify assumed APIs against pinned docs —
+   contract-assumptions row.
+5. *PR enumeration (SC-4):* rollout = ~7 PRs under default 1-PR/wave:
+   P1 v0.4.0 diff+test fix, P2 EXP-C, P3 EXP-B, P4 EXP-D, P5 EXP-E,
+   P6 EXP-F+remediation, P7 EXP-A. Queue cost: each gate adds review+CI latency;
+   P7 is the multi-week tail.
+6. *Actor columns + claims plumbing (outside review H4):* `sub`+`act` written
+   to every record requires a schema migration — new actor fields on
+   StoredIdempotencyRecord across SQLite (+_needs_v2_rebuild), PG (ALTER
+   TABLE), Redis JSON, InMemory, TS record — AND claims plumbing:
+   authenticate_request_org must return claims (not str) threaded through
+   _resolve_bound_org → _ActionContext → commit_execution signature.
+   Added to T4 scope.
+6b. *Delegation seam (outside review M10):* `delegation_policy` signature is
+   `(claims, action_spec) -> bool`, evaluated POST-dispatch in the middleware
+   (_dispatch_*) — verify_token never sees the action; deny-closed on
+   callback exception.
+6c. *Pull-leg contract (outside review M11):* plane pulls
+   `GET /v1/records?org_id=<id>&since_seq=<watermark>&limit=<n>` authenticated
+   by the org-scoped key; watermark = last-returned seq checkpointed per org.
+6d. *Export auth (outside review M10):* org-scoped key + mandatory range
+   bound — there is no "admin" tier today; do not invent one.
+6e. *Manifest store (outside review M10):* manifest versions persist in the
+   SAME backend family as records (org-namespaced rows/tables), keeping
+   export's same-backend range read consistent.
+6f. *D22 sequencing (outside review M8):* the pinned-contract suite
+   (test_route_mount_map.py + test_jwt_vectors.py) is its own task landing
+   BEFORE routes/ extraction and JWT changes — reordered in the task list.
+6g. *Asserts + shim (outside review M9):* metadata-derived __all__ count is
+   impossible — asserts become required-symbol presence + src-vs-shim __all__
+   parity check (python/agent_native_sdk/__init__.py shim diverges silently,
+   e.g. healthcheck); env-parity lane reordered before EXP-D (L15);
+   aioredis → redis-py ≥4.2 (aioredis deprecated); the index is
+   (org_id, seq) matching iter_records_range(org_id, seq_lo, seq_hi);
+   pyproject.toml:37 already has [project.optional-dependencies] (dev) —
+   premise row corrected.
+6. *PLANE-LAYOUT (D21):* plane code at `control-plane/` (typescript/-style dir,
+   own toolchain + versioning); ingestion API service separate per D20.
+
+**Scope result: scope accepted as-is** (no reduction) — MODE: FULL_REVIEW.
+
+### R-REGRESS: regression contract for refactor + security-module changes
+Finding: T-REG, CRITICAL, confidence 9/10 — sdk.py:909-996 (14 mounts) and
+jwt_auth.py (zero Python test coverage) both modified by approved scope
+Plan baseline: EXP-F + remediation require route extraction and JWT changes; no
+regression contract specified
+Runtime evidence: tests/ has 35 tests covering ~10 of 14 routes; zero jwt_auth tests
+Comparison grid:
+| Choice | Current | A | B | C |
+|---|---|---|---|---|
+| route coverage | ~10/14 tested | 14/14 mount-map golden + middleware order | mount assertion only | E2E smoke |
+| jwt_auth coverage | 0 Python tests | golden-vector suite (port TS vectors) | HS256 happy path only | none new |
+| when | — | before refactor lands | with refactor | after |
+Question D22: What regression contract pins existing behavior before the refactor?
+Header: Regression gate
+Options:
+A) Full pinned contract — mount-map golden (all 14 routes + middleware order +
+envelope) + Python JWT golden-vector suite (port TS vectors); lands BEFORE refactor
+B) Extend existing — route-mount assertion + HS256 happy-path test only
+C) E2E smoke — boot app, hit key routes, compare status codes post-refactor
+
+State: approved
+Actual answer: A) Full pinned contract (D22 — matched recommendation)
+Accepted scope: route mount-map golden (14 routes + middleware order + envelope)
++ Python JWT golden-vector suite (HS256, kid rotation, custom verifier, expiry/aud),
+landing before the refactor
+History: —
+
+## Eng Review — Section 1: Architecture
+
+### System diagram (post-expansion)
+
+```
+Agent (LLM)                ┌──────────────────────────── THIS REPO ────────────────────────────┐
+    │                      │                                                                  │
+    ▼                      │   sdk.py (1870 LOC monolith → routes/ extraction)                 │
+MCP /mcp/* ──────────────► │   ├─ middleware: auth(JWT) → idempotency → dry-run → execute      │
+POST /mcp/rpc ───────────► │   ├─ _run_tx: snapshot → exec → commit / abort → LIFO rollback    │
+/llms.txt, /mcp/console ─► │   ├─ jwt_auth.py [+JWKS fetcher +delegation_policy +RS256 extra]  │
+                           │   ├─ manifest.py (NEW: versioned manifests + checksums)          │
+                           │   ├─ async_stores.py (NEW: asyncio adapters)                     │
+                           │   └─ store.py/distributed_stores.py (5 backends ×2 langs         │
+                           │      [+iter_records_range — contract-wide])                      │
+                           │                                                                  │
+                           │   egress sidecar (NEW): SQLite WAL sdk_egress_queue.db ─┐         │
+                           └──────────────────────────────────────────────────────────┘        │
+                                                                                          │    │
+                                                     push (opt-in)                         ▼    │
+                                                     pull (self-host)        ┌──────────────────┤
+                                                                             ▼                  │
+                                                        control-plane/ (NEW, D21 — independent │
+                                                        toolchain): Next.js UI + ingestion API  │
+                                                        service (D20) + Postgres + Stripe       │
+                                                        + license/metered dual billing (D16)    │
+                                                                             └──────────────────┘
+```
+
+### Design-twice (required — new boundaries introduced)
+
+*Boundary under test: SDK→plane egress.* Plan shape (chosen): append-only SQLite
+sidecar in the SDK process; a flush worker pushes batches to the ingestion API
+with `gap_marker` on bounded drop. Alternative shape: SDK emits records onto an
+internal event bus and a same-process plugin streams to the plane — no sidecar
+file. The alternative hides less behind more: it couples egress durability to
+process lifetime (a crash between emit and stream loses records silently) and
+widens the public surface to a bus API. The sidecar shape hides durability,
+batching, retry and gap-marking behind a 3-call contract
+(`append`, `flush_batch`, `mark_gap`). **Pick: plan shape.**
+
+*Red-flag screen:* (1) shallow module — none; `IdempotencyStore` is deep
+(15 methods over real policy). (2) information leakage — `StoredIdempotencyRecord`
+is the domain type at every backend boundary; manifest checksum format must live
+in `manifest.py` only. (3) temporal decomposition — none. (4) pass-through —
+async wrappers add a real semantic (executor scheduling), not pass-through.
+(5) split ownership — egress buffer has one writer (flush worker); plane owns
+replay protection on ingest. (6) two ways — post-EXP-C Python has builtin RS256
+AND `custom_signature_verifier`; kept deliberately — custom verifier is the
+documented escape hatch when `cryptography` isn't installed. (7) importable
+internals — `_run_tx`/`_register_decorated_route` are private-by-convention;
+the routes/ extraction must keep them internal (flag F1). (8) hand-synced list —
+`iter_records_range` must land on the Protocol + all 10 impls in one PR with a
+parametrized contract test (flag F0 — the protocol IS a hand-synced list).
+
+### Findings
+
+- `[INFORMATIONAL] (confidence: 9/10) src/agent_native_sdk/store.py:119 — IdempotencyStore Protocol is a 15-method hand-synced contract (store.py:119-192) over 5 impls (4 Python + 1 TS); iter_records_range makes it 16 and requires a parametrized contract test in the same PR or one backend silently diverges.`
+- `[INFORMATIONAL] (confidence: 8/10) src/agent_native_sdk/sdk.py:909-996 — 14 add_api_route calls sit inside a 1870-LOC monolith; routes/ extraction must also keep _run_tx/_register_decorated_route internal or they become importable interface.`
+- `[INFORMATIONAL] (confidence: 9/10) src/agent_native_sdk/jwt_auth.py:164 — verify_token is sync; a remote JWKS refetch on the request path blocks the event loop. Contract: request path performs ZERO remote I/O — fail-closed on unknown kid (401) + scheduled TTL background refresh; authenticate_request_org is sync inside async dispatch, so any in-request fetch blocks the whole event loop. (Outside review H2: supersedes an earlier ≤3s bounded-refetch clause that contradicted Section 2's NEVER-blocking critical rule.)`
+- `[INFORMATIONAL] (confidence: 9/10) egress sidecar — PG/SQLite store commit CANNOT share a transaction with the SQLite sidecar (different DBMS); "same-tx" is unsatisfiable for the flagship deployments. Contract (outside review C1): write-ahead + reconcile — append egress event (event_id embeds idempotency_key) BEFORE commit_execution, then a plane-side idempotent reconcile drops events whose record never committed (phantom events → no overbilling). Atomicity + request-path isolation + no-phantom-events form a trilemma; this contract is the only portable pick. All "same-tx"/"MUST NOT HAPPEN" clauses deleted.`
+- `[INFORMATIONAL] (confidence: 7/10) JWKS in-memory cache is per-process — multi-pod deployments tolerate revocation lag ≤ TTL; acceptable, documented.`
+
+### Production failure per new path
+
+| Path | Realistic failure | Coverage |
+|---|---|---|
+| JWKS fetch | IdP endpoint down / rotated kid flood | kid-miss bounded refetch + rate limit + serve-stale |
+| Delegation claim | `act` claim w/o grant → must 403 not 401 | delegation_policy callback + tests |
+| Egress push | plane ingest 5xx → retry w/ backoff; buffer full → gap_marker + bounded drop | sidecar WAL + contract |
+| Stripe webhook | forged/replayed event | sig verify + 300s tolerance + event-ID dedupe |
+| iter_records_range | unbounded range on PG → seq-scan | required (org_id, seq) index + LIMIT |
+
+### Distribution architecture
+
+`[crypto]` extra (D15 — Python only, lazy import); plane = own versioning at
+`control-plane/` (D21), self-host artifact = container image + Helm (D13);
+unsigned+checksum manifests (D11); release checklist in EXP-F, automated publish
+deferred.
+
+## Eng Review — Section 2: Code Quality
+
+### Shared-code evaluation (rubric)
+
+- *Cross-language JWT/JWKS duplication (Py↔TS):* inherent — cannot bridge
+  languages; mitigated by the parity contract test (golden token vectors
+  verified by both implementations) rather than extraction. Not a shared-lib
+  opportunity.
+- *iter_records_range per backend:* each impl is backend-native (SQL WHERE,
+  Redis ZRANGEBYSCORE, in-memory filter) — no shared helper possible;
+  the shared artifact is the **parametrized contract-test suite**
+  (`tests/stores/test_contract.py` parametrized over all 5 backends, mirrored
+  in TS): 2 verified caller sets, real net savings (one test suite instead of
+  ~10 near-duplicate files), small blast radius.
+- *Extraction candidates rejected:* no in-language duplication found —
+  distributed_stores.py already reuses store.py helpers.
+
+### Error handling gaps
+
+- JWKS: fetch failure modes (DNS/timeout/invalid JWK/empty set) need typed
+  errors + serve-stale; a poisoned JWKS document must never replace a valid
+  cache (parse-then-swap, single swap point — amended contract).
+- Egress: buffer-full policy = gap_marker + drop oldest? NO — contract says
+  bounded drop with marker; clarify drop policy = stop accepting NEW records
+  with gap marker, never drop unflushed records silently.
+- Plane ingest: error envelope must map to the SDK's existing error contract
+  (retryable vs permanent), or the flush worker can't classify.
+
+### Debt / fragility
+
+sdk.py monolith (remediation tasked); `jwt_auth.py` zero Python test coverage on
+a security-critical module (folds into Section 3); unsigned export documented
+debt (D11, accepted).
+
+### Findings
+
+- `[INFORMATIONAL] (confidence: 9/10) src/agent_native_sdk/jwt_auth.py — no Python test file exercises the verifier (only TS v04_features.test.ts); EXP-B/C modifies an untested security module — folded into Section 3 regression contract.`
+- `[INFORMATIONAL] (confidence: 7/10) egress contract — drop policy ambiguity (drop-oldest vs stop-new) resolved: stop-new + gap_marker.`
+- `[INFORMATIONAL] (confidence: 7/10) plane ingest error envelope — must reuse SDK retryable/permanent error taxonomy.`
+
+_Dispositions: all SC/S1/S2 findings resolved by contract amendment (no new user
+decisions — contract refinements inside approved scope)._
+
+## Eng Review — Section 3: Test Review
+
+Frameworks: pytest (`tests/`, 35 tests, 2 red on stale pins) + node
+`--experimental-strip-types` (`typescript/test/`).
+
+### Coverage diagram (new/proposed paths + regression surface)
+
+```
+CODE PATHS                                               USER FLOWS
+[+] jwt_auth.py (+JWKS +delegation +RS256)               [+] Dev: pip install sdk[crypto] →
+  ├── verify_token() HS256 path                          │   verify IdP RS256 token
+  │   ├── [REGRESSION→D22] byte-identical HS256          │   ├── [GAP] [→E2E] extra install →
+  │   ├── [REGRESSION→D22] kid rotation                  │   │   RS256 verify happy + wrong-alg
+  │   └── [REGRESSION→D22] custom_signature_verifier     │   └── [GAP]      missing crypto →
+  ├── JwksFetcher (NEW)                                  │       typed error w/ install hint
+  │   ├── [GAP] cache hit / TTL refetch              [+] Dev: delegation_policy → agent
+  │   ├── [GAP] unknown-kid bounded refetch              │   acts OBO
+  │   ├── [GAP] refetch rate-limit (kid-flood)           │   ├── [GAP] [→E2E] grant → allow,
+  │   ├── [GAP] serve-stale on fetch failure             │   │   audit records grant
+  │   └── [GAP] poisoned-doc reject (parse-then-swap)    │   ├── [GAP] no grant → 403
+  └── delegation_policy callback (NEW)                   │   └── [GAP] callback exception →
+      ├── [GAP] grant → allow                                deny-closed
+      ├── [GAP] no grant/deny → 403                    [+] Dev: async stack (FastAPI lifespan)
+      └── [GAP] callback raises → deny-closed            │   └── [GAP] [→E2E] async ops under
+[+] store contract (+iter_records_range)                 │       cancellation
+  ├── [GAP] 5 backends ×2 langs: empty/boundary/all  [+] Plane operator: self-host → ingest
+  ├── [GAP] PG index requirement                       │   ├── [GAP] [→E2E] push → records
+  └── [GAP] parametrized contract suite                  │   │   visible in console
+[+] async_stores.py (NEW)                                │   ├── [GAP] replay → reject
+  ├── [GAP] call completes via executor                  │   └── [GAP] schema-version mismatch
+  ├── [GAP] cancel mid-call                          [+] Plane operator: Stripe → billing
+  └── [GAP] executor saturation → bounded queue          │   ├── [GAP] [→E2E] checkout →
+[+] manifest.py (NEW)                                    │   │   license issued
+  ├── [GAP] build + checksum verify                      │   ├── [GAP] bad sig → 401
+  └── [GAP] corrupt manifest → reject                    │   ├── [GAP] old timestamp → 401
+[+] egress sidecar (NEW)                                 │   └── [GAP] dup event-ID → dedupe
+  ├── [GAP] append→flush happy
+  ├── [GAP] buffer full → gap_marker + stop-new
+  ├── [GAP] plane 5xx → bounded retry
+  └── [GAP] crash → WAL recovery, no silent loss
+[+] sdk.py routes/ extraction
+  └── [REGRESSION→D22] all 14 mounts + order + envelope
+[+] existing suite
+  └── [GAP] 2 red stale-pin asserts (EXP-F task)
+
+COVERAGE: 0/~34 new paths tested today (all proposed) |
+  regression surface pinned by D22 contract |
+  GAPS: ~34 (4 →E2E) | QUALITY: existing ★★ suite, ★ none counted
+```
+
+LLM/eval scope: none — no prompt or LLM-call changes.
+
+### Test requirements added (Step 5)
+
+All gaps above carry the D22 regression contract plus per-feature unit tests
+mirroring existing conventions (`tests/test_*.py` / `typescript/test/*.test.ts`).
+Critical paths + value cards:
+
+- `tests/test_jwt_vectors.py` — HS256/kid/custom/expiry/aud golden vectors ported
+  from TS. Value: protects=HS256 verify path byte-parity; fails_when=refactor or
+  crypto-extra changes alter semantics; why_new=zero Python coverage today;
+  seam=none; no_claim=RS256 verify (needs [crypto] env; covered separately)
+- `tests/test_route_mount_map.py` — all 14 routes + middleware order + envelope.
+  Value: protects=route surface; fails_when=extraction drops/reorders; why_new=
+  no mount-map assertion today; seam=none; no_claim=handler internals
+- `tests/stores/test_contract.py` — parametrized over 5 backends:
+  iter_records_range empty/boundary/all + existing contract methods.
+  Value: protects=backend parity; fails_when=one backend diverges; why_new=
+  contract has 10 impls, no shared suite; seam=none; no_claim=live PG/Redis
+  (env-parity lane; unit uses SQLite/InMemory)
+- `tests/test_jwks.py` — TTL, kid-refetch, rate-limit, serve-stale, poison.
+  Value: protects=refetch policy; fails_when=flood/no-rotation; seam=JWKS HTTP
+  seam (mocked fetch); no_claim=live IdP (E2E flagged separately)
+- `tests/test_delegation.py` — grant/deny/missing/callback-raise.
+  Value: protects=deny-closed; fails_when=callback errors allow; seam=policy
+  callback injected; no_claim=real IdP act claim (E2E)
+- `tests/test_egress.py` — append→flush, buffer-full gap, WAL crash recovery.
+  Value: protects=no-silent-loss ordering; fails_when=append order inverted;
+  seam=none; no_claim=live plane ingest (E2E)
+- `typescript/test/v04_features.test.ts` extended — JWT/RS256/delegation parity
+  + `typescript/test/control_plane.test.ts` (new) — ingest authn/replay/schema.
+- **Tests made obsolete by this plan:** the 2 stale version-pin asserts
+  (0.3.0 pin, 37-symbol __all__ count) — replaced by EXP-F metadata-derived
+  asserts; retirement card required at implementation.
+
+**Pending:** none — D22 resolved. E2E-flagged items land in the plane/IdP
+integration lane, not the unit suite.
+
+## Eng Review — Section 4: Performance
+
+- `[INFORMATIONAL] (confidence: 8/10) store.py (Postgres impl in distributed_stores.py:443) — iter_records_range without index → seq-scan at 10⁵+ records/org. Requires (org_id, seq) index + LIMIT cap; scale: per-query rows.`
+- `[INFORMATIONAL] (confidence: 9/10) jwt_auth.py:164 — sync verify_token on async path; remote JWKS fetch in-request blocks event loop. Contract (superseded amendment corrected): request path ZERO remote I/O — fail-closed on unknown kid + scheduled TTL background refresh; in-request fetch would block the loop for ALL requests (authenticate_request_org is sync at security.py:241). Scale: every authenticated request.`
+- `[INFORMATIONAL] (confidence: 7/10) async_stores.py (proposed) — run_in_executor per call on the shared default executor risks starvation under store-heavy load. Contract: dedicated bounded ThreadPoolExecutor (max_workers configurable, default ~8).`
+- `[INFORMATIONAL] (confidence: 7/10) egress sidecar — fsync-per-record cost; contract batches flush (N records or T seconds, whichever first); WAL keeps write cost O(append). Scale: record rate ~ req/s.`
+- `[INFORMATIONAL] (confidence: 7/10) plane ingest — dedupe/event-ID lookup must be indexed or webhook path degrades linearly with delivered events.`
+
+_No new user decisions — all perf findings resolved by contract amendment._
+
+## Eng Review — Suppressed findings
+
+- `[INFORMATIONAL] (confidence: 4/10) TS jwt.ts RS256 via node:crypto — no configurable clock-skew leeway visible in review; verify at implementation.`
+- `[INFORMATIONAL] (confidence: 3/10) Helm self-host packaging may need air-gap image mirroring; depends on target customers, verify before EXP-A build.`
+
+## Outside Voice Integration #2 (Native Fallback — eng-review pass)
+
+Outside provider: Claude Code CLI failed (subscription billing error +
+unrecognized model `claude-fable-5-2`) → bounded native fallback dispatched
+(read-only subagent, 5-min bound). Native findings are NOT outside coverage.
+
+| # | Sev | Finding | Disposition |
+|---|---|---|---|
+| 1 | Critical | Egress trilemma: PG/SQLite can't share tx; same-tx clause unsatisfiable; write-ahead alone → phantom billable events | **AMENDED** — write-ahead + plane-side idempotent reconcile (event_id embeds idempotency_key); same-tx clauses deleted |
+| 2 | High | JWKS contradiction: ≤3s refetch violates NEVER-blocking rule; sync authn blocks whole loop | **AMENDED** — fail-closed on unknown kid + background TTL refresh; zero request-path I/O |
+| 3 | High | EXP-D two mutually exclusive designs | **RESOLVED — D23** executor-wrapped sync stores; await-seam contract added; extras [asyncio] |
+| 4 | High | sub+act on records = unenumerated schema migration + claims plumbing | **AMENDED** — migration across 5 impls + claims-through-context added to T4 scope |
+| 5 | High | EXP-A committed before first distribution | **PRESERVE DISAGREEMENT** — re-argues D9 phasing, reheard; evidence noted (no remote, never published) |
+| 6 | Medium | Fabricated/inconsistent counts: 15 methods not 14; 4 Python + 1 TS impls not "5×2" or "6 backends"; AsyncActionStore invented | **AMENDED** — counts corrected everywhere |
+| 7 | Medium | frozen=True,slots=True verifier can't take _key_map swap | **AMENDED** — fetcher owns map; public_keys_by_kid accepts Mapping\|Callable |
+| 8 | Medium | D22 suite unsequenced | **AMENDED** — dedicated task before refactor tasks |
+| 9 | Medium | Metadata-derived asserts impossible; python/ shim diverges | **AMENDED** — required-symbol presence + src-vs-shim parity |
+| 10 | Medium | Phantom "admin-scope"; manifest store unspecified; delegation_policy lacks action seam | **AMENDED** — org-scoped+range-bound export auth; same-backend manifest store; policy signature (claims, action_spec)->bool post-dispatch |
+| 11 | Medium | Pull-leg contract empty | **AMENDED** — GET /v1/records?org_id&since_seq&limit + scoped key + seq watermark |
+| 12 | Low | Premise errors: optional-deps exist (pyproject.toml:37), aioredis deprecated, seq≠created_at index, test count | **AMENDED** — all corrected |
+| 13 | Low | "Zero mandatory runtime deps" is marketing — fastapi/pydantic/httpx are mandatory | **NOTED** — means "zero ADDITIONAL runtime deps beyond the FastAPI stack" |
+| 14 | Low | CC estimate realism (EXP-A ~1.5–2.5wk for Next.js+Stripe+API+Helm+licensing) | **NOTED** — EXP-A CC estimate is the weakest number; stays [estimated] |
+| 15 | Low | T10 env-parity lane ordered after EXP-D task | **AMENDED** — reordered before T5 |
+
+**Findings verified against code before integration:** frozen+slots
+(jwt_auth.py:96), TS single in-memory store (index.ts:569), pyproject
+optional-deps (:37), python/ shim __all__ divergence, ActionStore absence —
+all confirmed.
+
+## Implementation Tasks (eng-review pass — supersedes ceo-review list for dispatch)
+
+Synthesized from the eng review's findings, decisions D20–D23 and contract
+amendments. D22's regression suite is sequenced FIRST per outside-review M8.
+
+- [ ] **T1 (P1, human: ~1d / CC: ~30min)** — tests — D22 pinned contract: `tests/test_route_mount_map.py` (all 14 routes + middleware order + envelope golden) + `tests/test_jwt_vectors.py` (HS256, kid rotation, custom_signature_verifier, expiry/aud — ported TS vectors)
+  - Surfaced by: Section 3 — regression contract (D22); jwt_auth.py zero Python coverage
+  - Files: `tests/test_route_mount_map.py`, `tests/test_jwt_vectors.py`
+  - Verify: `pytest tests/test_route_mount_map.py tests/test_jwt_vectors.py` green before AND after refactor
+- [ ] **T2 (P1, human: ~1.5d / CC: ~40min)** — jwt — EXP-C JWKS fetcher + `[crypto]` RS256/ES256 (D15); fetcher owns key map (frozen+slots seam, `Mapping | Callable` contract); fail-closed unknown-kid + background TTL refresh (zero request-path I/O)
+  - Surfaced by: Outside review #2 findings 2, 7 — contradicted contract text
+  - Files: `src/agent_native_sdk/jwt_auth.py`, `typescript/src/jwt.ts`, `pyproject.toml`
+  - Verify: `pytest tests/test_jwks.py`; kid-miss → 401 never fetch; poisoned doc never replaces cache
+- [ ] **T3 (P1, human: ~2d / CC: ~45min)** — identity — EXP-B delegation claims + actor migration: `sub`+`act` fields on StoredIdempotencyRecord across all 5 impls; claims plumbing (authenticate_request_org → _resolve_bound_org → _ActionContext → commit_execution); `delegation_policy(claims, action_spec)->bool` post-dispatch, deny-closed
+  - Surfaced by: Outside review #2 finding 4, 10 — unenumerated migration + seam
+  - Files: `src/agent_native_sdk/store.py`, `distributed_stores.py`, `security.py`, `sdk.py`, `jwt_auth.py`, TS mirrors
+  - Verify: grant → allowed + actor recorded; no grant → 403; callback raise → deny-closed
+- [ ] **T4 (P2, human: ~1d / CC: ~30min)** — store — `iter_records_range(org_id, seq_lo, seq_hi)` as 16th Protocol method across 4 Python impls + TS; parametrized contract suite; `(org_id, seq)` index on PG; Redis TTL gap semantics documented
+  - Surfaced by: Outside review M5 + #2 finding 6 (corrected counts)
+  - Files: `src/agent_native_sdk/store.py`, `distributed_stores.py`, `typescript/src/index.ts`, `tests/stores/test_contract.py`
+  - Verify: parametrized suite green on all impls
+- [ ] **T5 (P2, human: ~1d / CC: ~30min)** — test-infra — env-parity lane (live PG/Redis) — sequenced BEFORE EXP-D per outside-review L15
+  - Surfaced by: Outside review #2 finding 15
+  - Files: `tests/env/`, CI lane
+  - Verify: contract suite runs against live PG/Redis
+- [ ] **T6 (P2, human: ~1d / CC: ~25min)** — async — EXP-D executor-wrapped stores (D23): AsyncIdempotencyStore via run_in_executor on bounded ThreadPoolExecutor (~8 workers) + middleware await seam; extras `[asyncio]`
+  - Surfaced by: D23 — contradictory designs resolved
+  - Files: `src/agent_native_sdk/async_stores.py` (new), `sdk.py`, `pyproject.toml`
+  - Verify: async ops complete; cancel mid-call; saturation bounded
+- [ ] **T7 (P2, human: ~1.5d / CC: ~35min)** — governance — EXP-E versioned manifests + audit export; manifest store = same backend family as records; export auth = org-scoped key + range bound; unsigned + SHA-256 checksums (D11)
+  - Surfaced by: Outside review #2 finding 10 — phantom admin tier dropped
+  - Files: `src/agent_native_sdk/manifest.py` (new), `sdk.py`
+  - Verify: build + checksum verify; corrupt manifest rejected; export honors range bound
+- [ ] **T8 (P2, human: ~1d / CC: ~30min)** — egress — SQLite WAL sidecar `sdk_egress_queue.db`; write-ahead + reconcile contract (event_id embeds idempotency_key); gap_marker + stop-new on full; plane dedupe drops phantom events
+  - Surfaced by: Outside review #2 finding 1 — trilemma resolution
+  - Files: `src/agent_native_sdk/egress.py` (new)
+  - Verify: crash mid-commit → no silent loss, no phantom billed event
+- [ ] **T9 (P2, human: ~2d / CC: ~45min)** — remediation — routes/ package extraction (keep `_run_tx`/`_register_decorated_route` private); THREAT_MODEL rewrite + ADR-006; TODOS.md rewrite; DESIGN.md
+  - Surfaced by: Section 1 — monolith + importable-internals flag
+  - Files: `src/agent_native_sdk/routes/`, `sdk.py`, `docs/`, `DESIGN.md`
+  - Verify: T1 mount-map golden stays green through extraction
+- [ ] **T10 (P3, human: ~1d / CC: ~25min)** — packaging — EXP-F partner docs + release checklist + asserts: required-symbol presence + src-vs-shim `__all__` parity (replaces impossible metadata-derived count; python/ shim)
+  - Surfaced by: Outside review #2 finding 9
+  - Files: `tests/test_smoke.py` (asserts), `python/agent_native_sdk/__init__.py`, `docs/`
+  - Verify: 2 stale asserts replaced; parity check fails build on divergence
+- [ ] **T11 (P3, human: ~8–12wk / CC: ~1.5–2.5wk)** — platform — EXP-A control plane at `control-plane/` (D21): separate ingestion API service (D20) + Next.js UI (D17) + Postgres + Stripe dual-track (D16) + pull endpoint `GET /v1/records?org_id&since_seq&limit` + self-host container/Helm (D13) + compliance terms (M10). **D38 split: T11a = control-plane-ui-spec.md rewrite + DESIGN.md + authn contract (gates T11b); T11b = plane build per amended spec**
+  - Surfaced by: EXP-A + D20/D21 + pull-contract amendment
+  - Files: `control-plane/`, `docs/designs/control-plane-ui-spec.md` (rewrite)
+  - Verify: ingest authn + replay reject + schema-version; Stripe webhook raw-body/300s/dedupe; pull watermark resumes
+
+## Eng Review — Approval readiness & completion summary
+
+**Approval readiness: PASS** — every accepted remedy cites an actual answer:
+D20 (structure), D21 (plane layout), D22 (regression contract), D23 (EXP-D
+mechanism); all other findings resolved as contract amendments — required
+mechanism/proof inside already-approved scope (no separate approval needed).
+Unresolved in this review: none. Prior-review carryover: delights 2–6 (opt-in,
+owner Justin Mafie) — PLANE-LAYOUT now resolved by D21.
+
+**Eng Completion Summary:**
+- Step 0 Scope Challenge: scope accepted as-is (FULL_REVIEW)
+- Reality rows: 7/7 tier-1 + 8 tier-2 emitted, PLAN_REALITY verdict=complete, 0 unverified
+- Architecture Review: 5 issues found
+- Code Quality Review: 3 findings
+- Test Review: diagram produced, ~34 gap paths, D22 regression contract approved
+- Performance Review: 5 issues found
+- NOT in scope: unchanged (RFC 8693, publish automation, issuance endpoint, signed exports)
+- TODOS.md: no new TODO proposals (remediation tasked)
+- Failure modes: 0 critical gaps (egress/JWKS contradictions amended to non-silent contracts)
+- Unresolved decisions: 0 in this review; 1 carryover (delights 2–6)
+- Outside voice: claude-code CLI failed (subscription billing) → native fallback, 15 findings, 13 amended + D23 + 1 preserved disagreement
+- Parallelization: sequential lanes (store-contract edits serialize; plane independent)
+- Lake Score: 1/1 completeness-scored answers picked the 10/10 option (D22)
+
+## Design Review — `plan-design-review` (2026-11-29)
+
+**Scope:** plan's UI surfaces — EXP-A control plane (new product), embedded `/mcp/console` (unchanged), eval report card. External mockup generation unavailable (no image API key); review ran text-only on plan + spec + console.py evidence. Outside voice: claude-code skipped (provider failed earlier today); bounded in-host design subagent ran → 14 findings (2 critical), all resolved below.
+
+### Decision ledger (D25–D38)
+
+| # | Finding (in-host reviewer) | Severity | Decision |
+|---|---------------------------|----------|----------|
+| D25 | Envelope `(type, org_id, seq, payload, occurred_at)` has no cluster identity — fleet view unbuildable | critical | `cluster_id` added to egress envelope; SDK stamps configured identity; survives key rotation |
+| D26 | IA contradiction: "org/tenant drill-down" vs "Cluster Detail" second level | high | **Fleet → Cluster → Org → Records**; org = cross-cluster filter |
+| D27 | Mutation affordances (Rollback Confirm, replay-request) impossible in push topology — one-way egress | critical | **Pull-only controls**: mutation buttons gated on pull connectivity; push clusters read-only + deep-link to embedded console; self-host (in-VPC pull) gets full control |
+| D28 | TTL=900s approvals — only decaying object — buried at IA level 3 | medium | Fleet-level pending-approval badges (amber <120s) + top-level Approvals queue ordered by expiry |
+| D29 | Egress buffer (revenue path) missing from state map; gap_marker has no view | high | Buffer surface: filling/draining/saturated(gap_marker)/breaker-open/recovered + reconciliation view tied to billing under-counts |
+| D30 | Batched push = always stale; approvals can show expired | medium | Freshness contract: per-cluster "last ingest Ns ago" + approval TTL countdowns + stale banner when lag >2× flush |
+| D31 | Connect ceremony (magic moment) undesigned; push/pull differ; X-Org-Id binding undefined | high | 6-step ceremony: topology picker → key mint (copy-once) → config snippet → live "listening…" → first-event confirm → name cluster; org-binding incl. `default` handling specified |
+| D32 | Dual-track billing (D16) = two products in one row; no track-selection surface | high | Two spec sections: flat = license-install ceremony + entitlement states (no Stripe); metered = meters/invoice/dunning; + pricing/track-select page (PERSUADE) |
+| D33 | Font fork: spec (Plex Sans/Mono, 13px) vs shipped console (system-ui, 15px) | medium | Spec stack canonical for plane; console's system-ui = documented zero-build constraint in DESIGN.md |
+| D34 | Keyboard contract fork (spec 7-key vs console R+/) | low | Spec map forward; Enter + Cmd+Z marked pull-gated (disabled w/ tooltip on push clusters); console R+/ documented as embedded subset |
+| D35 | Mobile pass assigned to billing/settings; approvals queue is the mobile-critical surface | medium | Approvals queue + billing/settings get responsive pass; 44px touch targets; fleet/records desktop-primary |
+| D36 | Operator authn contractually empty (M7 follow-through) — gates first renderable screen | high | Topology-split: hosted = SSO/OIDC (email + Google/GitHub, SAML-ready); self-host = local admin bootstrap + optional OIDC. Server-side sessions, email invites, RBAC Owner/Operator/Auditor (AgentRuntime stays API-key role). + THREAT_MODEL row for operator auth |
+| D37 | Alert conditions defined, no delivery channel | medium | Email + webhook destination config wired to buffer>80% / breaker / delegation-spike conditions |
+| D38 | Spec rewrite ungated inside T11 — build could start with no spec | low | T11a (spec rewrite + DESIGN.md + authn contract) gates T11b (plane build) |
+
+### Direct amendments (factual corrections, no decision needed)
+
+- State map baseline row corrected: console.py ships `aria-busy` + loading rollback preview + banner states (console.py:250-252, 625) — was "loading: n/a".
+- AI-slop risk rating: MODERATE → MODERATE-HIGH until DESIGN.md lands.
+- Surface classification: Fleet/records/approvals/keys = OPERATE; connect ceremony + login + license install = EXPERIENCE (threshold moments); meters/invoice = READ; track-selection/pricing + report card = PERSUADE.
+
+### NOT in scope (deferred with rationale)
+
+- Live Next.js build visual QA → `/design-review` post-implementation (plan already notes).
+- Mockup generation for the new views — requires image API key (`$D setup --provider gemini`); spec rewrite can proceed on tokens + wireframe conventions.
+- Slack/PagerDuty alert integrations — webhook covers v1 (D37).
+- `AgentRuntime` as a login role — remains an API-key role only (D36).
+- Mobile for fleet/records tables — desktop-primary per D35.
+
+### What already exists (reuse)
+
+- `console.py` token set: 9 slate-palette CSS vars identical to spec §3.1 — the verified canonical palette.
+- Status-badge vocabulary (IN_FLIGHT/COMMITTED/ROLLED_BACK colored chips) — reuse on cluster rows + record states.
+- Spec's 4 detailed views (dry-run diff, LIFO timeline, telemetry, RBAC matrix) — remain valid at cluster-detail level under D26.
+- Spec keyboard map — carried forward per D34.
+- WCAG console test suite — the a11y bar the plane inherits.
+- `paper.design`-distilled direction: dark canvas, hairline borders, tabular-nums metrics.
+
+### Design Review — Implementation Tasks
+
+- [ ] **T11a (P1 gate, human: ~3d / CC: ~1h)** — `docs/designs/` — Rewrite `control-plane-ui-spec.md` for EXP-A topology: full view inventory (Login, Connect ceremony, Fleet Health, Approvals queue, Cluster Detail, Records, Org Keys, Egress/Buffer+reconcile, Billing×2, Settings), per-view first/second/third hierarchy + state rows, D25–D38 contracts, pull-gated affordances
+  - Surfaced by: design review — all 14 findings
+  - Files: `docs/designs/control-plane-ui-spec.md`
+  - Verify: spec covers every row of the amended state map + user flow diagram
+- [ ] **T11a.2 (P1 gate, human: ~0.5d / CC: ~15min)** — `DESIGN.md` — Extract canonical system: console.py 9-token palette + spec typography (D33) + keyboard map (D34) + density + badge vocabulary + copy voice; name console's system-ui a zero-build constraint
+  - Surfaced by: design review D33/D34 + slop-risk upgrade
+  - Files: `DESIGN.md` (new)
+  - Verify: `test -f DESIGN.md` and tokens match console.py `:root` values
+- [ ] **T11a.3 (P1 gate, human: ~0.5d / CC: ~15min)** — `docs/THREAT_MODEL.md` — Operator-authn STRIDE rows + A-08 (operator session/invite) per D36 topology-split contract
+  - Surfaced by: design review D36
+  - Files: `docs/THREAT_MODEL.md`
+  - Verify: STRIDE table has operator-auth rows
+- [ ] **T11b (P3, human: ~8–12wk / CC: ~1.5–2.5wk)** — platform — EXP-A build per amended T11; blocked on T11a/11a.2/11a.3
+- [ ] **T11c (P2, human: ~0.5d / CC: ~15min)** — `src/agent_native_sdk/egress.py`, `control-plane/` — Add `cluster_id` to egress envelope + SDK config plumbing (D25)
+  - Verify: emitted events carry configured cluster_id; ingestion stores it
+
+### Design Review Completion Summary
+
+```
+  +====================================================================+
+  |         DESIGN PLAN REVIEW — COMPLETION SUMMARY                    |
+  +====================================================================+
+  | System Audit         | no DESIGN.md; UI scope = plane + console    |
+  | Step 0               | 4/10; all 7 dimensions (user choice)        |
+  | Pass 1  (Info Arch)  | 3/10 → 8/10 (D25-D28)                       |
+  | Pass 2  (States)     | 4/10 → 8/10 (D29-D30 + baseline fix)        |
+  | Pass 3  (Journey)    | 3/10 → 8/10 (D31-D32)                       |
+  | Pass 4  (AI Slop)    | 5/10 → 8/10 (D33 + risk upgrade)            |
+  | Pass 5  (Design Sys) | 5/10 → 8/10 (D34 + canonical system)        |
+  | Pass 6  (Responsive) | 6/10 → 8/10 (D35)                           |
+  | Pass 7  (Decisions)  | 14 resolved, 0 deferred                     |
+  +--------------------------------------------------------------------+
+  | NOT in scope         | written (5 items)                           |
+  | What already exists  | written (6 items)                           |
+  | TODOS.md updates     | 0 deferred proposals — all findings resolved|
+  | Approved Mockups     | 0 generated (no image API key), 0 approved  |
+  | Decisions made       | 14 added to plan (D25-D38)                  |
+  | Decisions deferred   | 0 this review; 1 carryover (delights 2-6)   |
+  | Overall design score | 3/10 → 8/10 (lowest of six rated passes)    |
+  +====================================================================+
+```
+
+### Design Review — Unresolved Decisions
+
+None new. Carryover from prior reviews: Delights 2–6 opt-in (owner: Justin Mafie). Coverage note: no rendered mockups this run (image key absent) — Pass-4 litmus applied to plan text, not pixels; a follow-up `/plan-design-review` re-rate or `/design-shotgun` is worthwhile once an image key exists and the spec is rewritten.
+
+## Eng Review — Incremental Pass 2 (design-amendment verification, 2026-11-29)
+
+Scoped re-run verifying design decisions D25–D38 against eng contracts blessed in pass 1. Four decisions touched eng surfaces; amendments applied:
+
+| # | Design decision | Eng check result | Amendment |
+|---|----------------|------------------|-----------|
+| D25 | `cluster_id` in egress envelope | **Additive but has a schema tail** | `sdk_egress_queue.db` sidecar gets `cluster_id` column (same migration class as sub+act in T4); SDK `cluster_id` config field with `"default"` fallback (org_id convention); stamped at enqueue; T11c carries the plumbing |
+| D27 | Pull-gated mutation controls | **Widens pull-leg authority** | Pull credential splits into two scopes: `ingest-read` (GET /v1/records, as contracted) vs `control-actuate` (POST /mcp/rollback*, opt-in per cluster, OFF by default). Plane-held control key can trigger destructive compensating rollbacks in customer VPC → new THREAT_MODEL row (high-value bearer credential, rotate-on-leave, scope-visible in UI) |
+| D30 | Freshness/TTL countdowns | **Needs TTL in event payload** | `dry_run_approval` events carry `expires_at`; plane renders countdown from payload, not local clock guess |
+| D37 | Email+webhook alert delivery | **Creates SSRF vector on plane** | Webhook destinations: https-only, block RFC1918/loopback/link-local unless self-host flag set; dedup + bounded retry (3, exponential); destination changes audit-logged |
+
+D26, D28, D31–D36, D38 verified consistent with existing contracts — no changes required. No new critical gaps. Design amendments are additive; the rollout order (v0.4.0 → EXP-C → B → D → E → F → A) is unchanged.
+
+**Verification additions carried to tasks:** T11a (spec+DESIGN.md+authn) gates T11b per D38 — eng sequencing accepts the split; T11c (cluster_id plumbing) sequenced with EXP-A egress work, not earlier (envelope consumer doesn't exist until plane lands).
+
 ## GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
 |--------|---------|-----|------|--------|----------|
-| CEO Review | `/gstack-plan-ceo-review` | Scope & strategy | 3 (promoted from `main`) | CLEAR | 4 proposals, 4 accepted, 1 deferred |
-| Outside Review | `codex` (auto) | Independent 2nd opinion | 1 | unavailable | MODEL_UNUSABLE on gpt-6.2-astra; no completed external review |
-| Eng Review | `/gstack-plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN | 47 issues, 0 critical gaps |
-| Design Review | `/gstack-plan-design-review` | UI/UX gaps | 0 | — | — |
-| DX Review | `/gstack-plan-devex-review` | Developer experience gaps | 0 | — | — |
+| CEO Review | `/plan-ceo-review` | Scope & strategy | 4 | ISSUES OPEN | 6 proposals, 6 accepted, 0 deferred |
+| Outside Review | claude-code CLI (default-on) | Independent 2nd opinion | 2 | unavailable | provider failed both runs (codex MODEL_UNUSABLE; claude-code subscription billing) — native fallback: 13+15 findings integrated |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 2 | ISSUES OPEN | 47 issues + 4 design-amendment checks, 0 critical gaps |
+| Design Review | `/plan-design-review` | UI/UX gaps | 1 | ISSUES OPEN | score: 3/10 → 8/10, 14 decisions (D25–D38) |
+| DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
 
-- **OUTSIDE COVERAGE:** `codex` (`plan-review`): `unavailable` (`MODEL_UNUSABLE` on `gpt-6.2-astra`; native `Plan` subagent and `TaskStop` not offered in Antigravity host; no completed external review).
-- **VERDICT:** CEO CLEARED; Eng Review mapped 47 implementation/test items (0 critical gaps, 0 unresolved decisions) — eng review required
+**OUTSIDE COVERAGE:** claude-code plan-review — unavailable on all runs:
+Codex `gpt-6.2-astra` returned MODEL_UNUSABLE; Claude Code CLI rejected the
+subscription (billing) with unrecognized `claude-fable-5-2`. Bounded native
+fallbacks ran on all reviews (in-host read-only subagents) — findings
+integrated but never count as outside coverage. Design phase outside voice
+skipped by user (provider known down). Missing coverage ≠ clean credit.
 
-NO UNRESOLVED DECISIONS
+**CROSS-MODEL:** n/a — no completed external review exists to compare.
+
+**VERDICT:** NOT CLEARED — eng review ISSUES OPEN (47 issues + incremental
+pass over D25–D38: 4 contract amendments — pull-credential scope split,
+sidecar cluster_id column, approval-event TTL, webhook SSRF guards — all
+additive, rollout order unchanged). Design review complete: 14 findings →
+D25–D38, 3/10 → 8/10; T11a gates T11b. Open state = unimplemented task list
++ 1 carryover decision. Eng review required and re-verified post-amendment.
+
+**UNRESOLVED DECISIONS:**
+- Delights 2–6: opt-in pending (owner: Justin Mafie; carried from CEO review)

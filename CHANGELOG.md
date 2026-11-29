@@ -4,6 +4,23 @@ All notable changes to `AgentNativeSDK` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-26
+
+### Added
+- Multi-pod distributed storage adapters `PostgresIdempotencyStore` (PEP-249 structural `Protocol` using `INSERT ... ON CONFLICT`, `lease_token` predicates, `DELETE ... RETURNING` atomic single-use dry-run claims, and `BIGSERIAL seq` LIFO ordering) and `RedisIdempotencyStore` (`redis-py` structural `Protocol` using atomic Lua `eval` scripts and `INCR` LIFO `seq` counters) in `src/agent_native_sdk/distributed_stores.py` with zero mandatory C/Rust driver dependencies ([ADR-005](docs/adr/005-distributed-stores-jwt-federation-and-health-timeouts.md)).
+- Zero-dependency JWT principal federation (`JWTVerifier` and `JWTClaims` in `src/agent_native_sdk/jwt_auth.py`; `verifyJwtToken` and `JWTAuthOptions` in `typescript/src/jwt.ts`) supporting `HS256`, `kid` rotation maps (`secrets_by_kid`, `public_keys_by_kid`), asymmetric `RS256` / custom verifiers, `exp` (`401 TOKEN_EXPIRED`), `nbf` / `iss` / `aud` (`401 INVALID_AUTH_TOKEN`), `org_claim` binding (`403 MISSING_TENANT_CLAIM`), and dual-credential coexistence alongside static `api_keys`.
+- Store-aware readiness and liveness probe (`GET /mcp/health`, `MCPHealthResponse`, and `IdempotencyStore.ping()`) returning HTTP `200` (`status="healthy"`) when the backing store responds or HTTP `503` (`status="degraded"`) when connectivity fails, plus updated `Dockerfile` `HEALTHCHECK` targeting `/mcp/health`.
+- Bounded live handler execution timeout (`action_timeout_seconds` / `AGENT_SDK_ACTION_TIMEOUT_SECONDS` in Python; `actionTimeoutMs` in TypeScript) returning HTTP `504 ACTION_TIMEOUT`, releasing the per-`(org_id, key)` lock, aborting the `IN_FLIGHT` reservation, and restoring claimed single-use `X-Dry-Run` approvals.
+- TypeScript Governance Console parity (`GET /mcp/console`, `GET /mcp/records`, and `GET /mcp/approvals` gated by `enableConsole: boolean = true` on `AgentNativeTSRegistry.createFetchHandler()`).
+
+### Changed
+- Refactored `src/agent_native_sdk/errors.py` into single-purpose field-hint helpers so every module in `src/agent_native_sdk/` satisfies Ruff `C901` (`CC <= 5`) with zero per-file complexity exemptions, and bumped default `app_version` across Python and TypeScript packages to `"0.4.0"`.
+- Updated `docs/API_REFERENCE.md`, `docs/OPERATIONS_RUNBOOK.md` (Kubernetes probe YAML, PostgreSQL/Redis multi-pod sizing, Playbook 6), `SECURITY.md`, `docs/THREAT_MODEL.md`, `.env.example`, `TODOS.md`, and `TASKS.md` for `v0.4.0`.
+
+### Security
+- Mitigated JWT algorithm confusion (`"alg": "none"`), expired token replay, cross-audience substitution, and forged tenant claims via strict `allowed_algorithms` enforcement, constant-time signature checks, `403 MISSING_TENANT_CLAIM`, and `403 TENANT_MISMATCH` (`T-12`).
+- Mitigated hung downstream handler lock and worker exhaustion via `action_timeout_seconds` / `actionTimeoutMs` (`504 ACTION_TIMEOUT`) with atomic `IN_FLIGHT` lease abort and single-use dry-run approval restoration (`T-13`).
+
 ## [0.3.0] - 2026-11-26
 
 ### Added

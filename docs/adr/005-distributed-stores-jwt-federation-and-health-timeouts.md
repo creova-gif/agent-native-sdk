@@ -1,0 +1,42 @@
+# ADR-005: Distributed Store Adapters, Zero-Dependency JWT Federation, and Store-Aware Health & Timeout Guards
+- **Status:** Accepted
+- **Owner:** Justin Mafie
+
+## Context
+`AgentNativeSDK v0.3.0` (`ADR-004`) decoupled gateway state persistence behind `@runtime_checkable class IdempotencyStore(Protocol)`, added per-tenant token-bucket rate limiting, exposed OpenMetrics counters, and introduced the TypeScript Web Fetch gateway (`createFetchHandler()`). Four production engineering gaps remained for horizontally scaled multi-cluster deployments:
+
+1. **Multi-Pod Shared State Without Mandatory C/Rust Driver Bloat:** `SQLiteIdempotencyStore` coordinates multi-worker processes on a single host via `WAL` mode, while `InMemoryIdempotencyStore` serves stateless edge workers. Horizontally scaled Kubernetes, ECS, and Cloud Run services require PostgreSQL or Redis adapters that preserve `(org_id, idempotency_key)` isolation, `uuid4` `lease_token` fencing, atomic single-use `X-Dry-Run` claim semantics, and deterministic LIFO (`seq DESC`) transaction rollbacks without forcing single-host SQLite users to install `psycopg` or `redis-py`.
+2. **Cryptographic JWT Principal Federation Alongside Static API Keys:** Static 256-bit `api_keys` work well for service-to-service agent credentials, whereas enterprise platforms issuing short-lived OAuth 2.1 / OIDC bearer tokens from Okta, Auth0, Microsoft Entra ID, or Google Cloud IAM need verified JWT tenant-claim binding (`org_id`) that coexists with static `api_keys` and requires zero third-party JWT runtime dependencies.
+3. **Backing-Store Readiness Probing & Bounded Downstream Handler Latency:** Container probes hitting `GET /llms.txt` only verified in-memory Markdown rendering even if the underlying database connection was broken, and a hung downstream HTTP or database call inside an `@agent_action` handler could hold its per-`(org_id, key)` lock and worker task indefinitely.
+4. **Universal Cyclomatic Complexity Hygiene & TypeScript Operator Console Parity:** `src/agent_native_sdk/errors.py` carried the sole remaining `C901` per-file exemption in `pyproject.toml`, and TypeScript `createFetchHandler()` lacked the embedded WCAG 2.1 AA Governance Console (`GET /mcp/console`, `GET /mcp/records`, `GET /mcp/approvals`) shipped in Python.
+
+## Decision
+
+### 1. Structural PEP-249 PostgreSQL & Lua-Backed Redis Store Adapters (`distributed_stores.py`)
+We ship `PostgresIdempotencyStore` and `RedisIdempotencyStore` in `src/agent_native_sdk/distributed_stores.py` typed against structural `Protocol` interfaces (`DBAPIConnection` / `DBAPICursor` per PEP-249 and `RedisLikeClient`) rather than concrete third-party driver imports:
+- **`PostgresIdempotencyStore`:** Uses parameterized `%s` queries with `BIGSERIAL` `seq` ordering, `INSERT INTO agent_idempotency_records ... ON CONFLICT (org_id, idempotency_key) DO UPDATE ... WHERE agent_idempotency_records.status = 'IN_FLIGHT' AND agent_idempotency_records.expires_at <= %s` for expired-lease reclamation, `WHERE org_id = %s AND idempotency_key = %s AND lease_token = %s` fencing on `commit_execution` and `abort_execution`, and atomic `DELETE FROM agent_dry_run_approvals WHERE org_id = %s AND request_fingerprint = %s AND expires_at > %s RETURNING org_id` for single-use dry-run claims.
+- **`RedisIdempotencyStore`:** Executes server-side Lua scripts via `client.eval(...)` so `IN_FLIGHT` reservation, expired-lease takeover, `lease_token`-fenced commit/abort, single-use dry-run claim/consumption, and `INCR`-based monotonic `seq` assignment execute atomically inside Redis's single-threaded command loop.
+
+### 2. Zero-Dependency `JWTVerifier` & Dual-Credential Coexistence (`jwt_auth.py`, `typescript/src/jwt.ts`)
+We implement `JWTVerifier` in Python (`hashlib`, `hmac`, `base64`, `json`, `time`) and `verifyJwtToken` / `JWTAuthOptions` in TypeScript (`node:crypto`) supporting:
+- Symmetric `HS256` verification via constant-time `hmac.compare_digest` / `crypto.timingSafeEqual`, `kid`-indexed rotation maps (`secrets_by_kid` / `secretsByKid` and `public_keys_by_kid` / `publicKeysByKid`), and asymmetric `RS256` verification (native PEM `crypto.verify("RSA-SHA256", ...)` in TypeScript and pluggable `rs256_verifier` / cryptography hooks in Python).
+- Strict `"alg"` allowlisting (`"none"` unconditionally rejected), temporal validation (`exp` returning `401 TOKEN_EXPIRED`, `nbf` returning `401 INVALID_AUTH_TOKEN` with configurable clock skew leeway), `iss` and `aud` enforcement (`AGENT_SDK_JWT_ISSUER`, `AGENT_SDK_JWT_AUDIENCE`), and mandatory `org_claim` extraction (`403 MISSING_TENANT_CLAIM` when absent or empty; `403 TENANT_MISMATCH` when `X-Org-Id` conflicts with the verified token claim).
+- Dual-credential coexistence: when both `api_keys` and `jwt_verifier` / `jwt` are configured, 3-segment JWT `Authorization: Bearer` tokens route to `JWTVerifier` while `X-API-Key` headers and opaque Bearer tokens route to constant-time `api_keys` lookup.
+
+### 3. Store-Aware Readiness Probe (`GET /mcp/health`) & Handler Execution Timeout (`504 ACTION_TIMEOUT`)
+- We extend `IdempotencyStore` with `ping() -> bool` (`SELECT 1` on SQLite and PostgreSQL, `PING` on Redis, boolean health state on `InMemoryIdempotencyStore`) and expose `GET /mcp/health` returning `MCPHealthResponse` (`200 OK` with `status="healthy"` when `store.ping()` succeeds; `503 Service Unavailable` with `status="degraded"` when `store.ping()` returns `False` or raises). `Dockerfile` `HEALTHCHECK` now probes `http://127.0.0.1:8000/mcp/health`.
+- We add `action_timeout_seconds: float | None = None` (`AGENT_SDK_ACTION_TIMEOUT_SECONDS`) in Python and `actionTimeoutMs?: number` in TypeScript. When a live downstream handler exceeds this budget, the gateway aborts execution with HTTP `504 ACTION_TIMEOUT`, releases the per-`(org_id, idempotency_key)` lock, aborts the `IN_FLIGHT` store reservation, and restores any claimed single-use `X-Dry-Run` approval so the caller can retry without repeating the dry-run preview.
+
+### 4. Universal `CC <= 5` Enforcement & TypeScript `/mcp/console` Parity
+- `src/agent_native_sdk/errors.py` is decomposed into small, single-responsibility field-hint builders so every file in `src/agent_native_sdk/` passes Ruff `C901` (`max-complexity = 5`) with zero per-file ignores.
+- TypeScript `AgentNativeTSRegistry.createFetchHandler()` mounts `GET /mcp/console`, `GET /mcp/records`, and `GET /mcp/approvals` (controlled by `enableConsole?: boolean`, default `true`) with identical strict CSP headers, WCAG 2.1 AA markup, and redacted `RollbackPreview` inspection.
+
+## Alternatives Considered
+- **Bundle `psycopg[binary]`, `redis`, and `PyJWT[crypto]` as core dependencies:** Rejected because bundling compiled C/Rust extensions (`cryptography`, `libpq`) bloats container builds and breaks lightweight single-host FastAPI or serverless edge installs that only need SQLite or `HS256`.
+- **Keep `/llms.txt` as container `HEALTHCHECK`:** Rejected because `/llms.txt` renders static registered metadata from memory and continues returning `200 OK` even when disk corruption, exhausted connection pools, or network partitions prevent `IdempotencyStore` writes.
+- **Rely solely on `in_flight_ttl_seconds` (`60s`) for hung handlers:** Rejected because without `action_timeout_seconds`, stuck coroutines accumulate in the ASGI worker pool and consume single-use dry-run claims without returning a structured `AgentErrorResponse` before upstream reverse proxies close the socket.
+
+## Consequences & Failure Modes
+- **Timeout vs. Lease TTL Ordering:** Operators configuring `action_timeout_seconds` should keep `action_timeout_seconds < in_flight_ttl_seconds` (for example `30s < 60s`) so the gateway aborts the `IN_FLIGHT` reservation cleanly before a concurrent retry attempts lease reclamation.
+- **Downstream Cooperative Cancellation:** In Python `asyncio.wait_for`, cancelling an async handler cancels the awaiting coroutine, whereas synchronous `def` handlers running in a worker thread cannot be forcibly killed by Python threads; `504 ACTION_TIMEOUT` still aborts the `IN_FLIGHT` store lease and releases the gateway lock immediately, while operators must configure socket timeouts on blocking DB/HTTP clients inside sync handlers.
+- **Redis Persistence Mode:** Multi-pod deployments using `RedisIdempotencyStore` should enable Redis Append-Only File persistence (`appendonly yes`) and `maxmemory-policy noeviction` (or dedicated keyspace) so committed `pre_state_snapshot` records are not evicted prior to `record_ttl_seconds`.
