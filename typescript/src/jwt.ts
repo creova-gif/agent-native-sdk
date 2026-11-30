@@ -1,10 +1,20 @@
-import { createHash, createHmac, createVerify, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  createPublicKey,
+  createVerify,
+  timingSafeEqual,
+} from "node:crypto";
+import { lookup } from "node:dns/promises";
 import type {
   AgentErrorResponse,
+  JWKKeySource,
+  JWKSCacheState,
   JWTAlgorithm,
   JWTAuthOptions,
   JWTAuthResult,
   JWTVerificationResult,
+  RemoteJWKSFetcherOptions,
 } from "./types.ts";
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -76,7 +86,7 @@ function buildExpiredTokenError(issue: string): JWTVerificationResult {
 }
 
 function validateAlgorithmName(alg: string): alg is JWTAlgorithm {
-  if (alg === "HS256" || alg === "RS256") {
+  if (alg === "HS256" || alg === "RS256" || alg === "ES256") {
     return true;
   }
   return false;
@@ -91,7 +101,11 @@ export class JWTVerifier {
 
   private readonly secret: string | undefined;
   private readonly secretsByKid: Record<string, string> | undefined;
-  private readonly publicKeysByKid: Record<string, string> | undefined;
+  private readonly publicKeysByKid:
+    | Record<string, string>
+    | ReadonlyMap<string, string>
+    | JWKKeySource
+    | undefined;
   private readonly nowFn: () => number;
 
   constructor(options: JWTAuthOptions) {
@@ -103,6 +117,7 @@ export class JWTVerifier {
       switch (alg) {
         case "HS256":
         case "RS256":
+        case "ES256":
           break;
         default: {
           const _exhaustive: never = alg;
@@ -128,14 +143,21 @@ export class JWTVerifier {
     this.audience = options.audience;
     this.secret = options.secret;
     this.secretsByKid = options.secretsByKid ? { ...options.secretsByKid } : undefined;
-    this.publicKeysByKid = options.publicKeysByKid ? { ...options.publicKeysByKid } : undefined;
+    const rawKeys = options.publicKeysByKid;
+    this.publicKeysByKid =
+      rawKeys !== undefined && !(rawKeys instanceof Map) && typeof rawKeys.get !== "function"
+        ? { ...rawKeys }
+        : rawKeys;
     this.nowFn = options.nowFn ?? (() => Date.now());
 
     const hasSharedSecret = typeof this.secret === "string" && this.secret.length > 0;
     const hasKidSecrets =
       this.secretsByKid !== undefined && Object.keys(this.secretsByKid).length > 0;
     const hasPublicKeys =
-      this.publicKeysByKid !== undefined && Object.keys(this.publicKeysByKid).length > 0;
+      this.publicKeysByKid !== undefined &&
+      (typeof (this.publicKeysByKid as JWKKeySource).get === "function"
+        ? true // Map or live key source — may populate after construction
+        : Object.keys(this.publicKeysByKid).length > 0);
 
     if (!hasSharedSecret && !hasKidSecrets && !hasPublicKeys) {
       throw new Error(
@@ -211,31 +233,34 @@ export class JWTVerifier {
         }
         break;
       }
-      case "RS256": {
-        if (
-          kid === undefined ||
-          this.publicKeysByKid === undefined ||
-          !Object.prototype.hasOwnProperty.call(this.publicKeysByKid, kid)
-        ) {
+      case "RS256":
+      case "ES256": {
+        const pemKey = kid === undefined ? undefined : this.resolvePublicKey(kid);
+        if (pemKey === undefined) {
           return buildInvalidTokenError(
-            "JWT RS256 verification requires a header 'kid' matching publicKeysByKid."
+            `JWT ${rawAlg} verification requires a header 'kid' matching publicKeysByKid.`
           );
         }
-        const pemKey = this.publicKeysByKid[kid];
-        if (typeof pemKey !== "string" || pemKey.trim().length === 0) {
+        if (pemKey.trim().length === 0) {
           return buildInvalidTokenError(`Configured public key for kid '${kid}' is empty.`);
         }
         let verified = false;
         try {
-          const verifier = createVerify("RSA-SHA256");
+          const verifier = createVerify(rawAlg === "RS256" ? "RSA-SHA256" : "SHA256");
           verifier.update(signingInput, "utf8");
           verifier.end();
-          verified = verifier.verify(pemKey, signatureBytes);
+          verified =
+            rawAlg === "RS256"
+              ? verifier.verify(pemKey, signatureBytes)
+              : verifier.verify(
+                  { key: pemKey, dsaEncoding: "ieee-p1363" },
+                  signatureBytes
+                );
         } catch {
           verified = false;
         }
         if (!verified) {
-          return buildInvalidTokenError("JWT RS256 signature verification failed.");
+          return buildInvalidTokenError(`JWT ${rawAlg} signature verification failed.`);
         }
         break;
       }
@@ -325,6 +350,21 @@ export class JWTVerifier {
     };
   }
 
+  private resolvePublicKey(kid: string): string | undefined {
+    const src = this.publicKeysByKid;
+    if (src === undefined) {
+      return undefined;
+    }
+    if (typeof (src as JWKKeySource).get === "function") {
+      return (src as JWKKeySource).get(kid);
+    }
+    const record = src as Record<string, string>;
+    if (Object.prototype.hasOwnProperty.call(record, kid)) {
+      return record[kid];
+    }
+    return undefined;
+  }
+
   private resolveHmacSecret(kid: string | undefined): string | undefined {
     if (kid !== undefined) {
       if (this.secretsByKid !== undefined) {
@@ -343,5 +383,229 @@ export class JWTVerifier {
       return this.secret;
     }
     return undefined;
+  }
+}
+
+function isDeniedIp(raw: string): boolean {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(raw);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true; // unspecified/loopback/multicast+
+    if (a === 169 && b === 254) return true; // link-local (cloud metadata)
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC-1918
+    if (a === 192 && (b === 168 || b === 0)) return true; // RFC-1918 + this-net
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+    if (a >= 240) return true; // reserved
+    return false;
+  }
+  const v6 = raw.toLowerCase().replace(/^\[|\]$/g, "");
+  if (v6 === "::" || v6 === "::1") return true;
+  if (v6.startsWith("::ffff:")) return isDeniedIp(v6.slice(7));
+  return (
+    v6.startsWith("fe8") ||
+    v6.startsWith("fe9") ||
+    v6.startsWith("fea") ||
+    v6.startsWith("feb") || // fe80::/10 link-local
+    v6.startsWith("fc") ||
+    v6.startsWith("fd") || // fc00::/7 ULA
+    v6.startsWith("ff") // multicast
+  );
+}
+
+async function defaultResolve(host: string): Promise<ReadonlyArray<string>> {
+  const records = await lookup(host, { all: true });
+  return records.map((r: { address: string }) => r.address);
+}
+
+async function defaultFetch(
+  url: string,
+  timeoutMs: number
+): Promise<{ status: number; body: Uint8Array }> {
+  const resp = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return { status: resp.status, body: new Uint8Array(await resp.arrayBuffer()) };
+}
+
+function jwkToPem(jwk: Record<string, unknown>): string | undefined {
+  if (jwk.use !== undefined && jwk.use !== "sig") return undefined;
+  const kty = jwk.kty;
+  const supported =
+    kty === "RSA" || (kty === "EC" && jwk.crv === "P-256");
+  if (!supported) return undefined;
+  try {
+    return createPublicKey({ key: jwk as JsonWebKey, format: "jwk" }).export({
+      type: "spki",
+      format: "pem",
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Remote JWKS fetcher with rotation cache (EXP-C).
+ *
+ * Feeds a live kid→PEM map into `new JWTVerifier({ publicKeysByKid: fetcher.keyView, ... })`.
+ * kid-miss NEVER triggers a synchronous in-request fetch — misses fail closed and only
+ * schedule a throttled background refresh. Fetches are HTTPS-only, host-allowlisted,
+ * redirect-free, and DNS-resolve-checked against private/link-local/loopback ranges (S-1/S-2).
+ * Stale-while-error: failed fetches retain the last good map up to staleMaxAgeMs (FRESH →
+ * STALE → EXPIRED); pinned emergency keys always resolve.
+ */
+export class RemoteJWKSFetcher {
+  /** Live read path for JWTVerifier — routes misses through miss-tracking/pinned/expiry. */
+  public readonly keyView: JWKKeySource = { get: (kid) => this.getPublicKey(kid) };
+  public successfulFetches = 0;
+  public fetchErrors = 0;
+  public emptyKeys = 0;
+  public kidMisses = 0;
+
+  private readonly url: string;
+  private readonly host: string;
+  private readonly allowedHosts: ReadonlySet<string>;
+  private readonly refreshIntervalMs: number;
+  private readonly staleMaxAgeMs: number;
+  private readonly fetchTimeoutMs: number;
+  private readonly jitterMs: number;
+  private readonly missRefreshCooldownMs: number;
+  private readonly pinnedKeysByKid: Record<string, string>;
+  private readonly fetchFn: NonNullable<RemoteJWKSFetcherOptions["fetchFn"]>;
+  private readonly resolveFn: NonNullable<RemoteJWKSFetcherOptions["resolveFn"]>;
+  private readonly nowFn: () => number;
+
+  private readonly keys = new Map<string, string>();
+  private lastFreshAt: number | undefined;
+  private lastMissRefreshAt = Number.NEGATIVE_INFINITY;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
+
+  constructor(options: RemoteJWKSFetcherOptions) {
+    const parsed = new URL(options.jwksUrl);
+    if (parsed.protocol !== "https:" || parsed.hostname.length === 0) {
+      throw new Error(
+        `JWKS URL must be https with a hostname (threat S-1/S-2); got '${options.jwksUrl}'.`
+      );
+    }
+    this.url = options.jwksUrl;
+    this.host = parsed.hostname;
+    this.allowedHosts = new Set(options.allowedHosts ?? [this.host]);
+    if (!this.allowedHosts.has(this.host)) {
+      throw new Error(`JWKS host '${this.host}' is not in allowedHosts.`);
+    }
+    this.refreshIntervalMs = options.refreshIntervalMs ?? 300_000;
+    this.staleMaxAgeMs = options.staleMaxAgeMs ?? 86_400_000;
+    if (this.refreshIntervalMs <= 0 || this.staleMaxAgeMs <= 0) {
+      throw new Error("refreshIntervalMs and staleMaxAgeMs must be > 0.");
+    }
+    this.fetchTimeoutMs = options.fetchTimeoutMs ?? 5_000;
+    this.jitterMs = Math.max(0, options.jitterMs ?? 30_000);
+    this.missRefreshCooldownMs = options.missRefreshCooldownMs ?? 60_000;
+    this.pinnedKeysByKid = { ...options.pinnedKeysByKid };
+    this.fetchFn = options.fetchFn ?? defaultFetch;
+    this.resolveFn = options.resolveFn ?? defaultResolve;
+    this.nowFn = options.nowFn ?? (() => Date.now());
+    if (options.autostart !== false) {
+      void this.refresh();
+      this.start();
+    }
+  }
+
+  public get state(): JWKSCacheState {
+    if (this.lastFreshAt === undefined || this.keys.size === 0) return "EMPTY";
+    const age = this.nowFn() - this.lastFreshAt;
+    if (age <= this.refreshIntervalMs) return "FRESH";
+    return age <= this.staleMaxAgeMs ? "STALE" : "EXPIRED";
+  }
+
+  /** Read path — per-request, never blocks on egress. */
+  public getPublicKey(kid: string): string | undefined {
+    const served = this.state !== "EXPIRED" ? this.keys.get(kid) : undefined;
+    if (served !== undefined) return served;
+    this.kidMisses += 1;
+    const pinned = this.pinnedKeysByKid[kid];
+    if (pinned === undefined) this.notifyKidMiss();
+    return pinned;
+  }
+
+  /** Kids the cache currently serves (fresh/stale map) plus pinned emergency keys. */
+  public currentKids(): ReadonlySet<string> {
+    const kids = this.state !== "EXPIRED" ? new Set(this.keys.keys()) : new Set<string>();
+    for (const kid of Object.keys(this.pinnedKeysByKid)) kids.add(kid);
+    return kids;
+  }
+
+  /** Background refresh path — fetch + parse + swap the live map. */
+  public async refresh(): Promise<boolean> {
+    try {
+      const ips = await this.resolveFn(this.host);
+      for (const ip of ips) {
+        if (isDeniedIp(ip)) {
+          throw new Error(
+            `JWKS host '${this.host}' resolved to denied IP ${ip} (S-2).`
+          );
+        }
+      }
+      const { status, body } = await this.fetchFn(this.url, this.fetchTimeoutMs);
+      if (status !== 200) {
+        throw new Error(`JWKS endpoint returned HTTP ${status}.`);
+      }
+      const doc: unknown = JSON.parse(Buffer.from(body).toString("utf8"));
+      if (!isPlainRecord(doc) || !Array.isArray(doc.keys)) {
+        throw new Error("JWKS document missing 'keys' array.");
+      }
+      const next = new Map<string, string>();
+      for (const rawJwk of doc.keys as unknown[]) {
+        if (!isPlainRecord(rawJwk)) continue;
+        const kid = rawJwk.kid;
+        if (typeof kid !== "string" || kid.trim().length === 0) continue;
+        const pem = jwkToPem(rawJwk);
+        if (pem !== undefined) next.set(kid.trim(), pem);
+      }
+      if (next.size === 0) {
+        this.emptyKeys += 1; // never poison the cache with an empty set
+        return false;
+      }
+      this.keys.clear();
+      for (const [kid, pem] of next) this.keys.set(kid, pem);
+      this.lastFreshAt = this.nowFn();
+      this.successfulFetches += 1;
+      return true;
+    } catch {
+      this.fetchErrors += 1;
+      return false;
+    }
+  }
+
+  /** Throttled kid-miss rescue: schedule a background refresh at most once per cooldown. */
+  public notifyKidMiss(): void {
+    const now = this.nowFn();
+    if (now - this.lastMissRefreshAt < this.missRefreshCooldownMs) return;
+    this.lastMissRefreshAt = now;
+    const t = setTimeout(() => {
+      if (!this.closed) void this.refresh();
+    }, 0);
+    (t as unknown as { unref?: () => void }).unref?.();
+  }
+
+  public start(): void {
+    const tick = (): void => {
+      if (this.closed) return;
+      const delay = this.refreshIntervalMs + Math.random() * this.jitterMs;
+      this.timer = setTimeout(() => {
+        void this.refresh().finally(() => {
+          if (!this.closed) tick();
+        });
+      }, delay);
+      (this.timer as unknown as { unref?: () => void }).unref?.();
+    };
+    tick();
+  }
+
+  public close(): void {
+    this.closed = true;
+    if (this.timer !== undefined) clearTimeout(this.timer);
   }
 }

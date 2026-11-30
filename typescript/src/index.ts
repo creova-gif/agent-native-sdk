@@ -1,6 +1,6 @@
 import { CONSOLE_CSP_POLICY, escapeHtml, renderConsoleHtml } from "./console.ts";
 import { buildFetchHandler } from "./gateway.ts";
-import { JWTVerifier } from "./jwt.ts";
+import { JWTVerifier, RemoteJWKSFetcher } from "./jwt.ts";
 import { buildLlmsTxt, buildMcpManifest, formatPrometheusMetrics } from "./manifest.ts";
 import {
   authenticateRequestHeaders, compositeTenantKey, computePayloadDiff, computeRequestFingerprint,
@@ -15,18 +15,20 @@ import type {
 
 export {
   authenticateRequestHeaders, computePayloadDiff, computeRequestFingerprint, CONSOLE_CSP_POLICY,
-  escapeHtml, JWTVerifier, normalizeOrgId, redactSensitiveData, renderConsoleHtml,
+  escapeHtml, JWTVerifier, normalizeOrgId, redactSensitiveData, RemoteJWKSFetcher,
+  renderConsoleHtml,
   resolveGatewayMode, TenantRateLimiter,
 };
 
 export type {
   ActionDefinition, ActiveApprovalSummary, AgentErrorResponse, AuthResult, ConsoleRenderOptions,
   DryRunPreview, ExecuteErrorStatus, ExecuteHeaders, ExecuteResult, FieldErrorHint, GatewayMode,
-  HttpMethod, JWTAlgorithm, JWTAuthOptions, JWTAuthResult, JWTVerificationResult,
+  HttpMethod, JWKKeySource, JWKSCacheState, JWTAlgorithm, JWTAuthOptions, JWTAuthResult,
+  JWTVerificationResult,
   MCPDiagnosticsResponse, MCPHealthResponse, MCPToolAnnotations, MCPToolDefinition,
   MCPToolsManifest, PayloadDiff, PayloadFieldChange, RateLimitDecision, RateLimitMetadata,
-  RedactedExecutionRecord, RegistryOptions, RollbackPreview, RollbackPreviewStep, RollbackResult,
-  TenantRateLimiterOptions,
+  RedactedExecutionRecord, RegistryOptions, RemoteJWKSFetcherOptions, RollbackPreview,
+  RollbackPreviewStep, RollbackResult, TenantRateLimiterOptions,
 } from "./types.ts";
 
 class ActionTimeoutError extends Error {

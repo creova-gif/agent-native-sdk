@@ -183,18 +183,48 @@ export interface TenantRateLimiterOptions {
   nowFn?: () => number;
 }
 
-export type JWTAlgorithm = "HS256" | "RS256";
+export type JWTAlgorithm = "HS256" | "RS256" | "ES256";
+
+/** Live kid→PEM key source (e.g. RemoteJWKSFetcher.keyView). Read per request; never fetches. */
+export interface JWKKeySource {
+  get(kid: string): string | undefined;
+}
+
+/** JWKS rotation-cache lifecycle: EMPTY → FRESH → STALE → EXPIRED (drives fail modes). */
+export type JWKSCacheState = "EMPTY" | "FRESH" | "STALE" | "EXPIRED";
 
 export interface JWTAuthOptions {
   secret?: string;
   secretsByKid?: Record<string, string>;
-  publicKeysByKid?: Record<string, string>;
+  publicKeysByKid?: Record<string, string> | ReadonlyMap<string, string> | JWKKeySource;
   issuer?: string;
   audience?: string;
   orgClaim?: string;
   clockSkewSeconds?: number;
   allowedAlgorithms?: ReadonlyArray<JWTAlgorithm>;
   nowFn?: () => number;
+}
+
+export interface RemoteJWKSFetcherOptions {
+  jwksUrl: string;
+  /** Host allowlist for the JWKS URL (defaults to the URL's own host). */
+  allowedHosts?: ReadonlyArray<string>;
+  refreshIntervalMs?: number;
+  /** How long a stale key map keeps serving before verification fails closed. */
+  staleMaxAgeMs?: number;
+  fetchTimeoutMs?: number;
+  jitterMs?: number;
+  /** Minimum interval between kid-miss-triggered background refreshes. */
+  missRefreshCooldownMs?: number;
+  /** Emergency keys that always resolve, even when the JWKS map is expired. */
+  pinnedKeysByKid?: Record<string, string>;
+  fetchFn?: (
+    url: string,
+    timeoutMs: number
+  ) => Promise<{ status: number; body: Uint8Array }>;
+  resolveFn?: (host: string) => Promise<ReadonlyArray<string>>;
+  nowFn?: () => number;
+  autostart?: boolean;
 }
 
 export type JWTVerificationResult =
