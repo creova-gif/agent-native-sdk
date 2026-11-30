@@ -10,6 +10,7 @@ from agent_native_sdk.errors import (
     build_example_payload_from_schema,
     build_validation_error_response,
 )
+from agent_native_sdk.jwks import JWKSFetchMetrics, RemoteJWKSFetcher
 from agent_native_sdk.jwt_auth import JWTVerifier
 from agent_native_sdk.models import (
     ActionSpec,
@@ -65,6 +66,7 @@ __all__ = [
     "GatewayMode",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",
+    "JWKSFetchMetrics",
     "JWTVerifier",
     "MCPDiagnosticsResponse",
     "MCPHealthResponse",
@@ -75,6 +77,7 @@ __all__ = [
     "PostgresIdempotencyStore",
     "RateLimitDecision",
     "RedisIdempotencyStore",
+    "RemoteJWKSFetcher",
     "ReservationOutcome",
     "RollbackPreview",
     "RollbackPreviewStep",

@@ -15,6 +15,7 @@ _decorators = importlib.import_module("agent_native_sdk.decorators")
 _diff = importlib.import_module("agent_native_sdk.diff")
 _distributed_stores = importlib.import_module("agent_native_sdk.distributed_stores")
 _errors = importlib.import_module("agent_native_sdk.errors")
+_jwks = importlib.import_module("agent_native_sdk.jwks")
 _jwt_auth = importlib.import_module("agent_native_sdk.jwt_auth")
 _models = importlib.import_module("agent_native_sdk.models")
 _openapi = importlib.import_module("agent_native_sdk.openapi")
@@ -37,6 +38,7 @@ FieldErrorHint = _models.FieldErrorHint
 GatewayMode = _security.GatewayMode
 IdempotencyStore = _store.IdempotencyStore
 InMemoryIdempotencyStore = _store.InMemoryIdempotencyStore
+JWKSFetchMetrics = _jwks.JWKSFetchMetrics
 JWTVerifier = _jwt_auth.JWTVerifier
 MCPDiagnosticsResponse = _models.MCPDiagnosticsResponse
 MCPHealthResponse = _models.MCPHealthResponse
@@ -47,6 +49,7 @@ MCPToolsManifest = _models.MCPToolsManifest
 PostgresIdempotencyStore = _distributed_stores.PostgresIdempotencyStore
 RateLimitDecision = _security.RateLimitDecision
 RedisIdempotencyStore = _distributed_stores.RedisIdempotencyStore
+RemoteJWKSFetcher = _jwks.RemoteJWKSFetcher
 ReservationOutcome = _store.ReservationOutcome
 RollbackPreview = _models.RollbackPreview
 RollbackPreviewStep = _models.RollbackPreviewStep
@@ -79,6 +82,7 @@ __all__ = [
     "GatewayMode",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",
+    "JWKSFetchMetrics",
     "JWTVerifier",
     "MCPDiagnosticsResponse",
     "MCPHealthResponse",
@@ -89,6 +93,7 @@ __all__ = [
     "PostgresIdempotencyStore",
     "RateLimitDecision",
     "RedisIdempotencyStore",
+    "RemoteJWKSFetcher",
     "ReservationOutcome",
     "RollbackPreview",
     "RollbackPreviewStep",

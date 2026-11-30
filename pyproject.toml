@@ -35,6 +35,9 @@ Security = "https://github.com/justinmafie/agent-native-sdk/blob/main/SECURITY.m
 Changelog = "https://github.com/justinmafie/agent-native-sdk/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+crypto = [
+    "cryptography>=43.0",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-cov>=5.0.0",

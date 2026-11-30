@@ -78,6 +78,63 @@ def _secret_to_bytes(secret: str | bytes) -> bytes:
     return secret if isinstance(secret, bytes) else secret.encode("utf-8")
 
 
+_ASYMMETRIC_ALGS: Final[frozenset[str]] = frozenset({"RS256", "ES256"})
+
+
+def _cryptography_available() -> bool:
+    try:
+        import cryptography  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _verify_rs256(key: Any, signing_input: bytes, sig_bytes: bytes) -> bool:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    if not isinstance(key, rsa.RSAPublicKey):
+        return False
+    key.verify(sig_bytes, signing_input, padding.PKCS1v15(), hashes.SHA256())
+    return True
+
+
+def _verify_es256(key: Any, signing_input: bytes, sig_bytes: bytes) -> bool:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+    # JWS ES256 signatures are raw R||S; cryptography wants DER.
+    if not isinstance(key, ec.EllipticCurvePublicKey) or len(sig_bytes) != 64:
+        return False
+    r = int.from_bytes(sig_bytes[:32], "big")
+    s = int.from_bytes(sig_bytes[32:], "big")
+    key.verify(
+        utils.encode_dss_signature(r, s), signing_input, ec.ECDSA(hashes.SHA256())
+    )
+    return True
+
+
+def _verify_asymmetric_signature(
+    alg: str, pem: str | bytes, signing_input: bytes, sig_bytes: bytes
+) -> bool:
+    """Verify RS256/ES256 via the optional `cryptography` extra (`agent-native-sdk[crypto]`)."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
+
+    pem_bytes = pem.encode("utf-8") if isinstance(pem, str) else pem
+    try:
+        key = serialization.load_pem_public_key(pem_bytes)
+        if alg == "RS256":
+            return _verify_rs256(key, signing_input, sig_bytes)
+        if alg == "ES256":
+            return _verify_es256(key, signing_input, sig_bytes)
+    except InvalidSignature:
+        return False
+    except Exception:
+        return False
+    return False
+
+
 def _as_numeric_claim(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -99,12 +156,21 @@ class JWTVerifier:
 
     secrets_by_kid: Mapping[str, str | bytes] = field(default_factory=dict)
     secret: str | bytes | None = None
+    public_keys_by_kid: Mapping[str, str | bytes] = field(default_factory=dict)
     issuer: str | None = None
     audience: str | None = None
     org_claim: str = "org_id"
     clock_skew_seconds: float = 30.0
     allowed_algorithms: frozenset[str] = frozenset({"HS256"})
     custom_signature_verifier: Callable[[str, bytes, bytes, dict[str, Any]], bool] | None = None
+
+    def __post_init__(self) -> None:
+        if self.public_keys_by_kid and not _cryptography_available():
+            raise ImportError(
+                "Asymmetric JWT verification (RS256/ES256, public_keys_by_kid, JWKS) "
+                "requires the optional 'cryptography' dependency: "
+                "pip install 'agent-native-sdk[crypto]'"
+            )
 
     def _validate_algorithm(self, header: dict[str, Any]) -> str:
         alg = header.get("alg")
@@ -128,6 +194,20 @@ class JWTVerifier:
             return _secret_to_bytes(self.secret)
         return None
 
+    def _resolve_public_key(self, header: dict[str, Any]) -> str | bytes | None:
+        kid = header.get("kid")
+        if not isinstance(kid, str) or not kid.strip():
+            return None
+        return self.public_keys_by_kid.get(kid.strip())
+
+    def _verify_asymmetric_path(
+        self, alg: str, signing_input: bytes, sig_bytes: bytes, header: dict[str, Any]
+    ) -> bool:
+        pem = self._resolve_public_key(header)
+        return pem is not None and _verify_asymmetric_signature(
+            alg, pem, signing_input, sig_bytes
+        )
+
     def _verify_hs256_or_custom(
         self,
         alg: str,
@@ -140,6 +220,10 @@ class JWTVerifier:
             if key_bytes is not None:
                 expected = hmac.new(key_bytes, signing_input, hashlib.sha256).digest()
                 return hmac.compare_digest(sig_bytes, expected)
+        if alg in _ASYMMETRIC_ALGS and self._verify_asymmetric_path(
+            alg, signing_input, sig_bytes, header
+        ):
+            return True
         if self.custom_signature_verifier is not None:
             return bool(self.custom_signature_verifier(alg, signing_input, sig_bytes, header))
         return False
