@@ -4,6 +4,16 @@ All notable changes to `AgentNativeSDK` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Optional remote OIDC JWKS fetcher `RemoteJWKSFetcher` (`src/agent_native_sdk/jwks.py` in Python; `typescript/src/jwt.ts` in TypeScript) with a background-refreshing key-rotation cache: HTTPS-only trust configuration with host allowlist, DNS resolve-check SSRF guard denying loopback/link-local/private/reserved/multicast ranges, no redirect following, bounded TTL refresh with jitter, stale-while-error retention that never poisons the cache on empty or malformed documents, `stale_max_age_seconds` fail-closed expiry, and `jwks_fetch_errors` / `jwks_empty_keys` observable counters. A `kid` miss never triggers a synchronous in-request fetch — the cache is consulted read-only and schedules a throttled background refresh; unknown `kid` values fail closed unless present in `pinned_keys_by_kid`.
+- Optional `agent-native-sdk[crypto]` extra (`cryptography>=43.0`) enabling built-in `RS256` and `ES256` verification on Python `JWTVerifier` via `public_keys_by_kid`, including JWK→PEM conversion in the JWKS fetcher, plus `ES256` support in the TypeScript verifier for cross-runtime parity. The zero-dependency stdlib path (HS256 + `custom_signature_verifier`) remains unchanged for installs without the extra.
+- Live key-source seams feeding the fetcher into both verifiers: `JWTVerifier(public_keys_by_kid=fetcher.key_view)` on Python and `JWKKeySource` (`keyView`) accepted alongside `Record`/`ReadonlyMap` on TypeScript `publicKeysByKid`, so miss-tracking, pinned-key fallback, and expiry logic stay inside each verifier.
+
+### Security
+- Mitigated JWKS endpoint trust-boundary abuse: fetch URL is deploy-time configuration (never per-request input), restricted to HTTPS with an explicit host allowlist, redirects are never followed, and resolved addresses are denied when loopback/link-local/private/reserved/multicast/unspecified (threat rows S-1/S-2).
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

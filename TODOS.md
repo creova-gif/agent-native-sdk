@@ -13,7 +13,7 @@ Deferred Phase 3 engineering items tracked after `v0.4.0` (`ADR-005`).
 - **Priority:** P2
 - **Depends on:** `docs/designs/control-plane-ui-spec.md`, `GET /mcp/metrics`, `RollbackPreview` endpoints, and `PostgresIdempotencyStore`.
 
-## Async Native Store Wrappers & Remote OIDC Discovery
+## Async Native Store Wrappers
 
 ### Optional `asyncpg` / `redis.asyncio` Store Wrappers
 
@@ -23,12 +23,3 @@ Deferred Phase 3 engineering items tracked after `v0.4.0` (`ADR-005`).
 - **Effort:** S (human: ~1 day / AI: ~25 min)
 - **Priority:** P3
 - **Depends on:** `src/agent_native_sdk/distributed_stores.py` (`ADR-005`).
-
-### Optional Remote JWKS HTTP Auto-Fetcher with Key-Rotation Cache
-
-- **What:** Add an optional remote OIDC JWKS fetcher (`jwks_url`, bounded TTL refresh, circuit-breaker stale-while-error cache) feeding `JWTAuthOptions.publicKeysByKid` (TS, exists) and a new `JWTVerifier.public_keys_by_kid` on Python. Python prerequisite (D15, ceo-review 2026-11-28): an optional `agent-native-sdk[crypto]` extra adds RS256/ES256 via `cryptography` — the stdlib verifier is HS256 + `custom_signature_verifier` only, so JWKS on Python requires the extra.
-- **Why:** `v0.4.0` ships offline zero-dependency `JWTVerifier` supporting `HS256` + pinned `kid` rotation maps on both runtimes, built-in `RS256` on TS only, and custom-verifier escape hatches on both; a JWKS fetcher automates unannounced upstream IdP key rotations without redeploying environment secrets.
-- **Context:** Plugs directly into `JWTVerifier` in `src/agent_native_sdk/jwt_auth.py` and `typescript/src/jwt.ts` (`ADR-005`).
-- **Effort:** S (human: ~1 day / AI: ~25 min)
-- **Priority:** P3
-- **Depends on:** `src/agent_native_sdk/jwt_auth.py` and `typescript/src/jwt.ts` (`ADR-005`).
