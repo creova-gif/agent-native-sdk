@@ -32,9 +32,7 @@ def sign_hs256_jwt(
     header = {"alg": "HS256", "typ": "JWT", **(header_overrides or {})}
     h_seg = _b64url_json(header)
     p_seg = _b64url_json(payload)
-    sig = hmac.new(
-        secret.encode("utf-8"), f"{h_seg}.{p_seg}".encode(), hashlib.sha256
-    ).digest()
+    sig = hmac.new(secret.encode("utf-8"), f"{h_seg}.{p_seg}".encode(), hashlib.sha256).digest()
     return f"{h_seg}.{p_seg}.{base64.urlsafe_b64encode(sig).rstrip(b'=').decode('ascii')}"
 
 
@@ -191,14 +189,10 @@ def test_kid_rotation_selects_correct_secret() -> None:
         secrets_by_kid={"k_rot_1": "sec_1", "k_rot_2": "sec_2"},
         org_claim="tenant_id",
     )
-    rotated = sign_hs256_jwt(
-        {"tenant_id": "tenant_rotated", "exp": now + 120}, "sec_2", {"kid": "k_rot_2"}
-    )
+    rotated = sign_hs256_jwt({"tenant_id": "tenant_rotated", "exp": now + 120}, "sec_2", {"kid": "k_rot_2"})
     assert verifier.extract_org_id(rotated) == "tenant_rotated"
 
-    wrong_kid_secret = sign_hs256_jwt(
-        {"tenant_id": "tenant_rotated", "exp": now + 120}, "sec_1", {"kid": "k_rot_2"}
-    )
+    wrong_kid_secret = sign_hs256_jwt({"tenant_id": "tenant_rotated", "exp": now + 120}, "sec_1", {"kid": "k_rot_2"})
     _expect_error(verifier, wrong_kid_secret, 401, "INVALID_AUTH_TOKEN")
 
 
@@ -226,16 +220,12 @@ def test_no_kid_falls_back_to_default_entry_then_secret() -> None:
     token = sign_hs256_jwt({"tenant_id": "t", "exp": now + 120}, "d_sec")
     assert via_default_entry.extract_org_id(token) == "t"
 
-    via_secret_fallback = JWTVerifier(
-        secrets_by_kid={"k_rot_1": "sec_1"}, secret="fallback_sec", org_claim="tenant_id"
-    )
+    via_secret_fallback = JWTVerifier(secrets_by_kid={"k_rot_1": "sec_1"}, secret="fallback_sec", org_claim="tenant_id")
     token2 = sign_hs256_jwt({"tenant_id": "t2", "exp": now + 120}, "fallback_sec")
     assert via_secret_fallback.extract_org_id(token2) == "t2"
 
     kid_default_fallback = JWTVerifier(secret="fallback_sec", org_claim="tenant_id")
-    token3 = sign_hs256_jwt(
-        {"tenant_id": "t3", "exp": now + 120}, "fallback_sec", {"kid": "default"}
-    )
+    token3 = sign_hs256_jwt({"tenant_id": "t3", "exp": now + 120}, "fallback_sec", {"kid": "default"})
     assert kid_default_fallback.extract_org_id(token3) == "t3"
 
 

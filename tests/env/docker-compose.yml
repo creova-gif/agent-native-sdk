@@ -1,0 +1,29 @@
+# T5 live-store lane services (tests/env/test_live_stores.py).
+# Usage: docker compose -f tests/env/docker-compose.yml up -d
+# Then:  AGENT_SDK_TEST_PG_DSN=postgresql://agent_sdk:agent_sdk@localhost:5432/agent_sdk \
+#        AGENT_SDK_TEST_REDIS_URL=redis://localhost:6380/0 \
+#        pytest tests/env/test_live_stores.py
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agent_sdk
+      POSTGRES_PASSWORD: agent_sdk
+      POSTGRES_DB: agent_sdk
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_sdk -d agent_sdk"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

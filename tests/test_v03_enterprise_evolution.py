@@ -96,22 +96,28 @@ def test_idempotency_store_protocol_conformance_sqlite_and_inmemory(backend_kind
         require_dry_run=True,
     )
     assert res2.state == "RESERVED"
-    assert store.commit_execution(
-        org_id="org_p",
-        idempotency_key="idem_p1",
-        lease_token="stale_wrong_lease",
-        pre_state_snapshot={"prior_qty": 0},
-        status_code=200,
-        response_body={"ok": True},
-    ) is False
-    assert store.commit_execution(
-        org_id="org_p",
-        idempotency_key="idem_p1",
-        lease_token=res2.lease_token,
-        pre_state_snapshot={"prior_qty": 0},
-        status_code=200,
-        response_body={"ok": True},
-    ) is True
+    assert (
+        store.commit_execution(
+            org_id="org_p",
+            idempotency_key="idem_p1",
+            lease_token="stale_wrong_lease",
+            pre_state_snapshot={"prior_qty": 0},
+            status_code=200,
+            response_body={"ok": True},
+        )
+        is False
+    )
+    assert (
+        store.commit_execution(
+            org_id="org_p",
+            idempotency_key="idem_p1",
+            lease_token=res2.lease_token,
+            pre_state_snapshot={"prior_qty": 0},
+            status_code=200,
+            response_body={"ok": True},
+        )
+        is True
+    )
 
     inventory: dict[str, int] = {"SKU-MEM": 10}
     app = FastAPI()

@@ -15,6 +15,12 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+
+# Crypto lane: the whole file needs key material; in a no-extra environment it
+# skips cleanly (T5 lane a) while transport-only coverage lives in CI's
+# .[dev,crypto] install.
+pytest.importorskip("cryptography")
+
 from cryptography.hazmat.primitives import hashes as c_hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 
@@ -65,15 +71,11 @@ def _sign_rs256(payload: dict[str, Any], private_key: rsa.RSAPrivateKey, kid: st
     header = {"alg": "RS256", "typ": "JWT", "kid": kid}
     h_seg = _b64url(json.dumps(header).encode())
     p_seg = _b64url(json.dumps(payload).encode())
-    sig = private_key.sign(
-        f"{h_seg}.{p_seg}".encode(), padding.PKCS1v15(), c_hashes.SHA256()
-    )
+    sig = private_key.sign(f"{h_seg}.{p_seg}".encode(), padding.PKCS1v15(), c_hashes.SHA256())
     return f"{h_seg}.{p_seg}.{_b64url(sig)}"
 
 
-def _sign_es256(
-    payload: dict[str, Any], private_key: ec.EllipticCurvePrivateKey, kid: str
-) -> str:
+def _sign_es256(payload: dict[str, Any], private_key: ec.EllipticCurvePrivateKey, kid: str) -> str:
     header = {"alg": "ES256", "typ": "JWT", "kid": kid}
     h_seg = _b64url(json.dumps(header).encode())
     p_seg = _b64url(json.dumps(payload).encode())
@@ -155,9 +157,8 @@ def test_es256_jwk_round_trip() -> None:
 
 def test_empty_key_set_keeps_prior_map(rsa_pair: tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey]) -> None:
     priv, pub = rsa_pair
-    responses = iter(
-        [(200, _jwks_body([_rsa_jwk(pub, "k1")])), (200, _jwks_body([]))]
-    )
+    responses = iter([(200, _jwks_body([_rsa_jwk(pub, "k1")])), (200, _jwks_body([]))])
+
     def transport(url: str, t: float) -> tuple[int, bytes]:
         return next(responses)
 
@@ -213,6 +214,7 @@ def test_https_only_and_host_allowlist_enforced() -> None:
     with pytest.raises(ValueError, match="https"):
         RemoteJWKSFetcher("http://idp.example.com/jwks.json", autostart=False)
     with pytest.raises(ValueError, match="allowed_hosts"):
+
         def ok_transport(url: str, t: float) -> tuple[int, bytes]:
             return (200, b"{}")
 
@@ -281,14 +283,15 @@ def test_full_verifier_fail_closed_on_unknown_kid_after_expiry(
 
     def transport(url: str, t: float) -> tuple[int, bytes]:
         return (200, _jwks_body([_rsa_jwk(pub, "k1")]))
+
     fetcher = _make_fetcher(
-        transport=transport, clock=clock, refresh_interval_seconds=100.0,
+        transport=transport,
+        clock=clock,
+        refresh_interval_seconds=100.0,
         stale_max_age_seconds=300.0,
     )
     assert fetcher.refresh() is True
-    verifier = JWTVerifier(
-        public_keys_by_kid=fetcher.key_view, allowed_algorithms=frozenset({"RS256"})
-    )
+    verifier = JWTVerifier(public_keys_by_kid=fetcher.key_view, allowed_algorithms=frozenset({"RS256"}))
     token = _sign_rs256({"org_id": "o", "exp": time.time() + 300}, priv, "k1")
     assert verifier.extract_org_id(token) == "o"
 
@@ -300,6 +303,7 @@ def test_full_verifier_fail_closed_on_unknown_kid_after_expiry(
 
 def test_notify_kid_miss_throttled() -> None:
     clock_state = {"now": 1_000.0}
+
     def empty_transport(url: str, t: float) -> tuple[int, bytes]:
         return (200, _jwks_body([]))
 
@@ -355,9 +359,7 @@ def test_oversized_body_never_replaces_good_map(
     assert fetcher.refresh() is False
     assert fetcher.metrics.response_too_large == 1
     token = _sign_rs256({"org_id": "o", "exp": time.time() + 300}, priv, "k1")
-    verifier = JWTVerifier(
-        public_keys_by_kid=fetcher.key_view, allowed_algorithms=frozenset({"RS256"})
-    )
+    verifier = JWTVerifier(public_keys_by_kid=fetcher.key_view, allowed_algorithms=frozenset({"RS256"}))
     assert verifier.extract_org_id(token) == "o"
 
 

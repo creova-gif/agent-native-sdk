@@ -37,4 +37,4 @@ def test_invalid_duration_rejected() -> None:
     with pytest.raises(ValueError, match="must be > 0"):
         AgentNativeSDK(app_name="Dur", in_flight_ttl_seconds="0s")
     with pytest.raises(ValueError, match="must be a positive duration"):
-        AgentNativeSDK(app_name="Dur", action_timeout_seconds=True)  # type: ignore[arg-type]
+        AgentNativeSDK(app_name="Dur", action_timeout_seconds=True)

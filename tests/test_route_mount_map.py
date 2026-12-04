@@ -56,9 +56,7 @@ def test_mount_registers_exactly_the_14_sdk_routes() -> None:
 def test_agent_middleware_is_outermost_and_exception_handlers_registered() -> None:
     app = FastAPI()
 
-    async def _host_marker(
-        request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
+    async def _host_marker(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         return await call_next(request)
 
     app.middleware("http")(_host_marker)
