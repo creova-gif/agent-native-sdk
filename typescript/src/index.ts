@@ -9,7 +9,7 @@ import {
 import type {
   ActionDefinition, ActiveApprovalSummary, AgentErrorResponse, DryRunPreview, ExecuteHeaders,
   ExecuteResult, GatewayMode, MCPDiagnosticsResponse, MCPHealthResponse, MCPToolsManifest,
-  RateLimitMetadata, RedactedExecutionRecord, ReversibilityClass, RegistryOptions, RollbackPreview,
+  RateLimitMetadata, RedactedExecutionRecord, RecordRangePage, ReversibilityClass, RegistryOptions, RollbackPreview,
   RollbackPreviewStep, RollbackResult, RollbackStepError, StoredApproval, StoredRecord,
 } from "./types.ts";
 
@@ -270,6 +270,7 @@ export class AgentNativeTSRegistry {
   private readonly approvals = new Map<string, StoredApproval>();
   private readonly diagnostics = new Map<string, MCPDiagnosticsResponse>();
   private readonly pendingFailures = new Map<string, boolean>();
+  private recordSeqCounter = 0;
 
   constructor(options: RegistryOptions) {
     this.startedAtMs = Date.now();
@@ -710,6 +711,7 @@ export class AgentNativeTSRegistry {
             output,
             rolledBack: false,
             createdAt: new Date().toISOString(),
+            recordSeq: this._nextRecordSeq(),
           },
           this.maxRecords
         );
@@ -788,12 +790,34 @@ export class AgentNativeTSRegistry {
         rolledBack: rec.rolledBack,
         reversible: Boolean(action?.rollback) && !rec.rolledBack,
         createdAt: rec.createdAt,
+        recordSeq: rec.recordSeq,
       };
       if (rec.transactionId !== undefined) {
         item.transactionId = rec.transactionId;
       }
       return item;
     });
+  }
+
+  private _nextRecordSeq(): number {
+    this.recordSeqCounter += 1;
+    return this.recordSeqCounter;
+  }
+
+  iterRecordsRange(
+    orgId: string | undefined,
+    seqLo: number,
+    seqHi: number,
+    limit = 500
+  ): RecordRangePage {
+    const normalizedOrg = normalizeOrgId(orgId);
+    const clamped = Math.max(1, Math.min(limit, 5000));
+    const matched = Array.from(this.records.values())
+      .filter((rec) => rec.orgId === normalizedOrg && rec.recordSeq >= seqLo && rec.recordSeq <= seqHi)
+      .sort((a, b) => a.recordSeq - b.recordSeq)
+      .slice(0, clamped);
+    const nextSinceSeq = matched.length > 0 ? matched[matched.length - 1].recordSeq + 1 : seqLo;
+    return { records: matched, nextSinceSeq, gaps: [] };
   }
 
   listApprovals(orgId?: string): ActiveApprovalSummary[] {

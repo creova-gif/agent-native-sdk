@@ -61,6 +61,7 @@ CREATE TABLE {clause} {table_name} (
 
 _RECORD_SELECT_SQL: Final[str] = """
 SELECT
+    seq,
     org_id,
     idempotency_key,
     transaction_id,
@@ -115,6 +116,22 @@ class StoredIdempotencyRecord:
     response_media_type: str = "application/json"
     response_headers: list[tuple[str, str]] = field(default_factory=list)
     response_raw_bytes: bytes | None = None
+    record_seq: int = 0
+
+
+@dataclass(slots=True)
+class RecordRangePage:
+    """Page of records within a sequence range for audit export / pull sync.
+
+    ``next_since_seq`` is the value to pass as ``seq_lo`` for the next page
+    (last returned ``record_seq + 1``, or ``seq_lo`` when the page is empty).
+    ``gaps`` lists sequence numbers in ``[seq_lo, seq_hi]`` that have no
+    record for this org (e.g. TTL-expired keys on Redis); capped at 4096.
+    """
+
+    records: list[StoredIdempotencyRecord]
+    next_since_seq: int
+    gaps: list[int]
 
 
 @dataclass(slots=True)
@@ -208,6 +225,15 @@ class IdempotencyStore(Protocol):
     ) -> None: ...
 
     def get(self, idempotency_key: str, *, org_id: str = "default") -> StoredIdempotencyRecord | None: ...
+
+    def iter_records_range(
+        self,
+        org_id: str,
+        seq_lo: int,
+        seq_hi: int,
+        *,
+        limit: int = 500,
+    ) -> RecordRangePage: ...
 
     def get_transaction_records(
         self,
@@ -1014,6 +1040,24 @@ class SQLiteIdempotencyStore:
         with self._lock:
             return self._get_unlocked(org, idempotency_key)
 
+    def iter_records_range(
+        self,
+        org_id: str,
+        seq_lo: int,
+        seq_hi: int,
+        *,
+        limit: int = 500,
+    ) -> RecordRangePage:
+        org = normalize_org_id(org_id)
+        clamped = max(1, min(limit, 5000))
+        with self._lock:
+            records = self._fetch_records(
+                "WHERE org_id = ? AND seq BETWEEN ? AND ? ORDER BY seq ASC LIMIT ?",
+                (org, seq_lo, seq_hi, clamped),
+            )
+        next_seq = records[-1].record_seq + 1 if records else seq_lo
+        return RecordRangePage(records=records, next_since_seq=next_seq, gaps=[])
+
     def get_transaction_records(
         self,
         transaction_id: str,
@@ -1174,6 +1218,11 @@ class SQLiteIdempotencyStore:
                 now,
             ),
         )
+        seq_row = self._conn.execute(
+            "SELECT seq FROM agent_idempotency_records WHERE org_id = ? AND idempotency_key = ?",
+            (org, idempotency_key),
+        ).fetchone()
+        record_seq = int(seq_row[0]) if seq_row is not None else 0
         return StoredIdempotencyRecord(
             idempotency_key=idempotency_key,
             transaction_id=transaction_id,
@@ -1194,6 +1243,7 @@ class SQLiteIdempotencyStore:
             response_media_type=response_media_type,
             response_headers=headers_list,
             response_raw_bytes=response_raw_bytes,
+            record_seq=record_seq,
         )
 
     def mark_rolled_back(self, idempotency_key: str, org_id: str = "default") -> None:
@@ -1266,6 +1316,7 @@ class SQLiteIdempotencyStore:
             response_media_type=str(row["response_media_type"]),
             response_headers=_decode_headers(str(row["response_headers_json"])),
             response_raw_bytes=_decode_raw_bytes(row["response_raw_b64"]),
+            record_seq=int(row["seq"]),
         )
 
 
@@ -1432,6 +1483,7 @@ class InMemoryIdempotencyStore:
             status="IN_FLIGHT",
             expires_at=now + self._in_flight_ttl,
             lease_token=token,
+            record_seq=seq,
         )
         _put_bounded_fifo(self._records, (org, idempotency_key), (seq, rec), self._max_records)
         return token
@@ -1662,6 +1714,27 @@ class InMemoryIdempotencyStore:
             pair = self._records.get((org, idempotency_key))
             return _clone_record(pair[1]) if pair is not None else None
 
+    def iter_records_range(
+        self,
+        org_id: str,
+        seq_lo: int,
+        seq_hi: int,
+        *,
+        limit: int = 500,
+    ) -> RecordRangePage:
+        org = normalize_org_id(org_id)
+        clamped = max(1, min(limit, 5000))
+        with self._lock:
+            matched = [
+                pair
+                for pair in self._records.values()
+                if pair[1].org_id == org and seq_lo <= pair[0] <= seq_hi
+            ]
+            matched.sort(key=lambda item: item[0])
+            records = [_clone_record(pair[1]) for pair in matched[:clamped]]
+        next_seq = records[-1].record_seq + 1 if records else seq_lo
+        return RecordRangePage(records=records, next_since_seq=next_seq, gaps=[])
+
     def _sorted_org_records_lifo(self, org: str) -> list[StoredIdempotencyRecord]:
         matched = [pair for pair in self._records.values() if pair[1].org_id == org]
         matched.sort(key=lambda item: item[0], reverse=True)
@@ -1728,30 +1801,31 @@ class InMemoryIdempotencyStore:
     ) -> StoredIdempotencyRecord:
         org = normalize_org_id(org_id)
         now = time.time()
-        rec = StoredIdempotencyRecord(
-            idempotency_key=idempotency_key,
-            transaction_id=transaction_id,
-            action_name=action_name,
-            method=method.upper(),
-            path=path,
-            request_fingerprint=request_fingerprint,
-            request_payload=copy.deepcopy(request_payload),
-            pre_state_snapshot=copy.deepcopy(pre_state_snapshot),
-            status_code=status_code,
-            response_body=copy.deepcopy(response_body),
-            rolled_back=False,
-            created_at=now,
-            org_id=org,
-            status="COMMITTED",
-            expires_at=None,
-            lease_token=None,
-            response_media_type=response_media_type,
-            response_headers=list(response_headers) if response_headers else [],
-            response_raw_bytes=response_raw_bytes,
-        )
         with self._lock:
             existing = self._records.get((org, idempotency_key))
             seq = existing[0] if existing is not None else self._next_seq()
+            rec = StoredIdempotencyRecord(
+                idempotency_key=idempotency_key,
+                transaction_id=transaction_id,
+                action_name=action_name,
+                method=method.upper(),
+                path=path,
+                request_fingerprint=request_fingerprint,
+                request_payload=copy.deepcopy(request_payload),
+                pre_state_snapshot=copy.deepcopy(pre_state_snapshot),
+                status_code=status_code,
+                response_body=copy.deepcopy(response_body),
+                rolled_back=False,
+                created_at=now,
+                org_id=org,
+                status="COMMITTED",
+                expires_at=None,
+                lease_token=None,
+                response_media_type=response_media_type,
+                response_headers=list(response_headers) if response_headers else [],
+                response_raw_bytes=response_raw_bytes,
+                record_seq=seq,
+            )
             _put_bounded_fifo(self._records, (org, idempotency_key), (seq, rec), self._max_records)
             return _clone_record(rec)
 

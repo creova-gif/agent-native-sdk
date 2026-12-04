@@ -79,6 +79,13 @@ def _exercise_contract(store: IdempotencyStore) -> None:
     assert record.actor_sub == "env-agent"
     assert record.actor_act == "env-delegate"
 
+    # T4 range-read contract: record_seq populated + iter_records_range paging.
+    assert record.record_seq > 0
+    range_page = store.iter_records_range(org, record.record_seq, record.record_seq + 10)
+    assert any(r.idempotency_key == key for r in range_page.records)
+    assert range_page.next_since_seq > record.record_seq
+    assert isinstance(range_page.gaps, list)
+
     lifo = store.list_active_records_lifo(org_id=org)
     assert any(r.idempotency_key == key for r in lifo)
 

@@ -13,6 +13,7 @@ from typing import Any, Final, Protocol, runtime_checkable
 
 from agent_native_sdk.models import normalize_org_id
 from agent_native_sdk.store import (
+    RecordRangePage,
     ReservationOutcome,
     ReservationState,
     StoredIdempotencyRecord,
@@ -28,6 +29,7 @@ from agent_native_sdk.store import (
 )
 
 _PG_RECORD_COLUMNS: Final[tuple[str, ...]] = (
+    "seq",
     "org_id",
     "idempotency_key",
     "transaction_id",
@@ -95,6 +97,7 @@ CREATE TABLE IF NOT EXISTS agent_dry_run_approvals (
 
 _PG_RECORD_SELECT_SQL: Final[str] = """
 SELECT
+    seq,
     org_id,
     idempotency_key,
     transaction_id,
@@ -192,7 +195,9 @@ end
 
 local existing_score = redis.call("ZSCORE", KEYS[4], idem_key)
 local seq = existing_score and tonumber(existing_score) or redis.call("INCR", KEYS[3])
-redis.call("SET", KEYS[1], inflight_json, "EX", rec_ex)
+local inflight = cjson.decode(inflight_json)
+inflight.record_seq = seq
+redis.call("SET", KEYS[1], cjson.encode(inflight), "EX", rec_ex)
 redis.call("ZADD", KEYS[4], seq, idem_key)
 redis.call("ZADD", KEYS[6], now, org)
 return {"RESERVED", token, claimed_exp}
@@ -279,6 +284,18 @@ if raw then
 end
 redis.call("DEL", KEYS[1])
 return 1
+"""
+
+REDIS_ITER_RANGE_LUA: Final[str] = """
+local members = redis.call("ZRANGEBYSCORE", KEYS[1], ARGV[1], ARGV[2], "WITHSCORES", "LIMIT", 0, tonumber(ARGV[3]))
+local out = {}
+for i = 1, #members, 2 do
+    local raw = redis.call("GET", ARGV[4] .. members[i])
+    if raw then
+        out[#out + 1] = members[i + 1] .. "\t" .. raw
+    end
+end
+return out
 """
 
 
@@ -382,6 +399,13 @@ def _envelope_to_record(data: Mapping[str, Any]) -> StoredIdempotencyRecord:
         actor_act=_opt_str(data.get("actor_act")),
         rollback_claim_token=_opt_str(data.get("rollback_claim_token")),
         rollback_claim_expires_at=_opt_float(data.get("rollback_claim_expires_at")),
+        record_seq=(
+            int(data["seq"])
+            if data.get("seq") is not None
+            else int(data["record_seq"])
+            if data.get("record_seq") is not None
+            else 0
+        ),
         response_media_type=str(data.get("response_media_type", "application/json")),
         response_headers=_decode_headers(str(data.get("response_headers_json", "[]"))),
         response_raw_bytes=_decode_raw_bytes(data.get("response_raw_b64")),
@@ -558,6 +582,12 @@ class PostgresIdempotencyStore:
                 "ALTER TABLE agent_idempotency_records ADD COLUMN IF NOT EXISTS rollback_claim_expires_at DOUBLE PRECISION",
             ):
                 cur.execute(ddl)
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_pg_org_seq
+                ON agent_idempotency_records (org_id, seq)
+                """
+            )
 
     def _maybe_prune_expired(self, cur: DBAPICursor, now: float) -> None:
         mono = time.monotonic()
@@ -1104,6 +1134,24 @@ class PostgresIdempotencyStore:
             (org, clamped),
         )
         return res
+
+    def iter_records_range(
+        self,
+        org_id: str,
+        seq_lo: int,
+        seq_hi: int,
+        *,
+        limit: int = 500,
+    ) -> RecordRangePage:
+        org = normalize_org_id(org_id)
+        clamped = max(1, min(limit, 5000))
+        records: list[StoredIdempotencyRecord] = self._run_tx(
+            self._fetch_records_unlocked,
+            "WHERE org_id = %s AND seq BETWEEN %s AND %s ORDER BY seq ASC LIMIT %s",
+            (org, seq_lo, seq_hi, clamped),
+        )
+        next_seq = records[-1].record_seq + 1 if records else seq_lo
+        return RecordRangePage(records=records, next_since_seq=next_seq, gaps=[])
 
     def list_active_approvals(self, org_id: str = "default") -> list[dict[str, Any]]:
         org = normalize_org_id(org_id)
@@ -1688,6 +1736,72 @@ class RedisIdempotencyStore:
         org = normalize_org_id(org_id)
         clamped = max(1, min(limit, 200))
         return self._iter_org_records_lifo(org)[:clamped]
+
+    def iter_records_range(
+        self,
+        org_id: str,
+        seq_lo: int,
+        seq_hi: int,
+        *,
+        limit: int = 500,
+    ) -> RecordRangePage:
+        org = normalize_org_id(org_id)
+        clamped = max(1, min(limit, 5000))
+        rec_prefix = f"{self._prefix}:org:{org}:rec:"
+        with self._lock:
+            raw_rows = self._client.eval(
+                REDIS_ITER_RANGE_LUA,
+                1,
+                self._records_zset_key(org),
+                str(seq_lo),
+                str(seq_hi),
+                str(clamped),
+                rec_prefix,
+            )
+            max_raw = self._client.get(self._seq_key(org))
+        records: list[StoredIdempotencyRecord] = []
+        present: set[int] = set()
+        for row in raw_rows or []:
+            text = _as_text(row)
+            seq_text, _, payload = text.partition("\t")
+            try:
+                seq_val = int(float(seq_text))
+                parsed = json.loads(payload)
+            except (ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(parsed, dict):
+                continue
+            rec = _envelope_to_record(parsed)
+            rec.record_seq = seq_val
+            records.append(rec)
+            present.add(seq_val)
+        next_seq = records[-1].record_seq + 1 if records else seq_lo
+        return RecordRangePage(
+            records=records,
+            next_since_seq=next_seq,
+            gaps=self._seq_gaps(seq_lo, seq_hi, present, _as_opt_text(max_raw)),
+        )
+
+    @staticmethod
+    def _seq_gaps(
+        seq_lo: int,
+        seq_hi: int,
+        present: set[int],
+        max_raw: str | None,
+    ) -> list[int]:
+        try:
+            max_seq = int(max_raw) if max_raw else 0
+        except ValueError:
+            max_seq = 0
+        gap_hi = min(seq_hi, max_seq)
+        in_range = sorted(s for s in present if seq_lo <= s <= gap_hi)
+        bounds = [seq_lo - 1, *in_range, gap_hi + 1]
+        gaps: list[int] = []
+        for left, right in zip(bounds, bounds[1:], strict=False):
+            gaps.extend(range(left + 1, right))
+            if len(gaps) >= 4096:
+                break
+        return gaps[:4096]
 
     def _load_active_approval(self, org: str, fp: str, now: float) -> dict[str, Any] | None:
         raw = self._client.get(self._approval_key(org, fp))

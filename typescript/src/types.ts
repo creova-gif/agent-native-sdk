@@ -183,6 +183,7 @@ export interface RedactedExecutionRecord {
   rolledBack: boolean;
   reversible: boolean;
   createdAt: string;
+  recordSeq?: number;
 }
 
 export interface ActiveApprovalSummary {
@@ -373,6 +374,13 @@ export interface StoredRecord {
   createdAt: string;
   actorSub?: string;
   actorAct?: string;
+  recordSeq: number;
+}
+
+export interface RecordRangePage {
+  records: StoredRecord[];
+  nextSinceSeq: number;
+  gaps: number[];
 }
 
 export interface StoredApproval {
