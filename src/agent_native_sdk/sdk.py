@@ -34,6 +34,12 @@ from agent_native_sdk.errors import (
     build_validation_error_response,
 )
 from agent_native_sdk.jwt_auth import JWTVerifier
+from agent_native_sdk.manifest import (
+    AuditExporter,
+    InMemoryManifestStore,
+    ManifestRegistry,
+    ManifestStore,
+)
 from agent_native_sdk.models import (
     ActionSpec,
     AgentActionError,
@@ -51,10 +57,18 @@ from agent_native_sdk.openapi import import_openapi_routes as _import_openapi_ro
 from agent_native_sdk.openapi import inspect_api_route
 from agent_native_sdk.routes.endpoints import (
     approvals_endpoint,
+    audit_export_endpoint,
+    audit_export_manifest_endpoint,
+    audit_exports_endpoint,
     console_endpoint,
     diagnostics_endpoint,
     health_endpoint,
     llms_txt_endpoint,
+    manifest_diff_endpoint,
+    manifest_get_endpoint,
+    manifest_publish_endpoint,
+    manifest_rollback_endpoint,
+    manifest_version_endpoint,
     mcp_rpc_endpoint,
     mcp_tools_endpoint,
     metrics_endpoint,
@@ -144,6 +158,7 @@ class AgentNativeSDK:
         ),
         db_path: str = ":memory:",
         store: IdempotencyStore | None = None,
+        manifest_store: ManifestStore | None = None,
         enable_global_rollback: bool = False,
         dry_run_ttl_seconds: float | str | timedelta = 900.0,
         in_flight_ttl_seconds: float | str | timedelta = 60.0,
@@ -180,6 +195,14 @@ class AgentNativeSDK:
         self.store: IdempotencyStore = _resolve_store(
             store, db_path, self.dry_run_ttl_seconds, self.in_flight_ttl_seconds
         )
+        self.manifest_store: ManifestStore = (
+            manifest_store if manifest_store is not None else InMemoryManifestStore()
+        )
+        self.manifest_registry = ManifestRegistry(
+            self.manifest_store,
+            spec_provider=lambda: self.generate_mcp_manifest().model_dump(),
+        )
+        self.audit_exporter = AuditExporter(record_store=self.store, manifest_store=self.manifest_store)
         self.telemetry = AgentTelemetry()
         self._actions: dict[str, ActionSpec] = {}
         self._static_routes: dict[tuple[str, str], ActionSpec] = {}
@@ -228,12 +251,14 @@ class AgentNativeSDK:
                 await maybe
         else:
             self.store.close()
+        self.manifest_store.close()
 
     def close(self) -> None:
-        """Synchronously close the shared RPC client and underlying store."""
+        """Synchronously close the shared RPC client and underlying stores."""
         _close_rpc_client_sync(self._rpc_client)
         self._rpc_client = None
         self.store.close()
+        self.manifest_store.close()
 
     async def _store_await(self, method: str, /, *args: Any, **kwargs: Any) -> Any:
         """Await a store call, preferring the async ``.aio`` face when configured.
@@ -354,6 +379,54 @@ class AgentNativeSDK:
             response_model=RollbackResult,
             include_in_schema=False,
         )
+        app.add_api_route(
+            "/mcp/manifests/{name}",
+            self._manifest_get_endpoint,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/manifests/{name}/versions/{version}",
+            self._manifest_version_endpoint,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/manifests/{name}/diff",
+            self._manifest_diff_endpoint,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/manifests/{name}",
+            self._manifest_publish_endpoint,
+            methods=["POST"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/manifests/{name}/rollback",
+            self._manifest_rollback_endpoint,
+            methods=["POST"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/audit/export",
+            self._audit_export_endpoint,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/audit/exports",
+            self._audit_exports_endpoint,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/mcp/audit/exports/{export_id}",
+            self._audit_export_manifest_endpoint,
+            methods=["GET"],
+            include_in_schema=False,
+        )
         self._routes_cache_valid = False
 
     def _lookup_request_spec(self, request: AnyRequest) -> ActionSpec | None:
@@ -443,6 +516,30 @@ class AgentNativeSDK:
 
     async def _rollback_all_endpoint(self, request: AnyRequest) -> Response:
         return await rollback_all_endpoint(self, request)
+
+    async def _manifest_get_endpoint(self, name: str, request: AnyRequest) -> Response:
+        return await manifest_get_endpoint(self, name, request)
+
+    async def _manifest_version_endpoint(self, name: str, version: str, request: AnyRequest) -> Response:
+        return await manifest_version_endpoint(self, name, version, request)
+
+    async def _manifest_diff_endpoint(self, name: str, request: AnyRequest) -> Response:
+        return await manifest_diff_endpoint(self, name, request)
+
+    async def _manifest_publish_endpoint(self, name: str, request: AnyRequest) -> Response:
+        return await manifest_publish_endpoint(self, name, request)
+
+    async def _manifest_rollback_endpoint(self, name: str, request: AnyRequest) -> Response:
+        return await manifest_rollback_endpoint(self, name, request)
+
+    async def _audit_export_endpoint(self, request: AnyRequest) -> Response:
+        return await audit_export_endpoint(self, request)
+
+    async def _audit_exports_endpoint(self, request: AnyRequest) -> Response:
+        return await audit_exports_endpoint(self, request)
+
+    async def _audit_export_manifest_endpoint(self, export_id: str, request: AnyRequest) -> Response:
+        return await audit_export_manifest_endpoint(self, export_id, request)
 
     @staticmethod
     def _compile_path_pattern(

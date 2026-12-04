@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from agent_native_sdk import AgentNativeSDK, agent_action, wrap_async_store
 from agent_native_sdk.async_stores import AsyncIdempotencyStore, ExecutorBackedAsyncStore
-from agent_native_sdk.store import InMemoryIdempotencyStore, IdempotencyStore
+from agent_native_sdk.store import IdempotencyStore, InMemoryIdempotencyStore
 
 ORG = "org_async"
 

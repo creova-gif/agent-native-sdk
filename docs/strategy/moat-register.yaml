@@ -24,11 +24,12 @@ moats:
     evaluation: benchmarks/run_benchmarks.py --check (10-task CRM suite, 100-req burst)
     benchmark_baseline: README "Reproducible Benchmark Results" table (v0.3.0 measurements)
     acceptance_threshold: rollback restores 100% of fixture state; 0 errors at 100-req burst
-    latest_verified_result: 120 pytest + node suites green; T3 fencing, T4 record_seq, T6 async face landed
+    latest_verified_result: 142 pytest + node suites green; T3 fencing, T4 record_seq, T6 async face, T7 manifests+export landed
     evidence: [README.md#reproducible-benchmark-results, tests/test_gateway_v2.py,
-      tests/test_record_seq_t4.py, tests/test_async_stores_t6.py, tests/test_delegation_t3.py]
+      tests/test_record_seq_t4.py, tests/test_async_stores_t6.py, tests/test_delegation_t3.py,
+      tests/test_manifest_t7.py]
     risks: [external side effects only compensatable not reversible]
-    next_milestone: T7 manifests / T8 egress outbox
+    next_milestone: T8 egress outbox
 
   - id: MOAT-P2
     name: Agent-ready error contract
@@ -95,17 +96,21 @@ moats:
     hypothesis: Operators and agents come to depend on record/approval/diagnostics
       history; exportable audit (T7) increases lock-in honestly via portability.
     capabilities: [redacted-records-console, approvals-store, diagnostics-history,
-      rollback-previews]
+      rollback-previews, versioned-tool-manifests, audit-export-jsonl-checksums]
     implementation_status: shipped
     maturity: M2
-    code_locations: [src/agent_native_sdk/console.py, src/agent_native_sdk/store.py]
-    evaluation: console/records test coverage
+    code_locations: [src/agent_native_sdk/console.py, src/agent_native_sdk/store.py,
+      src/agent_native_sdk/manifest.py]
+    evaluation: console/records + manifest/export contract tests
     benchmark_baseline: n/a
-    acceptance_threshold: records/approvals survive restart on durable stores
-    latest_verified_result: console + records endpoints tested
-    evidence: [tests/test_enterprise_security_and_console.py]
-    risks: [value compounds only with adoption; no export until T7]
-    next_milestone: T7 versioned manifests + audit export (portability preserves trust)
+    acceptance_threshold: records/approvals survive restart on durable stores;
+      export verifies offline via SHA-256 manifest recompute
+    latest_verified_result: T7 landed — manifest publish/supersede/rollback/diff +
+      org-scoped streaming export with checksum manifest + verify CLI; 24 tests green
+    evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py]
+    risks: [value compounds only with adoption; manifest store has SQLite/InMemory
+      backends only — PG/Redis manifest stores are a follow-up if demanded]
+    next_milestone: T8 egress outbox (portability + plane telemetry)
 
   - id: MOAT-D1
     name: Open reversibility contract + zero-dep self-host posture
@@ -150,19 +155,21 @@ moats:
     name: Ecosystem network effects
     category: network_effects
     objective: Shared action manifests / tool ecosystem increase value with adoption.
-    hypothesis: Versioned manifests (T7) + OpenAPI import could seed a reusable
-      action-library ecosystem.
-    capabilities: [mcp-tools-manifest, openapi-route-import]
-    implementation_status: hypothesis
-    maturity: M0
-    code_locations: [src/agent_native_sdk/openapi.py, src/agent_native_sdk/models.py]
-    evaluation: none — demand unproven
+    hypothesis: Versioned manifests (T7, shipped) + OpenAPI import could seed a
+      reusable action-library ecosystem.
+    capabilities: [mcp-tools-manifest, openapi-route-import, versioned-manifests-publish-diff-rollback]
+    implementation_status: prototype
+    maturity: M1
+    code_locations: [src/agent_native_sdk/openapi.py, src/agent_native_sdk/models.py,
+      src/agent_native_sdk/manifest.py]
+    evaluation: manifest lifecycle + diff contract tests (tests/test_manifest_t7.py)
     benchmark_baseline: n/a
     acceptance_threshold: external reuse of manifests/imports observed
-    latest_verified_result: none
-    evidence: []
+    latest_verified_result: versioned manifest registry + audit export shipped (T7);
+      no external consumers yet
+    evidence: [tests/test_manifest_t7.py, docs/API_REFERENCE.md]
     risks: [do not build marketplace mechanics before demand exists (directive §4)]
-    next_milestone: revisit after T7 manifests ship and design partners exist
+    next_milestone: revisit after design partners exist
 
   - id: MOAT-G1
     name: Tiered store economics
@@ -178,7 +185,8 @@ moats:
     evaluation: parametrized store contract suite (tests/stores/)
     benchmark_baseline: README store-overhead table
     acceptance_threshold: contract suite green across all impls
-    latest_verified_result: stores shipped; T4 record_seq pending
+    latest_verified_result: stores shipped; T4 record_seq + T6 async face landed;
+      live PG/Redis contract lane still pending
     evidence: [src/agent_native_sdk/distributed_stores.py]
     risks: [live PG/Redis contract lane not yet run (T5 sequencing)]
-    next_milestone: T5 live-store lane, then T4 record_seq
+    next_milestone: T5 live-store lane verification

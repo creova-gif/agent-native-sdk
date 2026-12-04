@@ -182,6 +182,14 @@ Protected endpoints enforce `api_keys` and/or `jwt_verifier` authentication (`Au
 | `GET /mcp/transactions/{transaction_id}/preview-rollback` | `RollbackPreview` (`200`) | Non-destructive LIFO (`seq DESC`) preview of all `COMMITTED` mutations in `transaction_id` for the caller's `org_id` without invoking `rollback_fn`. |
 | `POST /mcp/transactions/{transaction_id}/rollback` | `RollbackResult` (`200` / `500`) | Executes LIFO (`seq DESC`) compensating rollbacks across all `COMMITTED` actions in `transaction_id` for the caller's `org_id`. |
 | `POST /mcp/rollback-all` | `RollbackResult` (`200` / `403` / `500`) | Rolls back all active mutations for `org_id` when `enable_global_rollback=True`; returns `403 GLOBAL_ROLLBACK_DISABLED` by default. |
+| `GET /mcp/manifests/{name}` | `application/json` (`200`) | Current + all versions of a versioned tool manifest for the caller's `org_id`. |
+| `POST /mcp/manifests/{name}` | `201` (`409` on version conflict, `422` on invalid semver) | Publishes a new manifest version (`{"version": "1.2.3", "spec"?: {...}}`); omitting `spec` snapshots the current tools manifest. Supersedes the prior `PUBLISHED` version. |
+| `GET /mcp/manifests/{name}/versions/{version}` | `application/json` (`200` / `404`) | Returns one manifest version including its full spec snapshot. |
+| `GET /mcp/manifests/{name}/diff?base=&target=` | `application/json` (`200` / `400` / `404`) | Tool-level diff between two versions: `{added, removed, changed}` name lists. |
+| `POST /mcp/manifests/{name}/rollback` | `200` (`404` unknown version, `409` already current) | Restores a prior version to `PUBLISHED`; the previously current version becomes `SUPERSEDED`. |
+| `GET /mcp/audit/export?from_seq=&to_seq=` | `application/x-ndjson` (`200` / `400`) | Streams canonical JSONL of the caller-org's idempotency records in `record_seq` range (bounded by `EXPORT_MAX_RANGE`). Single-pass: per-entry + chained SHA-256 manifest is recorded only on complete delivery. Headers: `X-Export-Id`, `X-Export-Schema`, `Content-Disposition`. |
+| `GET /mcp/audit/exports` | `application/json` (`200`) | Lists recorded audit exports for the caller's `org_id` (`export_id`, `actor`, `count`, `chain_sha256`). |
+| `GET /mcp/audit/exports/{export_id}` | `application/json` (`200` / `404`) | Returns the full checksum manifest for a recorded export — recompute offline with `verify_export_files` / `python -m agent_native_sdk.manifest verify`. |
 
 ---
 

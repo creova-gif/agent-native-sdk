@@ -27,6 +27,15 @@ EXPECTED_SDK_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/mcp/transactions/{transaction_id}/preview-rollback"),
         ("POST", "/mcp/transactions/{transaction_id}/rollback"),
         ("POST", "/mcp/rollback-all"),
+        # T7 governance surface: versioned manifests + audit export.
+        ("GET", "/mcp/manifests/{name}"),
+        ("POST", "/mcp/manifests/{name}"),
+        ("GET", "/mcp/manifests/{name}/versions/{version}"),
+        ("GET", "/mcp/manifests/{name}/diff"),
+        ("POST", "/mcp/manifests/{name}/rollback"),
+        ("GET", "/mcp/audit/export"),
+        ("GET", "/mcp/audit/exports"),
+        ("GET", "/mcp/audit/exports/{export_id}"),
     }
 )
 
@@ -41,7 +50,7 @@ def _sdk_route_map(app: FastAPI) -> set[tuple[str, str]]:
     }
 
 
-def test_mount_registers_exactly_the_14_sdk_routes() -> None:
+def test_mount_registers_exactly_the_22_sdk_routes() -> None:
     app = FastAPI()
     sdk = AgentNativeSDK(app_name="MountMap")
     sdk.mount(app)

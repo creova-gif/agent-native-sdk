@@ -18,6 +18,7 @@ _distributed_stores = importlib.import_module("agent_native_sdk.distributed_stor
 _errors = importlib.import_module("agent_native_sdk.errors")
 _jwks = importlib.import_module("agent_native_sdk.jwks")
 _jwt_auth = importlib.import_module("agent_native_sdk.jwt_auth")
+_manifest = importlib.import_module("agent_native_sdk.manifest")
 _models = importlib.import_module("agent_native_sdk.models")
 _openapi = importlib.import_module("agent_native_sdk.openapi")
 _sdk = importlib.import_module("agent_native_sdk.sdk")
@@ -48,7 +49,14 @@ MCPHealthResponse = _models.MCPHealthResponse
 MCPTextContent = _models.MCPTextContent
 MCPToolAnnotations = _models.MCPToolAnnotations
 MCPToolDefinition = _models.MCPToolDefinition
+EXPORT_MAX_RANGE = _manifest.EXPORT_MAX_RANGE
+AuditExporter = _manifest.AuditExporter
+InMemoryManifestStore = _manifest.InMemoryManifestStore
 MCPToolsManifest = _models.MCPToolsManifest
+ManifestError = _manifest.ManifestError
+ManifestRegistry = _manifest.ManifestRegistry
+ManifestStore = _manifest.ManifestStore
+ManifestVersion = _manifest.ManifestVersion
 PostgresIdempotencyStore = _distributed_stores.PostgresIdempotencyStore
 RateLimitDecision = _security.RateLimitDecision
 RecordRangePage = _store.RecordRangePage
@@ -59,6 +67,7 @@ RollbackPreview = _models.RollbackPreview
 RollbackPreviewStep = _models.RollbackPreviewStep
 RollbackResult = _models.RollbackResult
 SQLiteIdempotencyStore = _store.SQLiteIdempotencyStore
+SQLiteManifestStore = _manifest.SQLiteManifestStore
 StoredIdempotencyRecord = _store.StoredIdempotencyRecord
 TenantRateLimiter = _security.TenantRateLimiter
 agent_action = _decorators.agent_action
@@ -69,12 +78,15 @@ build_rollback_preview = _diff.build_rollback_preview
 build_validation_error_response = _errors.build_validation_error_response
 compute_payload_diff = _diff.compute_payload_diff
 compute_request_fingerprint = _store.compute_request_fingerprint
+diff_manifest_specs = _manifest.diff_manifest_specs
 get_action_spec = _decorators.get_action_spec
 import_openapi_routes = _openapi.import_openapi_routes
 normalize_org_id = _models.normalize_org_id
 redact_sensitive_data = _security.redact_sensitive_data
 resolve_gateway_mode = _security.resolve_gateway_mode
+verify_export_files = _manifest.verify_export_files
 wrap_async_store = _async_stores.wrap_async_store
+write_export_files = _manifest.write_export_files
 
 __all__ = [
     "ActionSpec",
@@ -82,13 +94,16 @@ __all__ = [
     "AgentErrorResponse",
     "AgentNativeSDK",
     "AsyncIdempotencyStore",
+    "AuditExporter",
     "CallToolResult",
     "DryRunPreview",
+    "EXPORT_MAX_RANGE",
     "ExecutorBackedAsyncStore",
     "FieldErrorHint",
     "GatewayMode",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",
+    "InMemoryManifestStore",
     "JWKSFetchMetrics",
     "JWTVerifier",
     "MCPDiagnosticsResponse",
@@ -97,6 +112,10 @@ __all__ = [
     "MCPToolAnnotations",
     "MCPToolDefinition",
     "MCPToolsManifest",
+    "ManifestError",
+    "ManifestRegistry",
+    "ManifestStore",
+    "ManifestVersion",
     "PostgresIdempotencyStore",
     "RateLimitDecision",
     "RecordRangePage",
@@ -107,6 +126,7 @@ __all__ = [
     "RollbackPreviewStep",
     "RollbackResult",
     "SQLiteIdempotencyStore",
+    "SQLiteManifestStore",
     "StoredIdempotencyRecord",
     "TenantRateLimiter",
     "agent_action",
@@ -117,11 +137,14 @@ __all__ = [
     "build_validation_error_response",
     "compute_payload_diff",
     "compute_request_fingerprint",
+    "diff_manifest_specs",
     "get_action_spec",
     "healthcheck",
     "import_openapi_routes",
     "normalize_org_id",
     "redact_sensitive_data",
     "resolve_gateway_mode",
+    "verify_export_files",
     "wrap_async_store",
+    "write_export_files",
 ]

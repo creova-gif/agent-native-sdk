@@ -7,11 +7,14 @@ binds it via functools.partial. These are package-internal — not part of the p
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from starlette.responses import Response
+from pydantic import BaseModel, ConfigDict
+from starlette.concurrency import iterate_in_threadpool
+from starlette.responses import Response, StreamingResponse
 
 from agent_native_sdk.console import (
     build_approvals_payload,
@@ -20,7 +23,13 @@ from agent_native_sdk.console import (
     render_console_html,
 )
 from agent_native_sdk.errors import apply_error_contract
-from agent_native_sdk.models import MCPHealthResponse
+from agent_native_sdk.manifest import (
+    EXPORT_SCHEMA_VERSION,
+    ManifestError,
+    ManifestVersion,
+    find_export_manifest,
+)
+from agent_native_sdk.models import AgentErrorResponse, MCPHealthResponse
 from agent_native_sdk.routes.helpers import (
     _attach_optional_rate_headers,
     _build_console_disabled_error,
@@ -172,3 +181,273 @@ async def rollback_all_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Res
     org_id = sdk._auth_org(request)
     result = await sdk.rollback_all(org_id=org_id)
     return apply_security_headers(_rollback_http_response(result))
+
+
+# ---------------------------------------------------------------------------
+# EXP-E (D7/D11): versioned tool manifests + audit export
+# ---------------------------------------------------------------------------
+
+
+class _ManifestPublishBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str
+    spec: dict[str, Any] | None = None
+
+
+class _ManifestRollbackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str
+
+
+def _actor_from_claims(claims: dict[str, Any] | None) -> str:
+    if claims is not None and isinstance(claims.get("sub"), str):
+        return str(claims["sub"])
+    return "api-key"
+
+
+def _version_summary(mv: ManifestVersion) -> dict[str, Any]:
+    return {
+        "version": mv.version,
+        "state": mv.state,
+        "actor": mv.actor,
+        "created_at": mv.created_at,
+        "published_at": mv.published_at,
+        "superseded_at": mv.superseded_at,
+    }
+
+
+def _manifest_error_response(exc: ManifestError) -> Response:
+    retryable = exc.status_code in (409, 429)
+    err = AgentErrorResponse(
+        error_code=exc.error_code,
+        message=str(exc),
+        recovery_suggestion="Inspect the manifest version list or adjust the export range, then retry.",
+        fix="Use a unique semver version for publish, an existing version for rollback, and a bounded from_seq/to_seq range for export.",
+        retryable=retryable,
+        side_effects="none",
+    )
+    apply_error_contract(err, exc.status_code)
+    return apply_security_headers(JSONResponse(status_code=exc.status_code, content=err.model_dump()))
+
+
+def _manifest_call(fn: Callable[[], Response]) -> Response:
+    try:
+        return fn()
+    except ManifestError as exc:
+        return _manifest_error_response(exc)
+
+
+async def manifest_get_endpoint(sdk: AgentNativeSDK, name: str, request: AnyRequest) -> Response:
+    org_id = sdk._auth_org(request)
+
+    def _build() -> Response:
+        versions = sdk.manifest_registry.list_versions(org_id, name)
+        current = sdk.manifest_registry.current(org_id, name)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "org_id": org_id,
+                "name": name,
+                "current": _version_summary(current) if current is not None else None,
+                "versions": [_version_summary(mv) for mv in versions],
+            },
+        )
+
+    return apply_security_headers(_manifest_call(_build))
+
+
+async def manifest_version_endpoint(
+    sdk: AgentNativeSDK, name: str, version: str, request: AnyRequest
+) -> Response:
+    org_id = sdk._auth_org(request)
+
+    def _build() -> Response:
+        mv = sdk.manifest_registry.get_version(org_id, name, version)
+        if mv is None:
+            raise ManifestError(
+                f"Manifest {name!r} has no version {version!r}.",
+                error_code="MANIFEST_VERSION_NOT_FOUND",
+                status_code=404,
+            )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "org_id": org_id,
+                "name": mv.name,
+                "schema_version": "agent-sdk-manifest/1",
+                "spec": mv.spec,
+                **_version_summary(mv),
+            },
+        )
+
+    return apply_security_headers(_manifest_call(_build))
+
+
+async def manifest_diff_endpoint(sdk: AgentNativeSDK, name: str, request: AnyRequest) -> Response:
+    org_id = sdk._auth_org(request)
+    base = request.query_params.get("base")
+    target = request.query_params.get("target")
+    if not base or not target:
+        err = AgentErrorResponse(
+            error_code="MANIFEST_DIFF_PARAMS_INVALID",
+            message="Manifest diff requires 'base' and 'target' version query params.",
+            recovery_suggestion="Call GET /mcp/manifests/{name}/diff?base=<semver>&target=<semver>.",
+            fix="Supply both base and target semver versions.",
+            retryable=False,
+            side_effects="none",
+        )
+        apply_error_contract(err, 400)
+        return apply_security_headers(JSONResponse(status_code=400, content=err.model_dump()))
+
+    def _build() -> Response:
+        diff = sdk.manifest_registry.diff(org_id, name, base_version=base, target_version=target)
+        return JSONResponse(status_code=200, content={"org_id": org_id, "name": name, "base": base, "target": target, "diff": diff})
+
+    return apply_security_headers(_manifest_call(_build))
+
+
+async def manifest_publish_endpoint(sdk: AgentNativeSDK, name: str, request: AnyRequest) -> Response:
+    org_id, claims = sdk._auth_claims(request)
+    try:
+        body = _ManifestPublishBody.model_validate(await request.json())
+    except Exception:
+        err = AgentErrorResponse(
+            error_code="SCHEMA_VALIDATION_FAILED",
+            message="Manifest publish body must be JSON with a semver 'version' and optional 'spec' object.",
+            recovery_suggestion="POST {\"version\": \"1.2.3\", \"spec\": {...}} or omit spec to snapshot current tools.",
+            fix="Provide a valid semver version string.",
+            retryable=False,
+            side_effects="none",
+        )
+        apply_error_contract(err, 422)
+        return apply_security_headers(JSONResponse(status_code=422, content=err.model_dump()))
+
+    def _build() -> Response:
+        mv = sdk.manifest_registry.publish(
+            org_id=org_id,
+            name=name,
+            version=body.version,
+            spec=body.spec,
+            actor=_actor_from_claims(claims),
+        )
+        return JSONResponse(status_code=201, content={"org_id": org_id, "name": mv.name, **_version_summary(mv)})
+
+    return apply_security_headers(_manifest_call(_build))
+
+
+async def manifest_rollback_endpoint(sdk: AgentNativeSDK, name: str, request: AnyRequest) -> Response:
+    org_id, claims = sdk._auth_claims(request)
+    try:
+        body = _ManifestRollbackBody.model_validate(await request.json())
+    except Exception:
+        err = AgentErrorResponse(
+            error_code="SCHEMA_VALIDATION_FAILED",
+            message="Manifest rollback body must be JSON with a semver 'version'.",
+            recovery_suggestion="POST {\"version\": \"<existing semver>\"}.",
+            fix="Provide the version to restore.",
+            retryable=False,
+            side_effects="none",
+        )
+        apply_error_contract(err, 422)
+        return apply_security_headers(JSONResponse(status_code=422, content=err.model_dump()))
+
+    def _build() -> Response:
+        mv = sdk.manifest_registry.rollback(
+            org_id=org_id, name=name, version=body.version, actor=_actor_from_claims(claims)
+        )
+        return JSONResponse(status_code=200, content={"org_id": org_id, "name": mv.name, **_version_summary(mv)})
+
+    return apply_security_headers(_manifest_call(_build))
+
+
+def _parse_seq_param(request: AnyRequest, key: str) -> int:
+    raw = request.query_params.get(key)
+    if raw is None:
+        raise ManifestError(
+            f"Audit export requires '{key}' query param.",
+            error_code="EXPORT_RANGE_INVALID",
+            status_code=400,
+        )
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ManifestError(
+            f"'{key}' must be an integer sequence number.",
+            error_code="EXPORT_RANGE_INVALID",
+            status_code=400,
+        ) from exc
+
+
+async def audit_export_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Response:
+    """Stream an org-scoped JSONL audit export with a SHA-256 checksum manifest.
+
+    The org comes ONLY from request auth — there is deliberately no org query
+    param, so a caller cannot export another tenant's records (S-4).
+
+    Single-pass: the exporter hashes each line as it streams and records the
+    checksum manifest only if the stream completes, so the manifest can never
+    describe bytes the client did not receive. ``X-Export-Count`` and
+    ``X-Export-Chain-Sha256`` are therefore not knowable up front — fetch the
+    manifest via ``GET /mcp/audit/exports/{export_id}`` after the download.
+    """
+    org_id, claims = sdk._auth_claims(request)
+    actor = _actor_from_claims(claims)
+    try:
+        seq_lo = _parse_seq_param(request, "from_seq")
+        seq_hi = _parse_seq_param(request, "to_seq")
+        export_id, lines = sdk.audit_exporter.iter_lines_and_record(
+            org_id=org_id, seq_lo=seq_lo, seq_hi=seq_hi, actor=actor
+        )
+    except ManifestError as exc:
+        return _manifest_error_response(exc)
+
+    headers = {
+        "X-Export-Id": export_id,
+        "X-Export-Schema": EXPORT_SCHEMA_VERSION,
+        "Content-Disposition": f'attachment; filename="audit-export-{export_id[:12]}.jsonl"',
+    }
+    return apply_security_headers(
+        StreamingResponse(iterate_in_threadpool(lines), media_type="application/x-ndjson", headers=headers)
+    )
+
+
+async def audit_exports_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Response:
+    org_id = sdk._auth_org(request)
+    events = sdk.manifest_store.list_events(org_id, kind="export", limit=50)
+    return apply_security_headers(
+        JSONResponse(
+            status_code=200,
+            content={
+                "org_id": org_id,
+                "exports": [
+                    {
+                        "export_id": e.ref_id,
+                        "actor": e.actor,
+                        "created_at": e.created_at,
+                        "count": e.detail.get("count"),
+                        "chain_sha256": e.detail.get("chain_sha256"),
+                    }
+                    for e in events
+                ],
+            },
+        )
+    )
+
+
+async def audit_export_manifest_endpoint(sdk: AgentNativeSDK, export_id: str, request: AnyRequest) -> Response:
+    org_id = sdk._auth_org(request)
+    manifest = find_export_manifest(sdk.manifest_store, org_id, export_id)
+    if manifest is None:
+        err = AgentErrorResponse(
+            error_code="EXPORT_NOT_FOUND",
+            message=f"No audit export {export_id!r} recorded for this org.",
+            recovery_suggestion="List recorded exports via GET /mcp/audit/exports.",
+            fix="Use a valid export_id from the exports list or X-Export-Id response header.",
+            retryable=False,
+            side_effects="none",
+        )
+        apply_error_contract(err, 404)
+        return apply_security_headers(JSONResponse(status_code=404, content=err.model_dump()))
+    return apply_security_headers(JSONResponse(status_code=200, content=manifest))

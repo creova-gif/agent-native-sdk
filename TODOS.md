@@ -32,15 +32,13 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
 
 ### Executor-Wrapped Async Store Adapters (EXP-D / T6, decision D23)
 
-- **What:** `run_in_executor`-wrapped sync stores on a bounded
-  `ThreadPoolExecutor` behind an `AsyncIdempotencyStore` seam + middleware
-  await point; `[asyncio]` extra.
-- **Why:** Removes synchronous socket waits on high-concurrency single-process
-  event loops without native `asyncpg`/`redis.asyncio` drivers.
-- **Context:** Native `asyncpg` / `redis.asyncio` store wrappers remain
-  **deferred** — the executor-adapter approach (D23) was chosen to avoid new
-  mandatory C/Rust driver dependencies; revisit only if live-lane benchmarks
-  (T5) show executor contention.
+- **Status:** **Shipped** — `async_stores.py` (`ExecutorBackedAsyncStore` /
+  `wrap_async_store`, `.aio` facade, bounded executor + cancellation
+  contract) landed with the `_store_await` seam across sdk dispatch,
+  rollback internals, previews, and health; `[asyncio]` extra added.
+- **What remains deferred:** Native `asyncpg` / `redis.asyncio` store
+  wrappers — revisit only if live-lane benchmarks (T5) show executor
+  contention.
 - **Priority:** P2 · **Depends on:** T5 env-parity lane (sequenced first),
   T4 `iter_records_range`.
 
@@ -73,6 +71,25 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   honoring beyond the current refresh cadence, and per-issuer fetch budgets.
 - **Status:** **Deferred.** Core TOCTOU/memory-exhaustion vectors are closed;
   extras are optimization/hardening, not open vulnerabilities.
+- **Priority:** P3.
+
+## Governance & Export Follow-ups
+
+### Manifest store backend parity (EXP-E / T7)
+
+- **What:** `ManifestStore` currently ships `InMemoryManifestStore` +
+  `SQLiteManifestStore` only. `PostgresManifestStore` / `RedisManifestStore`
+  are **deferred** — T7 spec required "same backend family as records" and
+  the embedded family satisfies single-node governance; add distributed
+  manifest stores only if design partners run multi-pod SDK fleets sharing
+  one manifest namespace.
+- **Priority:** P3 · **Depends on:** design-partner demand.
+
+### Signed audit exports (EXP-E-SIGN, deferred per D11)
+
+- **What:** Ed25519/HMAC signing of export manifests. **Deferred per D11:**
+  unsigned + SHA-256 checksum manifest shipped; signing returns only if a
+  compliance regime requires non-repudiation the holder can't self-provide.
 - **Priority:** P3.
 
 ## Delight Items (opt-in pending — owner: Justin Mafie)
