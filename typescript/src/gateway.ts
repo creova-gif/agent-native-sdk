@@ -408,6 +408,7 @@ async function handleMcpRpc(
       error: {
         code: -32602,
         message: "Invalid params: 'params' must be a JSON object.",
+        data: { param: "params" },
       },
     });
   }
@@ -464,6 +465,7 @@ async function handleMcpRpc(
         error: {
           code: -32602,
           message: "Invalid params: 'params.name' must be a non-empty tool name string.",
+          data: { param: "name" },
         },
       });
     }
@@ -477,6 +479,7 @@ async function handleMcpRpc(
           code: -32602,
           message: `Unknown tool '${toolName}'.`,
           data: {
+            param: "name",
             availableTools: target.listActionNames(),
           },
         },
@@ -491,6 +494,7 @@ async function handleMcpRpc(
         error: {
           code: -32602,
           message: "Invalid params: 'params.arguments' must be a JSON object.",
+          data: { param: "arguments" },
         },
       });
     }

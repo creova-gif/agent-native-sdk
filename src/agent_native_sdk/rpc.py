@@ -41,11 +41,16 @@ _GOVERNANCE_HEADER_META_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _GOVERNANCE_LOWER_NAMES = frozenset(hdr.lower() for hdr, _ in _GOVERNANCE_HEADER_META_KEYS)
 
 
-def _rpc_error(req_id: Any, code: int, message: str) -> JSONResponse:
+def _rpc_error(
+    req_id: Any, code: int, message: str, data: str | None = None
+) -> JSONResponse:
     safe_id = req_id if isinstance(req_id, (str, int, float)) or req_id is None else None
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = {"param": data}
     return JSONResponse(
         status_code=200,
-        content={"jsonrpc": "2.0", "id": safe_id, "error": {"code": code, "message": message}},
+        content={"jsonrpc": "2.0", "id": safe_id, "error": error},
     )
 
 
@@ -103,15 +108,15 @@ def _resolve_forward_headers(request: AnyRequest, params: dict[str, Any]) -> dic
 def _substitute_path_params(
     spec: ActionSpec,
     arguments: dict[str, Any],
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, str | None]:
     target_path = spec.path
     for param_name in sorted(spec.path_params):
         raw_val = arguments.get(param_name)
         if raw_val is None or str(raw_val).strip() == "":
-            return None, f"Missing required path parameter: {param_name}"
+            return None, f"Missing required path parameter: {param_name}", param_name
         encoded = urllib.parse.quote(str(raw_val), safe="")
         target_path = target_path.replace(f"{{{param_name}}}", encoded)
-    return target_path, None
+    return target_path, None, None
 
 
 def _partition_arguments(
@@ -160,20 +165,20 @@ def _build_call_tool_result(resp: httpx.Response) -> dict[str, Any]:
 def _validate_call_params(
     sdk: AgentNativeSDK,
     params: Any,
-) -> tuple[ActionSpec | None, dict[str, Any] | None, str | None]:
+) -> tuple[ActionSpec | None, dict[str, Any] | None, str | None, str | None]:
     if not isinstance(params, dict):
-        return None, None, "Invalid params: expected object"
+        return None, None, "Invalid params: expected object", "params"
     tool_name = params.get("name")
     if not isinstance(tool_name, str) or not tool_name.strip():
-        return None, None, "Invalid params: missing tool name"
+        return None, None, "Invalid params: missing tool name", "name"
     sdk.refresh_routes()
     spec = sdk.get_action(tool_name)
     if spec is None:
-        return None, None, f"Unknown tool: {tool_name}"
+        return None, None, f"Unknown tool: {tool_name}", "name"
     raw_args = params.get("arguments", {})
     if not isinstance(raw_args, dict):
-        return None, None, "Invalid params: arguments must be an object"
-    return spec, raw_args, None
+        return None, None, "Invalid params: arguments must be an object", "arguments"
+    return spec, raw_args, None, None
 
 
 async def _handle_tools_call(
@@ -182,12 +187,17 @@ async def _handle_tools_call(
     req_id: Any,
     params: Any,
 ) -> JSONResponse:
-    spec, arguments, err_msg = _validate_call_params(sdk, params)
+    spec, arguments, err_msg, err_param = _validate_call_params(sdk, params)
     if err_msg is not None or spec is None or arguments is None:
-        return _rpc_error(req_id, -32602, err_msg or "Invalid params")
-    target_path, path_err = _substitute_path_params(spec, arguments)
+        return _rpc_error(req_id, -32602, err_msg or "Invalid params", data=err_param)
+    target_path, path_err, path_param = _substitute_path_params(spec, arguments)
     if path_err is not None or target_path is None:
-        return _rpc_error(req_id, -32602, path_err or "Invalid path parameters")
+        return _rpc_error(
+            req_id,
+            -32602,
+            path_err or "Invalid path parameters",
+            data=path_param or "arguments",
+        )
     query_args, body_args = _partition_arguments(spec, arguments)
     headers = _resolve_forward_headers(request, params)
     client = sdk.get_rpc_client()

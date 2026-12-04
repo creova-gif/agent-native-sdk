@@ -95,10 +95,22 @@ def test_error_envelope_shape_is_stable() -> None:
         "field_hints",
         "retry_example",
         "recovery_suggestion",
+        "fix",
+        "hint",
+        "retryable",
+        "retry_after_seconds",
+        "side_effects",
+        "trace_id",
+        "request_id",
     }
     assert body["status"] == "error"
     assert body["error_code"] == "AUTHENTICATION_REQUIRED"
     assert isinstance(body["message"], str) and body["message"]
     assert isinstance(body["field_hints"], list)
     assert isinstance(body["recovery_suggestion"], str) and body["recovery_suggestion"]
+    # T0.5 agent-ready contract: every rejection carries fix/hint + recovery class.
+    assert body["fix"]
+    assert body["hint"]
+    assert body["retryable"] is True
+    assert body["side_effects"] == "none"
     sdk.close()

@@ -8,6 +8,7 @@ import re
 import threading
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from agent_native_sdk.models import MCPDiagnosticsResponse, normalize_org_id
@@ -35,6 +36,7 @@ class _OrgCounters:
     validation_errors: int = 0
     self_healed_count: int = 0
     rollbacks: int = 0
+    first_seen_at: str = ""
 
 
 def _escape_prom_label(value: str) -> str:
@@ -102,7 +104,7 @@ def _increment_request_counters(
 
 def _snapshot_from_counters(org: str, counters: _OrgCounters | None) -> MCPDiagnosticsResponse:
     if counters is None:
-        return MCPDiagnosticsResponse(org_id=org)
+        return MCPDiagnosticsResponse(org_id=org, known_org=False)
     return MCPDiagnosticsResponse(
         org_id=org,
         total_requests=counters.total_requests,
@@ -111,6 +113,8 @@ def _snapshot_from_counters(org: str, counters: _OrgCounters | None) -> MCPDiagn
         validation_errors=counters.validation_errors,
         self_healed_count=counters.self_healed_count,
         rollbacks=counters.rollbacks,
+        known_org=True,
+        first_seen_at=counters.first_seen_at or None,
     )
 
 
@@ -130,7 +134,9 @@ class AgentTelemetry:
         self._pending_correlations: dict[tuple[str, str, str], bool] = {}
 
     def _touch_org_counters(self, org: str) -> _OrgCounters:
-        counters = self._org_metrics.get(org) or _OrgCounters()
+        counters = self._org_metrics.get(org)
+        if counters is None:
+            counters = _OrgCounters(first_seen_at=datetime.now(UTC).isoformat())
         _set_bounded_fifo(self._org_metrics, org, counters, self._max_orgs)
         return counters
 

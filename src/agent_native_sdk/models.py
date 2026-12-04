@@ -29,6 +29,9 @@ class FieldErrorHint(BaseModel):
     example_value: Any = Field(default=None, description="Valid example value that satisfies this field's schema")
 
 
+SideEffectClass = Literal["none", "partial", "complete", "unknown"]
+
+
 class AgentErrorResponse(BaseModel):
     """Structured error response designed for single-turn agent self-correction (ADR-001)."""
 
@@ -45,6 +48,31 @@ class AgentErrorResponse(BaseModel):
     )
     recovery_suggestion: str = Field(
         ..., description="Next step for the agent (e.g., fix payload, run X-Dry-Run, or fetch state)"
+    )
+    fix: str | None = Field(
+        default=None, description="Concrete remediation the agent should apply before retrying"
+    )
+    hint: str | None = Field(
+        default=None, description="Short pointer to the failing constraint or required next step"
+    )
+    retryable: bool | None = Field(
+        default=None, description="Whether retrying the request can succeed (False for terminal errors)"
+    )
+    retry_after_seconds: int | None = Field(
+        default=None, description="Seconds to wait before retrying (rate limits, in-flight leases)"
+    )
+    side_effects: SideEffectClass | None = Field(
+        default=None,
+        description=(
+            "Evidence-based side-effect class of the rejected call: 'none' only for "
+            "pre-dispatch rejections, 'unknown' for handler exceptions/timeouts/aborts."
+        ),
+    )
+    trace_id: str | None = Field(
+        default=None, description="W3C trace id correlating this failure with server logs (5xx)"
+    )
+    request_id: str | None = Field(
+        default=None, description="Per-request id echoed for support correlation (5xx)"
     )
 
 
@@ -65,6 +93,17 @@ class DryRunPreview(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class RollbackStepError(BaseModel):
+    """Structured per-step failure inside a rollback partial_failure result."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action_name: str
+    idempotency_key: str | None = None
+    error_code: str = "ROLLBACK_STEP_FAILED"
+    message: str
+
+
 class RollbackResult(BaseModel):
     """Response returned when a compensating rollback is executed."""
 
@@ -76,6 +115,8 @@ class RollbackResult(BaseModel):
     rolled_back_actions: list[str] = Field(default_factory=list)
     restored_snapshots: list[dict[str, Any]] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+    failed_steps: list[RollbackStepError] = Field(default_factory=list)
+    completed_steps: list[str] = Field(default_factory=list)
 
 
 class RollbackPreviewStep(BaseModel):
@@ -186,6 +227,8 @@ class MCPDiagnosticsResponse(BaseModel):
     validation_errors: int = 0
     self_healed_count: int = 0
     rollbacks: int = 0
+    known_org: bool = False
+    first_seen_at: str | None = None
 
 
 class MCPTextContent(BaseModel):

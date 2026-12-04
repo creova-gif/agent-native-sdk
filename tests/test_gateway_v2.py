@@ -837,7 +837,15 @@ def test_diagnostics_headers_and_self_healed_telemetry(caplog: pytest.LogCapture
         "validation_errors": 1,
         "self_healed_count": 1,
         "rollbacks": 1,
+        "known_org": True,
+        "first_seen_at": diag["first_seen_at"],
     }
+    assert diag["first_seen_at"] is not None
+
+    unseen = client.get("/mcp/diagnostics", headers={"X-Org-Id": "never_seen_org"}).json()
+    assert unseen["known_org"] is False
+    assert unseen["first_seen_at"] is None
+    assert unseen["total_requests"] == 0
 
     sdk.telemetry = AgentTelemetry(max_orgs=3)
     for idx in (1, 2, 3):

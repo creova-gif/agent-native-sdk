@@ -37,6 +37,7 @@ from agent_native_sdk.console import (
 from agent_native_sdk.decorators import get_action_spec
 from agent_native_sdk.diff import build_rollback_preview, compute_payload_diff
 from agent_native_sdk.errors import (
+    apply_error_contract,
     build_action_error_response,
     build_validation_error_response,
 )
@@ -54,6 +55,7 @@ from agent_native_sdk.models import (
     MCPToolsManifest,
     RollbackPreview,
     RollbackResult,
+    RollbackStepError,
     normalize_org_id,
 )
 from agent_native_sdk.openapi import import_openapi_routes as _import_openapi_routes
@@ -325,6 +327,7 @@ def _build_rate_limit_error(
             )
         ],
         retry_example=example,
+        retry_after_seconds=int(decision.retry_after_seconds),
         recovery_suggestion=(
             f"Respect Retry-After ({decision.retry_after_seconds}s) with exponential backoff and retry."
         ),
@@ -1016,6 +1019,7 @@ class AgentNativeSDK:
         err_resp = build_validation_error_response(errors, spec=spec, raw_body=raw_body)
         request.state.agent_error_code = err_resp.error_code
         request.state.is_agent_error = True
+        apply_error_contract(err_resp, 422)
         resp = JSONResponse(status_code=422, content=err_resp.model_dump())
         return _maybe_apply_gateway_headers(request.url.path, resp)
 
@@ -1025,7 +1029,11 @@ class AgentNativeSDK:
         err_resp = build_action_error_response(exc, spec=spec)
         request.state.agent_error_code = err_resp.error_code
         request.state.is_agent_error = True
+        trace_id = getattr(request.state, "trace_id", None)
+        apply_error_contract(err_resp, exc.status_code, trace_id=trace_id)
         resp = JSONResponse(status_code=exc.status_code, content=err_resp.model_dump())
+        if exc.status_code >= 500 and trace_id:
+            resp.headers["X-Agent-Trace-Id"] = trace_id
         return _maybe_apply_gateway_headers(request.url.path, resp)
 
     def _auth_org(self, request: AnyRequest) -> str:
@@ -1081,6 +1089,7 @@ class AgentNativeSDK:
     async def _get_console_endpoint(self) -> Response:
         if not self.enable_console:
             err = _build_console_disabled_error()
+            apply_error_contract(err, 404)
             return apply_security_headers(JSONResponse(status_code=404, content=err.model_dump()))
         self.refresh_routes()
         return apply_security_headers(HTMLResponse(content=render_console_html(self)), is_html_console=True)
@@ -1099,6 +1108,7 @@ class AgentNativeSDK:
         if decision.allowed:
             return decision, None
         err = _build_rate_limit_error(None, decision)
+        apply_error_contract(err, 429, retry_after_seconds=int(decision.retry_after_seconds))
         resp = apply_rate_limit_headers(JSONResponse(status_code=429, content=err.model_dump()), decision)
         return decision, apply_security_headers(resp)
 
@@ -1107,6 +1117,7 @@ class AgentNativeSDK:
         raw_bytes = await request.body()
         if len(raw_bytes) > self.max_body_bytes:
             err = _build_payload_too_large_error(None, len(raw_bytes), self.max_body_bytes)
+            apply_error_contract(err, 413)
             return apply_security_headers(JSONResponse(status_code=413, content=err.model_dump()))
         decision, rl_err = self._check_rpc_rate_limit(request, org_id, raw_bytes)
         if rl_err is not None:
@@ -1295,7 +1306,20 @@ class AgentNativeSDK:
         status_code: int,
         err_resp: AgentErrorResponse,
     ) -> Response:
+        retry_after = (
+            self.in_flight_ttl_seconds
+            if err_resp.error_code == "IDEMPOTENCY_KEY_IN_FLIGHT"
+            else None
+        )
+        apply_error_contract(
+            err_resp,
+            status_code,
+            trace_id=ctx.trace_id,
+            retry_after_seconds=int(retry_after) if retry_after is not None else None,
+        )
         resp = JSONResponse(status_code=status_code, content=err_resp.model_dump())
+        if status_code >= 500:
+            resp.headers["X-Agent-Trace-Id"] = ctx.trace_id
         return self._finalize_action_response(
             ctx,
             resp,
@@ -1333,6 +1357,7 @@ class AgentNativeSDK:
             err = _build_internal_error("DRY_RUN_FAILED", f"Dry-run failed for '{ctx.spec.name}': {exc}", ctx.spec)
             return self._finalize_error_model(ctx, 500, err)
         self.store.record_dry_run_approval(fingerprint, org_id=ctx.org_id)
+        preview.state_diff = redact_sensitive_data(preview.state_diff)
         resp = JSONResponse(status_code=200, content=preview.model_dump())
         return self._finalize_action_response(ctx, resp)
 
@@ -1357,6 +1382,7 @@ class AgentNativeSDK:
             err = build_action_error_response(exc, spec=ctx.spec)
             request.state.agent_error_code = err.error_code
             request.state.is_agent_error = True
+            apply_error_contract(err, exc.status_code, trace_id=ctx.trace_id)
             return JSONResponse(status_code=exc.status_code, content=err.model_dump())
         except Exception as exc:
             err = _build_internal_error(
@@ -1366,7 +1392,10 @@ class AgentNativeSDK:
             )
             request.state.agent_error_code = err.error_code
             request.state.is_agent_error = True
-            return JSONResponse(status_code=500, content=err.model_dump())
+            apply_error_contract(err, 500, trace_id=ctx.trace_id)
+            resp = JSONResponse(status_code=500, content=err.model_dump())
+            resp.headers["X-Agent-Trace-Id"] = ctx.trace_id
+            return resp
 
     async def _handle_readonly_request(
         self,
@@ -1700,22 +1729,35 @@ class AgentNativeSDK:
         completed_keys: list[str] = []
         actions: list[str] = []
         snapshots: list[dict[str, Any]] = []
+        completed_steps: list[str] = []
+        failed_steps: list[RollbackStepError] = []
         fallback_tx = records[0].transaction_id if idempotency_key else None
         eff_tx_id = transaction_id if transaction_id is not None else fallback_tx
         for record in records:
             restored, err_msg = await self._invoke_rollback_step(record)
             if err_msg is not None or restored is None:
                 self._commit_rollback_prefix(org, completed_keys)
+                message = err_msg or f"{record.action_name}: rollback failed"
+                failed_steps.append(
+                    RollbackStepError(
+                        action_name=record.action_name,
+                        idempotency_key=record.idempotency_key,
+                        message=str(redact_sensitive_data(message)),
+                    )
+                )
                 return RollbackResult(
                     status="partial_failure",
                     idempotency_key=idempotency_key,
                     transaction_id=eff_tx_id,
                     rolled_back_actions=actions,
-                    restored_snapshots=snapshots,
-                    errors=[err_msg or f"{record.action_name}: rollback failed"],
+                    restored_snapshots=[redact_sensitive_data(s) for s in snapshots],
+                    errors=[str(redact_sensitive_data(message))],
+                    failed_steps=failed_steps,
+                    completed_steps=completed_steps,
                 )
             completed_keys.append(record.idempotency_key)
             actions.append(record.action_name)
+            completed_steps.append(record.action_name)
             snapshots.append(restored)
         self._commit_rollback_prefix(org, completed_keys)
         return RollbackResult(
@@ -1723,7 +1765,8 @@ class AgentNativeSDK:
             idempotency_key=idempotency_key,
             transaction_id=eff_tx_id,
             rolled_back_actions=actions,
-            restored_snapshots=snapshots,
+            restored_snapshots=[redact_sensitive_data(s) for s in snapshots],
+            completed_steps=completed_steps,
         )
 
     async def _execute_rollback_batch(

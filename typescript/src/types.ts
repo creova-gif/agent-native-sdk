@@ -14,6 +14,8 @@ export interface FieldErrorHint {
   exampleValue?: unknown;
 }
 
+export type ErrorSideEffectClass = "none" | "partial" | "complete" | "unknown";
+
 export interface AgentErrorResponse {
   status: "error";
   errorCode: string;
@@ -22,6 +24,20 @@ export interface AgentErrorResponse {
   fieldHints: FieldErrorHint[];
   retryExample?: Record<string, unknown>;
   recoverySuggestion: string;
+  /** Concrete remediation the agent should apply before retrying (T0.5). */
+  fix?: string;
+  /** Short pointer to the failing constraint or required next step. */
+  hint?: string;
+  /** Whether retrying the request can succeed (false for terminal errors). */
+  retryable?: boolean;
+  /** Seconds to wait before retrying (rate limits, in-flight leases). */
+  retryAfterSeconds?: number;
+  /** Evidence-based side-effect class: 'none' only pre-dispatch, 'unknown' on 5xx/timeouts. */
+  sideEffects?: ErrorSideEffectClass;
+  /** W3C trace id correlating this failure with server logs (5xx). */
+  traceId?: string;
+  /** Per-request id echoed for support correlation (5xx). */
+  requestId?: string;
 }
 
 export interface DryRunPreview {
@@ -37,6 +53,13 @@ export interface DryRunPreview {
   warnings: string[];
 }
 
+export interface RollbackStepError {
+  actionName: string;
+  idempotencyKey?: string;
+  errorCode: string;
+  message: string;
+}
+
 export interface RollbackResult {
   status: "rolled_back" | "noop" | "partial_failure";
   idempotencyKey?: string;
@@ -44,6 +67,10 @@ export interface RollbackResult {
   rolledBackActions: string[];
   restoredSnapshots: Record<string, unknown>[];
   errors: string[];
+  /** Structured per-step failures on partial_failure (T0.5, additive). */
+  failedSteps?: RollbackStepError[];
+  /** Action names completed before the failure point. */
+  completedSteps?: string[];
 }
 
 export interface RollbackPreviewStep {
@@ -127,6 +154,10 @@ export interface MCPDiagnosticsResponse {
   validation_errors: number;
   self_healed_count: number;
   rollbacks: number;
+  /** False when the org has no telemetry records — distinguishes "unknown org" from "healthy, zero traffic". */
+  known_org?: boolean;
+  /** ISO-8601 timestamp of the org's first recorded request. */
+  first_seen_at?: string | null;
 }
 
 export interface RedactedExecutionRecord {

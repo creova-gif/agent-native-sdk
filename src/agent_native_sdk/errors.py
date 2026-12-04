@@ -560,3 +560,129 @@ def build_validation_error_response(
         retry_example=retry_example or None,
         recovery_suggestion="Copy retry_example or apply each field_hints[i].suggested_fix and resubmit the request.",
     )
+
+
+# --- T0.5 agent-ready error contract -------------------------------------
+# Every rejection path carries fix/hint + recovery classification. side_effects
+# is evidence-based: 'none' only for pre-dispatch rejections (4xx), 'unknown'
+# for handler exceptions/timeouts where partial application cannot be ruled out.
+
+_ERROR_FIX_HINTS: Final[dict[str, tuple[str, str]]] = {
+    "INVALID_JSON_BODY": (
+        "Send a single valid JSON object as the request body.",
+        "Check Content-Type: application/json and body syntax.",
+    ),
+    "PAYLOAD_TOO_LARGE": (
+        "Reduce the request body below the configured max_body_bytes limit.",
+        "Split the mutation into smaller requests or raise max_body_bytes.",
+    ),
+    "CONSOLE_DISABLED": (
+        "Initialize AgentNativeSDK with enable_console=True to enable /mcp/console.",
+        "The governance console is opt-in for production safety.",
+    ),
+    "RATE_LIMIT_EXCEEDED": (
+        "Wait for the rate-limit window to reset, then retry.",
+        "Respect Retry-After / X-RateLimit-Reset headers with backoff.",
+    ),
+    "ACTION_TIMEOUT": (
+        "Retry with a smaller payload or increase action_timeout_seconds.",
+        "The handler may still be running — the Idempotency-Key keeps retries safe.",
+    ),
+    "DRY_RUN_REQUIRED": (
+        "Send X-Dry-Run: true to preview the action, then retry the live call.",
+        "This action requires a dry-run approval before live execution.",
+    ),
+    "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH": (
+        "Reuse the original payload for this Idempotency-Key or mint a new key.",
+        "An Idempotency-Key is bound to its first request payload.",
+    ),
+    "IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK": (
+        "Mint a fresh Idempotency-Key before retrying the mutation.",
+        "Rolled-back keys are terminal and cannot be reused.",
+    ),
+    "IDEMPOTENCY_KEY_IN_FLIGHT": (
+        "Wait for the in-flight execution to settle, then retry with the same key.",
+        "The same Idempotency-Key is already executing on another worker.",
+    ),
+    "GLOBAL_ROLLBACK_DISABLED": (
+        "Enable enable_global_rollback=True or use per-transaction rollback.",
+        "Global rollback is disabled by gateway configuration.",
+    ),
+    "TENANT_MISMATCH": (
+        "Use credentials scoped to the target org_id.",
+        "The authenticated org does not match the requested tenant.",
+    ),
+    "AUTHENTICATION_REQUIRED": (
+        "Supply a valid Authorization: Bearer <token> or X-API-Key header.",
+        "Check credential validity, expiry, and tenant binding.",
+    ),
+    "INVALID_AUTH_TOKEN": (
+        "Provide a valid Bearer token or API key.",
+        "Check token expiry, signature, and allowed algorithms.",
+    ),
+    "DRY_RUN_FAILED": (
+        "Inspect the action's dry_run_fn output and retry the preview.",
+        "Dry-run simulation raised an exception before producing a preview.",
+    ),
+    "SNAPSHOT_FAILED": (
+        "Retry the request; snapshot capture is best-effort.",
+        "Pre-state snapshot capture failed for this action.",
+    ),
+    "INTERNAL_ACTION_ERROR": (
+        "Retry once; if persistent, correlate via trace_id in server logs.",
+        "Unhandled exception in the action handler.",
+    ),
+}
+
+_TERMINAL_ERROR_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK",
+        "TENANT_MISMATCH",
+        "GLOBAL_ROLLBACK_DISABLED",
+        "CONSOLE_DISABLED",
+    }
+)
+
+
+def _apply_recovery_fields(
+    err: AgentErrorResponse,
+    status_code: int,
+    retry_after_seconds: int | None,
+) -> None:
+    fix_hint = _ERROR_FIX_HINTS.get(err.error_code)
+    if err.fix is None and fix_hint is not None:
+        err.fix, err.hint = fix_hint
+    if err.retryable is None:
+        err.retryable = err.error_code not in _TERMINAL_ERROR_CODES
+    if err.retry_after_seconds is None:
+        err.retry_after_seconds = retry_after_seconds
+    if err.side_effects is None:
+        err.side_effects = "none" if status_code < 500 else "unknown"
+
+
+def _apply_5xx_correlation(err: AgentErrorResponse, status_code: int, trace_id: str | None) -> None:
+    if status_code < 500:
+        return
+    if err.trace_id is None:
+        err.trace_id = trace_id
+    if err.request_id is None:
+        err.request_id = trace_id
+
+
+def apply_error_contract(
+    err: AgentErrorResponse,
+    status_code: int,
+    *,
+    trace_id: str | None = None,
+    retry_after_seconds: int | None = None,
+) -> AgentErrorResponse:
+    """Fill the agent-ready recovery contract on any rejection path (T0.5).
+
+    Only sets fields that are still ``None`` — builders may override with
+    evidence-derived values (e.g. rate-limit retry_after). 4xx rejections are
+    pre-dispatch so ``side_effects='none'`` is evidence-backed; 5xx/timeouts
+    get ``'unknown'`` plus ``trace_id``/``request_id`` correlation.
+    """
+    _apply_recovery_fields(err, status_code, retry_after_seconds)
+    _apply_5xx_correlation(err, status_code, trace_id)
+    return err

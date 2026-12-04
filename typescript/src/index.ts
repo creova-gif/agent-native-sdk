@@ -10,7 +10,7 @@ import type {
   ActionDefinition, ActiveApprovalSummary, AgentErrorResponse, DryRunPreview, ExecuteHeaders,
   ExecuteResult, GatewayMode, MCPDiagnosticsResponse, MCPHealthResponse, MCPToolsManifest,
   RateLimitMetadata, RedactedExecutionRecord, RegistryOptions, RollbackPreview,
-  RollbackPreviewStep, RollbackResult, StoredApproval, StoredRecord,
+  RollbackPreviewStep, RollbackResult, RollbackStepError, StoredApproval, StoredRecord,
 } from "./types.ts";
 
 export {
@@ -28,7 +28,7 @@ export type {
   MCPDiagnosticsResponse, MCPHealthResponse, MCPToolAnnotations, MCPToolDefinition,
   MCPToolsManifest, PayloadDiff, PayloadFieldChange, RateLimitDecision, RateLimitMetadata,
   RedactedExecutionRecord, RegistryOptions, RemoteJWKSFetcherOptions, RollbackPreview,
-  RollbackPreviewStep, RollbackResult, TenantRateLimiterOptions,
+  RollbackPreviewStep, RollbackResult, RollbackStepError, TenantRateLimiterOptions,
 } from "./types.ts";
 
 class ActionTimeoutError extends Error {
@@ -76,6 +76,97 @@ function buildActionTimeoutError(
     }],
     retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
     recoverySuggestion: "Retry once downstream latency clears; prior dry-run approval remains valid.",
+    retryable: true,
+    sideEffects: "unknown",
+    fix: "Retry with a smaller payload or increase actionTimeoutMs on the registry.",
+    hint: "The handler may still be running — rely on Idempotency-Key for safe retries.",
+  };
+}
+
+// T0.5 agent-ready error contract — mirrors src/agent_native_sdk/errors.py.
+const ERROR_FIX_HINTS: Record<string, readonly [string, string]> = {
+  AUTHENTICATION_REQUIRED: [
+    "Supply a valid Authorization: Bearer <token> or X-API-Key header.",
+    "Check credential validity, expiry, and tenant binding.",
+  ],
+  INVALID_AUTH_TOKEN: [
+    "Provide a valid Bearer token or API key.",
+    "Check token expiry, signature, and allowed algorithms.",
+  ],
+  TENANT_MISMATCH: [
+    "Use credentials scoped to the target org_id.",
+    "The authenticated org does not match the requested tenant.",
+  ],
+  RATE_LIMIT_EXCEEDED: [
+    "Wait for the rate-limit window to reset, then retry.",
+    "Respect Retry-After / X-RateLimit-Reset headers with backoff.",
+  ],
+  ACTION_TIMEOUT: [
+    "Retry with a smaller payload or increase the configured timeout.",
+    "The handler may still be running — the Idempotency-Key keeps retries safe.",
+  ],
+  DRY_RUN_REQUIRED: [
+    "Send the dry-run preview flag first, then retry the live call.",
+    "This action requires a dry-run approval before live execution.",
+  ],
+  IDEMPOTENCY_KEY_PAYLOAD_MISMATCH: [
+    "Reuse the original payload for this Idempotency-Key or mint a new key.",
+    "An Idempotency-Key is bound to its first request payload.",
+  ],
+  IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK: [
+    "Mint a fresh Idempotency-Key before retrying the mutation.",
+    "Rolled-back keys are terminal and cannot be reused.",
+  ],
+  IDEMPOTENCY_KEY_IN_FLIGHT: [
+    "Wait for the in-flight execution to settle, then retry with the same key.",
+    "The same Idempotency-Key is already executing.",
+  ],
+  GLOBAL_ROLLBACK_DISABLED: [
+    "Enable global rollback or use per-transaction rollback.",
+    "Global rollback is disabled by configuration.",
+  ],
+  SCHEMA_VALIDATION_FAILED: [
+    "Apply each fieldHints[i].suggestedFix or use retryExample.",
+    "Request body failed schema validation.",
+  ],
+  INTERNAL_ACTION_ERROR: [
+    "Retry once; if persistent, correlate via traceId in server logs.",
+    "Unhandled exception in the action handler.",
+  ],
+  UNKNOWN_AGENT_ACTION: [
+    "Use a registered action name from /mcp/tools.json.",
+    "The requested action is not registered on this gateway.",
+  ],
+};
+
+const TERMINAL_ERROR_CODES: ReadonlySet<string> = new Set([
+  "IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK",
+  "TENANT_MISMATCH",
+  "GLOBAL_ROLLBACK_DISABLED",
+]);
+
+function isAgentErrorBody(body: unknown): body is AgentErrorResponse {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    (body as { status?: unknown }).status === "error"
+  );
+}
+
+/** Fill fix/hint + recovery classification on any rejection (T0.5 parity). */
+function applyErrorContract(
+  body: AgentErrorResponse,
+  status: number,
+  retryAfterSeconds?: number
+): AgentErrorResponse {
+  const fixHint = ERROR_FIX_HINTS[body.errorCode];
+  return {
+    ...body,
+    fix: body.fix ?? fixHint?.[0],
+    hint: body.hint ?? fixHint?.[1],
+    retryable: body.retryable ?? !TERMINAL_ERROR_CODES.has(body.errorCode),
+    retryAfterSeconds: body.retryAfterSeconds ?? retryAfterSeconds,
+    sideEffects: body.sideEffects ?? (status < 500 ? "none" : "unknown"),
   };
 }
 
@@ -240,6 +331,7 @@ export class AgentNativeTSRegistry {
               },
             ],
             recoverySuggestion: `Respect Retry-After (${String(decision.retryAfterSeconds)}s) and retry with backoff.`,
+            retryAfterSeconds: decision.retryAfterSeconds,
           },
         };
       }
@@ -260,7 +352,11 @@ export class AgentNativeTSRegistry {
           this.recordFailureForSelfHeal(orgId, headers.transactionId, actionName);
         }
       }
-      return withRateLimit(result);
+      const contracted =
+        result.status >= 400 && isAgentErrorBody(result.body)
+          ? { ...result, body: applyErrorContract(result.body, result.status) }
+          : result;
+      return withRateLimit(contracted);
     };
 
     if (this.mode !== "disabled") {
@@ -333,20 +429,26 @@ export class AgentNativeTSRegistry {
           if (err instanceof ActionTimeoutError) {
             return withRateLimit({
               status: 504,
-              body: buildActionTimeoutError(action.name, err.timeoutMs, validatedInput),
+              body: applyErrorContract(
+                buildActionTimeoutError(action.name, err.timeoutMs, validatedInput),
+                504
+              ),
             });
           }
           return withRateLimit({
             status: 500,
-            body: {
-              status: "error",
-              errorCode: "INTERNAL_ACTION_ERROR",
-              message: `Execution failed for action '${action.name}': ${String(err)}`,
-              actionName: action.name,
-              fieldHints: [],
-              retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
-              recoverySuggestion: "Inspect error details or retry once transient conditions clear.",
-            },
+            body: applyErrorContract(
+              {
+                status: "error",
+                errorCode: "INTERNAL_ACTION_ERROR",
+                message: `Execution failed for action '${action.name}': ${String(err)}`,
+                actionName: action.name,
+                fieldHints: [],
+                retryExample: redactSensitiveData(validatedInput) as Record<string, unknown>,
+                recoverySuggestion: "Inspect error details or retry once transient conditions clear.",
+              },
+              500
+            ),
           });
         }
       }
@@ -579,9 +681,9 @@ export class AgentNativeTSRegistry {
     const normalizedOrg = normalizeOrgId(orgId);
     const existing = this.diagnostics.get(normalizedOrg);
     if (!existing) {
-      return createZeroDiagnostics(normalizedOrg);
+      return { ...createZeroDiagnostics(normalizedOrg), known_org: false, first_seen_at: null };
     }
-    return { ...existing };
+    return { ...existing, known_org: true };
   }
 
   renderPrometheusMetrics(orgId?: string): string {
@@ -748,14 +850,17 @@ export class AgentNativeTSRegistry {
     if (!this.enableGlobalRollback) {
       return {
         status: 403,
-        body: {
-          status: "error",
-          errorCode: "GLOBAL_ROLLBACK_DISABLED",
-          message: "Global rollback is disabled on this registry instance.",
-          fieldHints: [],
-          recoverySuggestion:
-            "Use rollback(idempotencyKey) or rollbackTransaction(transactionId), or set enableGlobalRollback: true.",
-        },
+        body: applyErrorContract(
+          {
+            status: "error",
+            errorCode: "GLOBAL_ROLLBACK_DISABLED",
+            message: "Global rollback is disabled on this registry instance.",
+            fieldHints: [],
+            recoverySuggestion:
+              "Use rollback(idempotencyKey) or rollbackTransaction(transactionId), or set enableGlobalRollback: true.",
+          },
+          403
+        ),
       };
     }
     const normalizedOrg = normalizeOrgId(orgId);
@@ -803,6 +908,8 @@ export class AgentNativeTSRegistry {
     const updated: MCPDiagnosticsResponse = {
       ...current,
       [field]: current[field] + delta,
+      known_org: true,
+      first_seen_at: current.first_seen_at ?? new Date().toISOString(),
     };
     setBoundedFifo(this.diagnostics, normalizedOrg, updated, MAX_DIAGNOSTICS_ORGS);
   }
@@ -930,11 +1037,15 @@ export class AgentNativeTSRegistry {
         rolledBackActions: [],
         restoredSnapshots: [],
         errors: [],
+        failedSteps: [],
+        completedSteps: [],
       };
     }
 
     const rolledBackActions: string[] = [];
     const restoredSnapshots: Record<string, unknown>[] = [];
+    const failedSteps: RollbackStepError[] = [];
+    const completedSteps: string[] = [];
 
     for (const rec of active) {
       const action = this.actions.get(rec.actionName);
@@ -946,18 +1057,28 @@ export class AgentNativeTSRegistry {
             restored = res;
           }
         } catch (err: unknown) {
+          const message = String(err);
+          failedSteps.push({
+            actionName: rec.actionName,
+            idempotencyKey: rec.idempotencyKey,
+            errorCode: "ROLLBACK_STEP_FAILED",
+            message: String(redactSensitiveData(message)),
+          });
           return {
             status: "partial_failure",
             ...meta,
             rolledBackActions,
-            restoredSnapshots,
-            errors: [String(err)],
+            restoredSnapshots: restoredSnapshots.map((s) => redactSensitiveData(s) as Record<string, unknown>),
+            errors: [String(redactSensitiveData(message))],
+            failedSteps,
+            completedSteps,
           };
         }
       }
       rec.rolledBack = true;
       this.incrementDiagnostics(rec.orgId, "rollbacks");
       rolledBackActions.push(rec.actionName);
+      completedSteps.push(rec.actionName);
       restoredSnapshots.push(restored);
     }
 
@@ -965,8 +1086,10 @@ export class AgentNativeTSRegistry {
       status: "rolled_back",
       ...meta,
       rolledBackActions,
-      restoredSnapshots,
+      restoredSnapshots: restoredSnapshots.map((s) => redactSensitiveData(s) as Record<string, unknown>),
       errors: [],
+      failedSteps,
+      completedSteps,
     };
   }
 }
