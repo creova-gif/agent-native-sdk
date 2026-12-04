@@ -31,6 +31,8 @@ class FieldErrorHint(BaseModel):
 
 SideEffectClass = Literal["none", "partial", "complete", "unknown"]
 
+ReversibilityClass = Literal["reversible", "compensatable", "irreversible"]
+
 
 class AgentErrorResponse(BaseModel):
     """Structured error response designed for single-turn agent self-correction (ADR-001)."""
@@ -90,6 +92,9 @@ class DryRunPreview(BaseModel):
     state_diff: dict[str, Any] = Field(default_factory=dict)
     side_effects: list[str] = Field(default_factory=list)
     reversible: bool = True
+    reversibility: ReversibilityClass = "irreversible"
+    rollback_confidence: float = 0.0
+    external_side_effect: bool = False
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -172,6 +177,9 @@ class MCPToolDefinition(BaseModel):
     inputSchema: dict[str, Any]
     outputSchema: dict[str, Any] | None = None
     annotations: MCPToolAnnotations
+    reversibility: ReversibilityClass = "irreversible"
+    rollbackConfidence: float = 0.0
+    externalSideEffect: bool = False
     requiredHeaders: list[str] = Field(default_factory=list)
     optionalHeaders: list[str] = Field(default_factory=list)
     examplePayload: dict[str, Any] | None = None
@@ -229,6 +237,7 @@ class MCPDiagnosticsResponse(BaseModel):
     rollbacks: int = 0
     known_org: bool = False
     first_seen_at: str | None = None
+    actions_by_reversibility: dict[str, int] = Field(default_factory=dict)
 
 
 class MCPTextContent(BaseModel):
@@ -306,3 +315,6 @@ class ActionSpec:
     query_params: set[str] = field(default_factory=set)
     path_params: set[str] = field(default_factory=set)
     param_validators: dict[str, Any] = field(default_factory=dict)
+    reversibility: ReversibilityClass = "irreversible"
+    rollback_confidence: float = 0.0
+    external_side_effect: bool = False

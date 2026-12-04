@@ -40,6 +40,8 @@ export interface AgentErrorResponse {
   requestId?: string;
 }
 
+export type ReversibilityClass = "reversible" | "compensatable" | "irreversible";
+
 export interface DryRunPreview {
   status: "dry_run";
   dryRun: true;
@@ -50,6 +52,10 @@ export interface DryRunPreview {
   stateDiff: Record<string, unknown>;
   sideEffects: string[];
   reversible: boolean;
+  /** T0.7 reversibility contract — what cannot be undone, by class. */
+  reversibility: ReversibilityClass;
+  rollbackConfidence: number;
+  externalSideEffect: boolean;
   warnings: string[];
 }
 
@@ -111,6 +117,9 @@ export interface MCPToolDefinition {
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown> | null;
   annotations: MCPToolAnnotations;
+  reversibility: ReversibilityClass;
+  rollbackConfidence: number;
+  externalSideEffect: boolean;
   requiredHeaders: string[];
   optionalHeaders: string[];
   examplePayload?: Record<string, unknown> | null;
@@ -158,6 +167,8 @@ export interface MCPDiagnosticsResponse {
   known_org?: boolean;
   /** ISO-8601 timestamp of the org's first recorded request. */
   first_seen_at?: string | null;
+  /** Registered-action counts by reversibility class (T0.7 coverage, never a flat %). */
+  actions_by_reversibility?: Record<string, number>;
 }
 
 export interface RedactedExecutionRecord {
@@ -294,6 +305,12 @@ export interface ActionDefinition<
   outputSchema?: Record<string, unknown>;
   examplePayload?: TInput;
   sideEffects?: string[];
+  /** Explicit reversibility class; derived safely when omitted (never 'reversible' for unsafe/unknown). */
+  reversibility?: ReversibilityClass;
+  /** Author-estimated rollback confidence in [0, 1]; derived when omitted. */
+  rollbackConfidence?: number;
+  /** True when the action causes effects outside gateway-managed state (email, payments, third parties). */
+  externalSideEffect?: boolean;
   validate?: (input: unknown) => { ok: true; data: TInput } | { ok: false; hints: FieldErrorHint[] };
   dryRun?: (
     input: TInput

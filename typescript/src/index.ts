@@ -9,7 +9,7 @@ import {
 import type {
   ActionDefinition, ActiveApprovalSummary, AgentErrorResponse, DryRunPreview, ExecuteHeaders,
   ExecuteResult, GatewayMode, MCPDiagnosticsResponse, MCPHealthResponse, MCPToolsManifest,
-  RateLimitMetadata, RedactedExecutionRecord, RegistryOptions, RollbackPreview,
+  RateLimitMetadata, RedactedExecutionRecord, ReversibilityClass, RegistryOptions, RollbackPreview,
   RollbackPreviewStep, RollbackResult, RollbackStepError, StoredApproval, StoredRecord,
 } from "./types.ts";
 
@@ -27,8 +27,8 @@ export type {
   JWTVerificationResult,
   MCPDiagnosticsResponse, MCPHealthResponse, MCPToolAnnotations, MCPToolDefinition,
   MCPToolsManifest, PayloadDiff, PayloadFieldChange, RateLimitDecision, RateLimitMetadata,
-  RedactedExecutionRecord, RegistryOptions, RemoteJWKSFetcherOptions, RollbackPreview,
-  RollbackPreviewStep, RollbackResult, RollbackStepError, TenantRateLimiterOptions,
+  RedactedExecutionRecord, RegistryOptions, RemoteJWKSFetcherOptions, ReversibilityClass,
+  RollbackPreview, RollbackPreviewStep, RollbackResult, RollbackStepError, TenantRateLimiterOptions,
 } from "./types.ts";
 
 class ActionTimeoutError extends Error {
@@ -144,6 +144,29 @@ const TERMINAL_ERROR_CODES: ReadonlySet<string> = new Set([
   "TENANT_MISMATCH",
   "GLOBAL_ROLLBACK_DISABLED",
 ]);
+
+// T0.7 reversibility contract — mirrors decorators._resolve_reversibility.
+function actionReversibility(
+  action: ActionDefinition<Record<string, unknown>, unknown>
+): ReversibilityClass {
+  if (action.reversibility !== undefined) {
+    return action.reversibility;
+  }
+  if (action.readOnly) {
+    return "reversible";
+  }
+  return action.rollback ? "compensatable" : "irreversible";
+}
+
+function actionRollbackConfidence(
+  action: ActionDefinition<Record<string, unknown>, unknown>
+): number {
+  if (action.rollbackConfidence !== undefined) {
+    return action.rollbackConfidence;
+  }
+  const cls = actionReversibility(action);
+  return cls === "reversible" ? 1 : cls === "compensatable" ? 0.5 : 0;
+}
 
 function isAgentErrorBody(body: unknown): body is AgentErrorResponse {
   return (
@@ -291,6 +314,16 @@ export class AgentNativeTSRegistry {
     TInput extends Record<string, unknown> = Record<string, unknown>,
     TOutput = unknown,
   >(def: ActionDefinition<TInput, TOutput>): void {
+    if (
+      def.rollbackConfidence !== undefined &&
+      (!Number.isFinite(def.rollbackConfidence) ||
+        def.rollbackConfidence < 0 ||
+        def.rollbackConfidence > 1)
+    ) {
+      throw new Error(
+        `Invalid rollbackConfidence '${String(def.rollbackConfidence)}' for action '${def.name}'. Must be within [0, 1].`
+      );
+    }
     this.actions.set(
       def.name,
       def as unknown as ActionDefinition<Record<string, unknown>, unknown>
@@ -710,7 +743,11 @@ export class AgentNativeTSRegistry {
     if (!existing) {
       return { ...createZeroDiagnostics(normalizedOrg), known_org: false, first_seen_at: null };
     }
-    return { ...existing, known_org: true };
+    const coverage: Record<string, number> = { reversible: 0, compensatable: 0, irreversible: 0 };
+    for (const action of this.actions.values()) {
+      coverage[actionReversibility(action)] += 1;
+    }
+    return { ...existing, known_org: true, actions_by_reversibility: coverage };
   }
 
   renderPrometheusMetrics(orgId?: string): string {
@@ -1034,6 +1071,9 @@ export class AgentNativeTSRegistry {
         stateDiff: custom.stateDiff ?? { proposedInput: validatedInput },
         sideEffects: custom.sideEffects ?? action.sideEffects ?? [],
         reversible: custom.reversible ?? Boolean(action.rollback || action.readOnly),
+        reversibility: custom.reversibility ?? actionReversibility(action),
+        rollbackConfidence: custom.rollbackConfidence ?? actionRollbackConfidence(action),
+        externalSideEffect: custom.externalSideEffect ?? Boolean(action.externalSideEffect),
         warnings: custom.warnings ?? defaultWarnings,
       };
     }
@@ -1049,6 +1089,9 @@ export class AgentNativeTSRegistry {
       stateDiff: { before: snap, proposedInput: validatedInput },
       sideEffects: action.sideEffects ?? [],
       reversible: Boolean(action.rollback || action.readOnly),
+      reversibility: actionReversibility(action),
+      rollbackConfidence: actionRollbackConfidence(action),
+      externalSideEffect: Boolean(action.externalSideEffect),
       warnings: defaultWarnings,
     };
   }

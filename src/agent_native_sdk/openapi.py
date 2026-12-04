@@ -300,6 +300,8 @@ def _build_imported_spec(route: APIRoute, method: str, action_name: str) -> Acti
         tags=[str(t) for t in (route.tags or [])],
         method=method,
         path=_route_path_format(route),
+        reversibility="reversible" if is_read_only else "irreversible",
+        rollback_confidence=1.0 if is_read_only else 0.0,
     )
     return inspect_api_route(route, raw_spec)
 

@@ -81,6 +81,10 @@ export function buildMcpManifest(cfg: ManifestConfig): MCPToolsManifest {
     if (a.requireDryRun) {
       requiredHeaders.push("X-Dry-Run (required prior to live mutation)");
     }
+    const reversibility =
+      a.reversibility ?? (a.readOnly ? "reversible" : a.rollback ? "compensatable" : "irreversible");
+    const rollbackConfidence =
+      a.rollbackConfidence ?? (reversibility === "reversible" ? 1 : reversibility === "compensatable" ? 0.5 : 0);
     tools.push({
       name: a.name,
       description: a.description,
@@ -96,6 +100,9 @@ export function buildMcpManifest(cfg: ManifestConfig): MCPToolsManifest {
         supportsDryRun: true,
         supportsRollback: Boolean(a.rollback),
       },
+      reversibility,
+      rollbackConfidence,
+      externalSideEffect: Boolean(a.externalSideEffect),
       requiredHeaders,
       optionalHeaders,
       examplePayload: a.examplePayload

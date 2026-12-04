@@ -752,6 +752,9 @@ def _preview_from_dict(spec: ActionSpec, data: dict[str, Any]) -> DryRunPreview:
         state_diff=dict(data.get("state_diff", {})),
         side_effects=list(data.get("side_effects", spec.side_effects)),
         reversible=spec.rollback_fn is not None or spec.read_only,
+        reversibility=spec.reversibility,
+        rollback_confidence=spec.rollback_confidence,
+        external_side_effect=spec.external_side_effect,
         warnings=list(data.get("warnings", [])),
     )
 
@@ -777,6 +780,9 @@ def _build_default_preview(
         state_diff={"before": pre_snapshot, "proposed_input": validated_payload},
         side_effects=list(spec.side_effects),
         reversible=spec.rollback_fn is not None or spec.read_only,
+        reversibility=spec.reversibility,
+        rollback_confidence=spec.rollback_confidence,
+        external_side_effect=spec.external_side_effect,
         warnings=warnings,
     )
 
@@ -801,6 +807,9 @@ def _build_mcp_tool_definition(spec: ActionSpec) -> MCPToolDefinition:
             supportsDryRun=True,
             supportsRollback=spec.rollback_fn is not None,
         ),
+        reversibility=spec.reversibility,
+        rollbackConfidence=spec.rollback_confidence,
+        externalSideEffect=spec.external_side_effect,
         requiredHeaders=required_headers,
         optionalHeaders=optional_headers,
         examplePayload=spec.example_payload,
@@ -815,6 +824,9 @@ def _format_action_flags(spec: ActionSpec) -> str:
         flags.append("requires-dry-run-first")
     if spec.rollback_fn is not None:
         flags.append("rollback-supported")
+    flags.append(f"reversibility:{spec.reversibility}")
+    if spec.external_side_effect:
+        flags.append("external-side-effects")
     return ", ".join(flags)
 
 
@@ -827,6 +839,12 @@ def _format_action_markdown(spec: ActionSpec) -> list[str]:
         section.append(f"- **Example Payload:** `{json.dumps(spec.example_payload, sort_keys=True)}`")
     if spec.side_effects:
         section.append(f"- **Side Effects:** {', '.join(spec.side_effects)}")
+    section.append(
+        f"- **Reversibility:** `{spec.reversibility}` "
+        f"(rollback confidence {spec.rollback_confidence:.2f}"
+        + (", includes external side effects" if spec.external_side_effect else "")
+        + ")"
+    )
     section.append("")
     return section
 
@@ -1101,7 +1119,15 @@ class AgentNativeSDK:
     async def _get_diagnostics_endpoint(self, request: AnyRequest) -> Response:
         org_id = self._auth_org(request)
         diagnostics = self.telemetry.get_diagnostics(org_id)
+        diagnostics.actions_by_reversibility = self._reversibility_coverage()
         return apply_security_headers(JSONResponse(status_code=200, content=diagnostics.model_dump()))
+
+    def _reversibility_coverage(self) -> dict[str, int]:
+        """Registered-action counts by reversibility class (coverage, never a flat %)."""
+        coverage = {"reversible": 0, "compensatable": 0, "irreversible": 0}
+        for spec in self._actions.values():
+            coverage[spec.reversibility] += 1
+        return coverage
 
     async def _get_metrics_endpoint(self, request: AnyRequest) -> Response:
         org_id = _resolve_metrics_org(request, self.api_keys, self.jwt_verifier)
