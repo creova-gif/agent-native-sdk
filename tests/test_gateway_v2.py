@@ -1300,7 +1300,7 @@ def test_idempotent_response_preserves_raw_headers_and_background() -> None:
         resp = JSONResponse(status_code=200, content={"user": body.user, "active": True})
         resp.set_cookie("session_id", "sess_abc")
         resp.set_cookie("csrf_token", "csrf_xyz")
-        resp.headers["X-Session-Region"] = "us-east"
+        resp.headers["X-Tenant-Region"] = "us-east"
         return resp
 
     sdk.mount(app)
@@ -1313,7 +1313,7 @@ def test_idempotent_response_preserves_raw_headers_and_background() -> None:
     )
     assert first.status_code == 200
     assert first.headers.get("X-Idempotent-Replay") == "false"
-    assert first.headers.get("X-Session-Region") == "us-east"
+    assert first.headers.get("X-Tenant-Region") == "us-east"
     first_cookies = first.headers.get_list("set-cookie")
     assert len(first_cookies) == 2
     assert any("session_id=sess_abc" in c for c in first_cookies)
@@ -1328,11 +1328,10 @@ def test_idempotent_response_preserves_raw_headers_and_background() -> None:
     )
     assert replay.status_code == 200
     assert replay.headers.get("X-Idempotent-Replay") == "true"
-    assert replay.headers.get("X-Session-Region") == "us-east"
+    assert replay.headers.get("X-Tenant-Region") == "us-east"
+    # T0.8 allowlist: Set-Cookie and volatile/session headers are never replayed.
     replay_cookies = replay.headers.get_list("set-cookie")
-    assert len(replay_cookies) == 2
-    assert any("session_id=sess_abc" in c for c in replay_cookies)
-    assert any("csrf_token=csrf_xyz" in c for c in replay_cookies)
+    assert replay_cookies == []
     assert [k.lower() for k, _ in replay.headers.raw].count(b"content-length") == 1
     assert bg_log == ["audit:alice"]
     sdk.close()

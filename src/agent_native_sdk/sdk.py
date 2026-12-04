@@ -100,6 +100,45 @@ _FILTERED_RESP_HEADERS = frozenset(
         b"retry-after",
     }
 )
+_REPLAY_CONTENT_HEADERS = frozenset({b"content-type", b"content-language", b"content-encoding"})
+_REPLAY_X_DENY_EXACT = frozenset(
+    {
+        b"x-idempotent-replay",
+        b"x-agent-action",
+        b"x-dry-run-executed",
+        b"x-agent-transaction-id",
+        b"x-ratelimit-limit",
+        b"x-ratelimit-remaining",
+        b"x-request-id",
+        b"x-correlation-id",
+        b"x-trace-id",
+        b"x-amzn-trace-id",
+        b"x-forwarded-for",
+        b"x-forwarded-host",
+        b"x-forwarded-proto",
+        b"x-real-ip",
+    }
+)
+_REPLAY_X_DENY_SUBSTRINGS = (
+    b"cookie",
+    b"token",
+    b"secret",
+    b"credential",
+    b"authorization",
+    b"session",
+)
+
+
+def _is_replayable_header(name: bytes) -> bool:
+    """T0.8 replay-header allowlist: deterministic content headers + explicitly safe X-*."""
+    lowered = name.lower()
+    if lowered in _REPLAY_CONTENT_HEADERS:
+        return True
+    if not lowered.startswith(b"x-"):
+        return False
+    return not (
+        lowered in _REPLAY_X_DENY_EXACT or any(s in lowered for s in _REPLAY_X_DENY_SUBSTRINGS)
+    )
 
 
 @dataclass(slots=True)
@@ -665,6 +704,15 @@ def _extract_preserved_headers(raw_headers: Sequence[tuple[bytes, bytes]]) -> li
         if k_bytes.lower() not in _FILTERED_RESP_HEADERS:
             preserved.append((k_bytes.decode("latin-1"), v_bytes.decode("latin-1")))
     return preserved
+
+
+def _extract_replay_headers(raw_headers: Sequence[tuple[bytes, bytes]]) -> list[tuple[str, str]]:
+    """T0.8: headers safe to persist for idempotent replay (allowlist, not blocklist)."""
+    replayable: list[tuple[str, str]] = []
+    for k_bytes, v_bytes in raw_headers:
+        if _is_replayable_header(k_bytes):
+            replayable.append((k_bytes.decode("latin-1"), v_bytes.decode("latin-1")))
+    return replayable
 
 
 def _append_stored_headers(resp: Response, headers: Sequence[tuple[str, str]]) -> None:
@@ -1524,6 +1572,7 @@ class AgentNativeSDK:
         raw_bytes = await _read_response_bytes(response)
         media_type = _clean_media_type(response)
         preserved_headers = _extract_preserved_headers(response.raw_headers)
+        replay_headers = _extract_replay_headers(response.raw_headers)
         parsed_body = _decode_response_body_for_store(response.status_code, raw_bytes)
         self.store.commit_execution(
             org_id=ctx.org_id,
@@ -1533,7 +1582,7 @@ class AgentNativeSDK:
             status_code=response.status_code,
             response_body=parsed_body,
             response_media_type=media_type,
-            response_headers=preserved_headers,
+            response_headers=replay_headers,
             response_raw_bytes=raw_bytes,
         )
         rebuilt = _build_live_buffered_response(
