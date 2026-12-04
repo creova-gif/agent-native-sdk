@@ -1,25 +1,95 @@
 # TODOS
 
-Deferred Phase 3 engineering items tracked after `v0.4.0` (`ADR-005`).
+Deferred engineering items tracked after `v0.4.0` (`ADR-005`, `ADR-006`) and the
+approved v0.4 expansion plan (`docs/designs/ceo-and-eng-review-plan.md`,
+autoplan run `main-autoplan-20261130-103048`). Accepted deferrals are removed;
+what remains is genuinely deferred, demand-gated, or pending owner opt-in.
 
-## Hosted Control Plane & Billing
+## Demand-Gated Platform Work
 
-### Next.js 15 Multi-Cluster Hosted Control Plane & Stripe Billing
+### Hosted Control Plane & Billing (EXP-A / T11)
 
-- **What:** Build the multi-cluster browser Control Plane (`Next.js 15` App Router, `React 19`, `Turbopack`, `Tailwind CSS v4`, `shadcn/ui`, `lucide-react`, `PostHog`, `Sentry`) and Stripe metered/tiered SaaS billing (`$149-$499/mo`) defined in `docs/designs/control-plane-ui-spec.md`.
-- **Why:** Single-cluster operators can inspect redacted records, dry-run approvals, store health, and live `RollbackPreview` modals via the embedded `GET /mcp/console` (in both Python and TypeScript), whereas multi-cluster enterprise SaaS teams want centralized visual diffing, organization RBAC key provisioning, cross-environment policy rollouts, and metered billing.
-- **Context:** Deferred to Phase 3 (`EXP-1`). Versions `0.2.0` through `0.4.0` ship all gateway data contracts (`GET /mcp/health`, `GET /mcp/diagnostics`, `GET /mcp/metrics`, `GET /mcp/records`, `GET /mcp/approvals`, `GET /mcp/tools.json`, `POST /mcp/rpc`, `GET /mcp/transactions/{tx_id}/preview-rollback`, and `POST /mcp/transactions/{tx_id}/rollback`), `PostgresIdempotencyStore` / `RedisIdempotencyStore`, `JWTVerifier`, and `@agent-native-sdk/typescript` `createFetchHandler()`.
-- **Effort:** XL (human: ~2 weeks / AI: ~4 hours)
-- **Priority:** P2
-- **Depends on:** `docs/designs/control-plane-ui-spec.md`, `GET /mcp/metrics`, `RollbackPreview` endpoints, and `PostgresIdempotencyStore`.
+- **What:** Multi-cluster browser Control Plane (`control-plane/` — ingestion API
+  + Next.js UI + Postgres) and billing. **Demand-gated per gate TD-2a
+  (2026-11-30):** T11b build requires a demand signal — design partners, paid
+  LOI, or a narrower MVP slice — before starting. T11a (spec rewrite +
+  competitive matrix + security/ops spec + egress `schema_version` contract)
+  proceeds unconditionally.
+- **Revenue wedge per gate TD-3a:** self-host flat license is the primary
+  billing track (ships with Helm/container); hosted metered is secondary
+  pending demand.
+- **Context:** All gateway data contracts (`GET /mcp/health`,
+  `/mcp/diagnostics`, `/mcp/metrics`, `/mcp/records`, `/mcp/approvals`,
+  `/mcp/tools.json`, `POST /mcp/rpc`, rollback preview/execute endpoints),
+  `PostgresIdempotencyStore` / `RedisIdempotencyStore`, `JWTVerifier`, and the
+  TypeScript `createFetchHandler()` already ship. The reversibility wire
+  contract (`reversibility`, `rollback_confidence`, `external_side_effect`)
+  landed in T0.7 as the open contract the plane consumes.
+- **Priority:** P3 (gated) · **Depends on:** T8 egress outbox contract,
+  T4 `record_seq` watermark, T11a spec.
 
-## Async Native Store Wrappers
+## Async Execution Adapters
 
-### Optional `asyncpg` / `redis.asyncio` Store Wrappers
+### Executor-Wrapped Async Store Adapters (EXP-D / T6, decision D23)
 
-- **What:** Add optional `AsyncPostgresIdempotencyStore` (`asyncpg`) and `AsyncRedisIdempotencyStore` (`redis.asyncio`) adapters alongside the synchronous PEP-249 `PostgresIdempotencyStore` and `redis-py` `RedisIdempotencyStore` shipped in `v0.4.0`.
-- **Why:** `PostgresIdempotencyStore` and `RedisIdempotencyStore` cover standard multi-pod Kubernetes and Cloud Run clusters with zero mandatory C/Rust driver dependencies; dedicated `asyncpg` and `redis.asyncio` wrappers remove synchronous socket waits on ultra-high-concurrency single-process event loops.
-- **Context:** Shares the identical SQL schema (`BIGSERIAL seq`, `lease_token` fencing, `DELETE ... RETURNING`) and Redis Lua `eval` scripts introduced in `src/agent_native_sdk/distributed_stores.py` (`ADR-005`).
-- **Effort:** S (human: ~1 day / AI: ~25 min)
-- **Priority:** P3
-- **Depends on:** `src/agent_native_sdk/distributed_stores.py` (`ADR-005`).
+- **What:** `run_in_executor`-wrapped sync stores on a bounded
+  `ThreadPoolExecutor` behind an `AsyncIdempotencyStore` seam + middleware
+  await point; `[asyncio]` extra.
+- **Why:** Removes synchronous socket waits on high-concurrency single-process
+  event loops without native `asyncpg`/`redis.asyncio` drivers.
+- **Context:** Native `asyncpg` / `redis.asyncio` store wrappers remain
+  **deferred** — the executor-adapter approach (D23) was chosen to avoid new
+  mandatory C/Rust driver dependencies; revisit only if live-lane benchmarks
+  (T5) show executor contention.
+- **Priority:** P2 · **Depends on:** T5 env-parity lane (sequenced first),
+  T4 `iter_records_range`.
+
+## Protocol & Identity Extensibility
+
+### RFC 8693 Token Exchange (OAuth 2.0 On-Behalf-Of)
+
+- **What:** Full OBO token exchange — issuance, consent, and scope narrowing.
+- **Status:** **Deferred.** EXP-B ships delegated-*claims* verification +
+  propagation (`sub` + `act`, `delegation_policy`) only; exchange semantics
+  stay with the IdP. Revisit if design partners require plane-mediated
+  exchange rather than verify-only propagation.
+- **Priority:** P3.
+
+### MCP `2026-07-28` Compatibility Manifest
+
+- **What:** Advertise/consume the newer MCP revision's capability manifest.
+- **Status:** **Deferred (autoplan 2026-11-30).** Adoption-side negotiation
+  risk noted: clients must opt into revision negotiation; shipping a manifest
+  without measured client demand adds surface without payoff.
+- **Priority:** P3 · **Depends on:** design-partner signal.
+
+## Security Hardening Extras
+
+### JWKS Hardening Extras (beyond T0)
+
+- **What:** Remaining transport hardening beyond the shipped streamed 256KB
+  cap + DNS-rebind connect pinning + `jwks_response_too_large` metric
+  (commit `448045f`): e.g. `kid`-rotation overlap windows, JWKS `Cache-Control`
+  honoring beyond the current refresh cadence, and per-issuer fetch budgets.
+- **Status:** **Deferred.** Core TOCTOU/memory-exhaustion vectors are closed;
+  extras are optimization/hardening, not open vulnerabilities.
+- **Priority:** P3.
+
+## Delight Items (opt-in pending — owner: Justin Mafie)
+
+Carryover delights from the v0.4 plan; each decided at the next delight
+opt-in ceremony. Delight #5 (README quickstart) was promoted into committed
+work as T0.6 and is no longer pending.
+
+- [ ] `GET /mcp/records` cursor pagination params
+- [ ] `/llms.txt` section documenting rollback-preview endpoints
+- [ ] `X-Agent-Transaction-Id` echo on error responses
+- [ ] Per-action `rate_limit_rps` overrides
+- [ ] Automated publish workflows (release checklist automation beyond T10 asserts)
+
+## Completed / Superseded (removed from tracking)
+
+- ~~Optional `asyncpg` / `redis.asyncio` store wrappers~~ — superseded by
+  D23 executor-adapter decision (see above).
+- ~~Remote JWKS fetcher~~ — shipped (`jwks.py`, TS `jwt.ts`) + hardened in T0.
+- ~~README quickstart (delight #5)~~ — shipped in T0.6 (`examples/quickstart/`).

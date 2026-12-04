@@ -9,14 +9,10 @@ Middleware Pipeline:
 from __future__ import annotations
 
 import asyncio
-import inspect
-import json
-import math
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -24,19 +20,12 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.routing import APIRoute
-from pydantic import TypeAdapter, ValidationError
 from starlette.responses import Response
 
-from agent_native_sdk.console import (
-    build_approvals_payload,
-    build_records_payload,
-    parse_records_limit,
-    render_console_html,
-)
 from agent_native_sdk.decorators import get_action_spec
-from agent_native_sdk.diff import build_rollback_preview, compute_payload_diff
+from agent_native_sdk.diff import build_rollback_preview
 from agent_native_sdk.errors import (
     apply_error_contract,
     build_action_error_response,
@@ -48,11 +37,8 @@ from agent_native_sdk.models import (
     AgentActionError,
     AgentErrorResponse,
     DryRunPreview,
-    FieldErrorHint,
     MCPDiagnosticsResponse,
     MCPHealthResponse,
-    MCPToolAnnotations,
-    MCPToolDefinition,
     MCPToolsManifest,
     RollbackPreview,
     RollbackResult,
@@ -61,7 +47,59 @@ from agent_native_sdk.models import (
 )
 from agent_native_sdk.openapi import import_openapi_routes as _import_openapi_routes
 from agent_native_sdk.openapi import inspect_api_route
-from agent_native_sdk.rpc import handle_mcp_rpc
+from agent_native_sdk.routes.endpoints import (
+    approvals_endpoint,
+    console_endpoint,
+    diagnostics_endpoint,
+    health_endpoint,
+    llms_txt_endpoint,
+    mcp_rpc_endpoint,
+    mcp_tools_endpoint,
+    metrics_endpoint,
+    preview_rollback_by_key_endpoint,
+    preview_transaction_rollback_endpoint,
+    records_endpoint,
+    rollback_all_endpoint,
+    rollback_by_key_endpoint,
+    rollback_transaction_endpoint,
+)
+from agent_native_sdk.routes.helpers import (
+    _RAW_PATH_TOKEN_RE,
+    _ActionContext,
+    _attach_optional_rate_headers,
+    _build_action_timeout_error,
+    _build_default_preview,
+    _build_internal_error,
+    _build_live_buffered_response,
+    _build_mcp_tool_definition,
+    _build_payload_too_large_error,
+    _build_rate_limit_error,
+    _build_replay_http_response,
+    _clean_media_type,
+    _clean_optional_header,
+    _close_rpc_client_sync,
+    _coerce_duration_seconds,
+    _copy_api_keys,
+    _decode_response_body_for_store,
+    _extract_preserved_headers,
+    _extract_replay_headers,
+    _extract_slash_params,
+    _format_action_markdown,
+    _hold_keyed_lock,
+    _is_truthy_header,
+    _maybe_apply_gateway_headers,
+    _maybe_await,
+    _parse_json_object_body,
+    _preview_from_dict,
+    _read_response_bytes,
+    _replace_path_token,
+    _reservation_conflict_response,
+    _resolve_rate_limiter,
+    _resolve_store,
+    _try_parse_raw_dict,
+    _validate_action_timeout,
+    _validate_request_inputs,
+)
 from agent_native_sdk.security import (
     GatewayMode,
     RateLimitDecision,
@@ -75,7 +113,6 @@ from agent_native_sdk.security import (
 from agent_native_sdk.store import (
     IdempotencyStore,
     ReservationOutcome,
-    SQLiteIdempotencyStore,
     StoredIdempotencyRecord,
     compute_request_fingerprint,
 )
@@ -85,821 +122,6 @@ if TYPE_CHECKING:
     AnyRequest = Request[Any]
 else:
     AnyRequest = Request
-
-_RAW_PATH_TOKEN_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([a-zA-Z_][a-zA-Z_0-9]*))?\}")
-_FILTERED_RESP_HEADERS = frozenset(
-    {
-        b"content-length",
-        b"content-type",
-        b"x-idempotent-replay",
-        b"x-agent-action",
-        b"x-dry-run-executed",
-        b"x-agent-transaction-id",
-        b"x-ratelimit-limit",
-        b"x-ratelimit-remaining",
-        b"retry-after",
-    }
-)
-_REPLAY_CONTENT_HEADERS = frozenset({b"content-type", b"content-language", b"content-encoding"})
-_REPLAY_X_DENY_EXACT = frozenset(
-    {
-        b"x-idempotent-replay",
-        b"x-agent-action",
-        b"x-dry-run-executed",
-        b"x-agent-transaction-id",
-        b"x-ratelimit-limit",
-        b"x-ratelimit-remaining",
-        b"x-request-id",
-        b"x-correlation-id",
-        b"x-trace-id",
-        b"x-amzn-trace-id",
-        b"x-forwarded-for",
-        b"x-forwarded-host",
-        b"x-forwarded-proto",
-        b"x-real-ip",
-    }
-)
-_REPLAY_X_DENY_SUBSTRINGS = (
-    b"cookie",
-    b"token",
-    b"secret",
-    b"credential",
-    b"authorization",
-    b"session",
-)
-
-
-def _is_replayable_header(name: bytes) -> bool:
-    """T0.8 replay-header allowlist: deterministic content headers + explicitly safe X-*."""
-    lowered = name.lower()
-    if lowered in _REPLAY_CONTENT_HEADERS:
-        return True
-    if not lowered.startswith(b"x-"):
-        return False
-    return not (
-        lowered in _REPLAY_X_DENY_EXACT or any(s in lowered for s in _REPLAY_X_DENY_SUBSTRINGS)
-    )
-
-
-@dataclass(slots=True)
-class _ActionContext:
-    spec: ActionSpec
-    org_id: str
-    is_dry_run: bool
-    idempotency_key: str | None
-    transaction_id: str | None
-    trace_id: str
-    started_at: float
-
-
-def _is_truthy_header(value: str | None) -> bool:
-    if value is None:
-        return False
-    return value.strip().lower() in ("true", "1", "yes", "on")
-
-
-def _clean_optional_header(value: str | None) -> str | None:
-    if value is None:
-        return None
-    stripped = value.strip()
-    return stripped if stripped else None
-
-
-async def _maybe_await(value: Any) -> Any:
-    if inspect.isawaitable(value):
-        return await value
-    return value
-
-
-def _release_keyed_lock(registry: dict[Any, tuple[asyncio.Lock, int]], key: Any) -> None:
-    entry = registry.get(key)
-    if entry is None:
-        return
-    lock, remaining = entry[0], entry[1] - 1
-    if remaining <= 0:
-        registry.pop(key, None)
-    else:
-        registry[key] = (lock, remaining)
-
-
-@asynccontextmanager
-async def _hold_keyed_lock(
-    registry: dict[Any, tuple[asyncio.Lock, int]],
-    key: Any,
-) -> AsyncIterator[None]:
-    existing = registry.get(key)
-    lock, count = existing if existing is not None else (asyncio.Lock(), 0)
-    registry[key] = (lock, count + 1)
-    await lock.acquire()
-    try:
-        yield
-    finally:
-        lock.release()
-        _release_keyed_lock(registry, key)
-
-
-def _close_rpc_client_sync(client: httpx.AsyncClient | None) -> None:
-    if client is None or client.is_closed:
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(client.aclose())
-        return
-    loop.create_task(client.aclose())
-
-
-def _extract_slash_params(convertors: dict[str, Any] | None) -> set[str]:
-    if not convertors:
-        return set()
-    slash_names: set[str] = set()
-    for name, conv in convertors.items():
-        if type(conv).__name__ == "PathConvertor":
-            slash_names.add(name)
-    return slash_names
-
-
-def _replace_path_token(slash_params: set[str], match: re.Match[str]) -> str:
-    name = match.group(1)
-    conv = match.group(2)
-    if conv == "path" or name in slash_params:
-        return f"(?P<{name}>.+)"
-    return f"(?P<{name}>[^/]+)"
-
-
-def _build_invalid_json_error(spec: ActionSpec, issue: str) -> AgentErrorResponse:
-    return AgentErrorResponse(
-        error_code="INVALID_JSON_BODY",
-        message="Request body must be a valid UTF-8 JSON object.",
-        action_name=spec.name,
-        field_hints=[
-            FieldErrorHint(
-                field="body",
-                issue=issue,
-                expected_type="object",
-                suggested_fix="Send a valid UTF-8 JSON object matching inputSchema.",
-                example_value=spec.example_payload or {},
-            )
-        ],
-        retry_example=spec.example_payload,
-        recovery_suggestion="Format the request body as a valid JSON object and retry.",
-    )
-
-
-def _parse_json_object_body(
-    raw_bytes: bytes,
-    spec: ActionSpec,
-) -> tuple[dict[str, Any], AgentErrorResponse | None]:
-    if not raw_bytes:
-        return {}, None
-    try:
-        parsed = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return {}, _build_invalid_json_error(spec, "Malformed JSON syntax or invalid UTF-8 bytes")
-    if not isinstance(parsed, dict):
-        return {}, _build_invalid_json_error(spec, f"Expected JSON object, got {type(parsed).__name__}")
-    return parsed, None
-
-
-def _try_parse_raw_dict(raw_bytes: bytes) -> dict[str, Any] | None:
-    if not raw_bytes:
-        return None
-    try:
-        parsed = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _build_payload_too_large_error(
-    spec: ActionSpec | None,
-    actual_bytes: int,
-    max_bytes: int,
-) -> AgentErrorResponse:
-    example = spec.example_payload if spec is not None else None
-    return AgentErrorResponse(
-        error_code="PAYLOAD_TOO_LARGE",
-        message=f"Request body of {actual_bytes} bytes exceeds maximum limit of {max_bytes} bytes.",
-        action_name=spec.name if spec is not None else None,
-        field_hints=[
-            FieldErrorHint(
-                field="body",
-                issue=f"Payload size ({actual_bytes} bytes) exceeds limit ({max_bytes} bytes)",
-                expected_type=f"JSON object <= {max_bytes} bytes",
-                constraints={"max_bytes": max_bytes, "actual_bytes": actual_bytes},
-                suggested_fix=f"Reduce request body size to at most {max_bytes} bytes and retry.",
-                example_value=example or {},
-            )
-        ],
-        retry_example=example,
-        recovery_suggestion=(
-            f"Shrink the JSON request payload below {max_bytes} bytes or split into smaller batch actions."
-        ),
-    )
-
-
-def _build_console_disabled_error() -> AgentErrorResponse:
-    return AgentErrorResponse(
-        error_code="CONSOLE_DISABLED",
-        message="Agent Governance Console is disabled on this gateway.",
-        recovery_suggestion="Initialize AgentNativeSDK with enable_console=True to enable /mcp/console.",
-    )
-
-
-def _is_gateway_path(path: str) -> bool:
-    return path == "/llms.txt" or path.startswith("/mcp/")
-
-
-def _maybe_apply_gateway_headers(path: str, response: Response) -> Response:
-    if _is_gateway_path(path):
-        return apply_security_headers(response, is_html_console=(path == "/mcp/console"))
-    return response
-
-
-def _resolve_store(
-    store: IdempotencyStore | None,
-    db_path: str,
-    dry_run_ttl_seconds: float,
-    in_flight_ttl_seconds: float,
-) -> IdempotencyStore:
-    if store is not None:
-        return store
-    return SQLiteIdempotencyStore(
-        db_path=db_path,
-        dry_run_ttl_seconds=dry_run_ttl_seconds,
-        in_flight_ttl_seconds=in_flight_ttl_seconds,
-    )
-
-
-def _resolve_rate_limiter(
-    rate_limit_rps: float | None,
-    rate_limit_burst: int | None,
-) -> TenantRateLimiter | None:
-    if rate_limit_rps is None:
-        return None
-    return TenantRateLimiter(rate_limit_rps, rate_limit_burst)
-
-
-def _build_rate_limit_error(
-    spec: ActionSpec | None,
-    decision: RateLimitDecision,
-) -> AgentErrorResponse:
-    example = spec.example_payload if spec is not None else None
-    return AgentErrorResponse(
-        error_code="RATE_LIMIT_EXCEEDED",
-        message=(
-            f"Tenant rate limit of {decision.limit} burst requests exceeded; "
-            f"retry after {decision.retry_after_seconds}s."
-        ),
-        action_name=spec.name if spec is not None else None,
-        field_hints=[
-            FieldErrorHint(
-                field="headers.X-Org-Id",
-                issue="Per-tenant token bucket exhausted",
-                expected_type=f"<= {decision.limit} burst requests",
-                constraints={
-                    "limit": decision.limit,
-                    "remaining": 0,
-                    "retry_after_seconds": decision.retry_after_seconds,
-                },
-                suggested_fix=f"Wait at least {decision.retry_after_seconds}s before retrying.",
-                example_value=decision.retry_after_seconds,
-            )
-        ],
-        retry_example=example,
-        retry_after_seconds=int(decision.retry_after_seconds),
-        recovery_suggestion=(
-            f"Respect Retry-After ({decision.retry_after_seconds}s) with exponential backoff and retry."
-        ),
-    )
-
-
-def _attach_optional_rate_headers(response: Response, decision: RateLimitDecision | None) -> Response:
-    return apply_rate_limit_headers(response, decision) if decision is not None else response
-
-
-def _extract_rpc_meta_dict(raw_bytes: bytes) -> dict[str, Any] | None:
-    parsed = _try_parse_raw_dict(raw_bytes)
-    params = parsed.get("params") if isinstance(parsed, dict) else None
-    meta = params.get("_meta") if isinstance(params, dict) else None
-    return meta if isinstance(meta, dict) else None
-
-
-def _extract_rpc_meta_org(raw_bytes: bytes) -> str:
-    meta = _extract_rpc_meta_dict(raw_bytes)
-    raw_org = meta.get("X-Org-Id") if meta is not None else None
-    return normalize_org_id(str(raw_org)) if raw_org is not None else "default"
-
-
-def _resolve_rpc_rate_org(request: AnyRequest, org_id: str, raw_bytes: bytes, has_api_keys: bool) -> str:
-    if has_api_keys or _clean_optional_header(request.headers.get("X-Org-Id")) is not None:
-        return org_id
-    return _extract_rpc_meta_org(raw_bytes)
-
-
-def _resolve_metrics_org(
-    request: AnyRequest,
-    api_keys: dict[str, str] | None,
-    jwt_verifier: JWTVerifier | None = None,
-) -> str | None:
-    if api_keys is not None or jwt_verifier is not None:
-        return authenticate_request_org(request, api_keys, jwt_verifier=jwt_verifier)
-    query_org = _clean_optional_header(request.query_params.get("org_id"))
-    if query_org is not None:
-        return query_org
-    return _clean_optional_header(request.headers.get("X-Org-Id"))
-
-
-_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?\s*$", re.IGNORECASE)
-_DURATION_UNIT_SECONDS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
-
-
-def _duration_string_seconds(text: str, field: str) -> float:
-    match = _DURATION_RE.match(text)
-    if match is None:
-        raise ValueError(
-            f"Invalid duration {text!r} for {field}. "
-            "Use seconds or '<number><ms|s|m|h|d>' (e.g. '15m', '500ms')."
-        )
-    return float(match.group(1)) * _DURATION_UNIT_SECONDS[(match.group(2) or "s").lower()]
-
-
-def _coerce_duration_seconds(value: float | str | timedelta, *, field: str) -> float:
-    """Accept seconds (float/int), '<number><ms|s|m|h|d>' strings, or timedelta."""
-    if isinstance(value, bool):
-        raise ValueError(f"{field} must be a positive duration, got {value!r}")
-    if isinstance(value, timedelta):
-        seconds = value.total_seconds()
-    elif isinstance(value, str):
-        seconds = _duration_string_seconds(value, field)
-    else:
-        seconds = float(value)
-    if not math.isfinite(seconds) or seconds <= 0:
-        raise ValueError(f"{field} must be > 0, got {value!r}")
-    return seconds
-
-
-def _validate_action_timeout(timeout: float | str | timedelta | None) -> float | None:
-    if timeout is None:
-        return None
-    return _coerce_duration_seconds(timeout, field="action_timeout_seconds")
-
-
-def _build_action_timeout_error(spec: ActionSpec, timeout_seconds: float | None) -> AgentErrorResponse:
-    limit_label = f"{timeout_seconds}s" if timeout_seconds is not None else "configured limit"
-    return AgentErrorResponse(
-        error_code="ACTION_TIMEOUT",
-        message=f"Action '{spec.name}' timed out after {limit_label}.",
-        action_name=spec.name,
-        field_hints=[],
-        retry_example=spec.example_payload,
-        recovery_suggestion=(
-            "Retry with the same Idempotency-Key once downstream latency recovers, "
-            "or reduce request scope."
-        ),
-    )
-
-
-def _copy_api_keys(api_keys: dict[str, str] | None) -> dict[str, str] | None:
-    return dict(api_keys) if api_keys is not None else None
-
-
-def _prefix_adapter_errors(exc: ValidationError, prefix: tuple[str, ...]) -> list[dict[str, Any]]:
-    prefixed: list[dict[str, Any]] = []
-    for raw_err in exc.errors():
-        err_copy: dict[str, Any] = dict(raw_err)
-        raw_loc: tuple[Any, ...] = tuple(err_copy.get("loc", ()))
-        err_copy["loc"] = (*prefix, *raw_loc)
-        prefixed.append(err_copy)
-    return prefixed
-
-
-def _validate_single_adapter(
-    adapter: TypeAdapter[Any],
-    raw_val: Any,
-    loc_prefix: tuple[str, ...],
-    errors: list[dict[str, Any]],
-) -> Any:
-    try:
-        validated = adapter.validate_python(raw_val)
-        return adapter.dump_python(validated, mode="json")
-    except ValidationError as exc:
-        errors.extend(_prefix_adapter_errors(exc, loc_prefix))
-        return raw_val
-
-
-def _validate_path_params(
-    spec: ActionSpec,
-    path_params: dict[str, str],
-    errors: list[dict[str, Any]],
-) -> dict[str, Any]:
-    validated_path: dict[str, Any] = dict(path_params)
-    for name, raw_val in path_params.items():
-        validator = spec.param_validators.get(name)
-        if isinstance(validator, TypeAdapter):
-            validated_path[name] = _validate_single_adapter(validator, raw_val, ("path", name), errors)
-    return validated_path
-
-
-def _validate_single_query_param(
-    name: str,
-    entry: Any,
-    raw_query: dict[str, str],
-    validated_query: dict[str, Any],
-    errors: list[dict[str, Any]],
-) -> None:
-    if not isinstance(entry, tuple):
-        return
-    adapter, is_required = entry
-    if name in raw_query:
-        validated_query[name] = _validate_single_adapter(adapter, raw_query[name], ("query", name), errors)
-    elif is_required:
-        errors.append({"type": "missing", "loc": ("query", name), "msg": "Field required", "input": None})
-
-
-def _validate_query_params(
-    spec: ActionSpec,
-    raw_query: dict[str, str],
-    errors: list[dict[str, Any]],
-) -> dict[str, Any]:
-    validated_query: dict[str, Any] = dict(raw_query)
-    for name in sorted(spec.query_params):
-        _validate_single_query_param(name, spec.param_validators.get(name), raw_query, validated_query, errors)
-    return validated_query
-
-
-def _validate_body_model(
-    spec: ActionSpec,
-    body_dict: dict[str, Any],
-    errors: list[dict[str, Any]],
-) -> dict[str, Any]:
-    if spec.input_model is None:
-        return dict(body_dict)
-    try:
-        instance = spec.input_model.model_validate(body_dict)
-        return dict(instance.model_dump(mode="json"))
-    except ValidationError as exc:
-        errors.extend(dict(e) for e in exc.errors())
-        return dict(body_dict)
-
-
-def _validate_request_inputs(
-    spec: ActionSpec,
-    path_params: dict[str, str],
-    raw_query: dict[str, str],
-    body_dict: dict[str, Any],
-) -> tuple[dict[str, Any], AgentErrorResponse | None]:
-    errors: list[dict[str, Any]] = []
-    validated_path = _validate_path_params(spec, path_params, errors)
-    validated_query = _validate_query_params(spec, raw_query, errors)
-    validated_body = _validate_body_model(spec, body_dict, errors)
-    if errors:
-        merged_raw = {**raw_query, **body_dict, **path_params}
-        return {}, build_validation_error_response(errors, spec=spec, raw_body=merged_raw)
-    return {**validated_query, **validated_body, **validated_path}, None
-
-
-def _build_internal_error(error_code: str, message: str, spec: ActionSpec) -> AgentErrorResponse:
-    return AgentErrorResponse(
-        error_code=error_code,
-        message=message,
-        action_name=spec.name,
-        field_hints=[],
-        retry_example=spec.example_payload,
-        recovery_suggestion="Inspect server logs or retry once transient failure resolves.",
-    )
-
-
-def _build_dry_run_required_error(spec: ActionSpec, validated_payload: dict[str, Any]) -> AgentErrorResponse:
-    return AgentErrorResponse(
-        error_code="DRY_RUN_REQUIRED",
-        message=(
-            f"Action '{spec.name}' is marked destructive/high-risk and requires "
-            "an X-Dry-Run: true preview before live execution."
-        ),
-        action_name=spec.name,
-        field_hints=[
-            FieldErrorHint(
-                field="headers.X-Dry-Run",
-                issue="Live execution attempted before dry-run preview",
-                expected_type="string ('true')",
-                allowed_values=["true"],
-                suggested_fix=(
-                    "Call this exact endpoint first with header 'X-Dry-Run: true' "
-                    "to inspect the DryRunPreview, then repeat without X-Dry-Run."
-                ),
-                example_value="true",
-            )
-        ],
-        retry_example=validated_payload,
-        recovery_suggestion=(
-            "Send the identical request with header 'X-Dry-Run: true' first, "
-            "verify planned_changes, and then re-send without X-Dry-Run."
-        ),
-    )
-
-
-def _build_payload_mismatch_error(
-    spec: ActionSpec,
-    idempotency_key: str,
-    existing: StoredIdempotencyRecord,
-    incoming_payload: dict[str, Any],
-) -> AgentErrorResponse:
-    diff = compute_payload_diff(existing.request_payload, incoming_payload)
-    changed_fields: list[str] = list(diff["changed_fields"])
-    fields_summary = ", ".join(changed_fields) if changed_fields else "request parameters"
-    return AgentErrorResponse(
-        error_code="IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
-        message=(
-            f"Idempotency-Key '{idempotency_key}' was already used with a "
-            f"different request payload on action '{existing.action_name}' "
-            f"(changed_fields: {fields_summary})."
-        ),
-        action_name=spec.name,
-        field_hints=[
-            FieldErrorHint(
-                field="headers.Idempotency-Key",
-                issue=f"Reused Idempotency-Key with modified parameters ({fields_summary})",
-                expected_type="string (unique UUID or deterministic key)",
-                constraints={"diff": diff},
-                suggested_fix=(
-                    f"Generate a new Idempotency-Key for modified fields ({fields_summary}), "
-                    "or resend the original payload."
-                ),
-                example_value=f"{idempotency_key}-v2",
-            )
-        ],
-        retry_example=redact_sensitive_data(existing.request_payload),
-        recovery_suggestion="Supply a fresh Idempotency-Key header for new mutations or match original parameters.",
-    )
-
-
-def _build_rolled_back_conflict_error(spec: ActionSpec, idempotency_key: str) -> AgentErrorResponse:
-    return AgentErrorResponse(
-        error_code="IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK",
-        message=f"Idempotency-Key '{idempotency_key}' was already rolled back and cannot be reused.",
-        action_name=spec.name,
-        field_hints=[
-            FieldErrorHint(
-                field="headers.Idempotency-Key",
-                issue="Idempotency-Key is in terminal ROLLED_BACK state",
-                expected_type="string (fresh UUID)",
-                suggested_fix="Supply a brand-new Idempotency-Key to re-execute this action.",
-                example_value=f"{idempotency_key}-retry",
-            )
-        ],
-        retry_example=spec.example_payload,
-        recovery_suggestion="Generate a fresh Idempotency-Key before retrying a rolled-back mutation.",
-    )
-
-
-def _build_in_flight_conflict_error(spec: ActionSpec | None, idempotency_key: str) -> AgentErrorResponse:
-    return AgentErrorResponse(
-        error_code="IDEMPOTENCY_KEY_IN_FLIGHT",
-        message=f"Idempotency-Key '{idempotency_key}' is currently in flight on another worker.",
-        action_name=spec.name if spec else None,
-        field_hints=[
-            FieldErrorHint(
-                field="headers.Idempotency-Key",
-                issue="Concurrent execution already holds an active IN_FLIGHT lease",
-                expected_type="string",
-                suggested_fix="Wait briefly and retry with the same Idempotency-Key to receive the cached result.",
-                example_value=idempotency_key,
-            )
-        ],
-        retry_example=spec.example_payload if spec else None,
-        recovery_suggestion="Wait for the active request to complete and retry.",
-    )
-
-
-def _reservation_conflict_response(
-    outcome: ReservationOutcome,
-    spec: ActionSpec,
-    idempotency_key: str | None,
-    validated_payload: dict[str, Any],
-) -> tuple[int, AgentErrorResponse]:
-    key_str = idempotency_key or ""
-    if outcome.state == "DRY_RUN_MISSING":
-        return 428, _build_dry_run_required_error(spec, validated_payload)
-    if outcome.state == "CONFLICT_ROLLED_BACK":
-        return 409, _build_rolled_back_conflict_error(spec, key_str)
-    if outcome.state == "CONFLICT_IN_FLIGHT":
-        return 409, _build_in_flight_conflict_error(spec, key_str)
-    assert outcome.record is not None
-    return 409, _build_payload_mismatch_error(spec, key_str, outcome.record, validated_payload)
-
-
-def _is_bodyless_status(status_code: int) -> bool:
-    return status_code in (204, 304) or status_code < 200
-
-
-def _clean_media_type(response: Response) -> str:
-    raw_ct = response.media_type or response.headers.get("content-type") or "application/json"
-    return raw_ct.split(";")[0].strip() or "application/json"
-
-
-def _extract_preserved_headers(raw_headers: Sequence[tuple[bytes, bytes]]) -> list[tuple[str, str]]:
-    preserved: list[tuple[str, str]] = []
-    for k_bytes, v_bytes in raw_headers:
-        if k_bytes.lower() not in _FILTERED_RESP_HEADERS:
-            preserved.append((k_bytes.decode("latin-1"), v_bytes.decode("latin-1")))
-    return preserved
-
-
-def _extract_replay_headers(raw_headers: Sequence[tuple[bytes, bytes]]) -> list[tuple[str, str]]:
-    """T0.8: headers safe to persist for idempotent replay (allowlist, not blocklist)."""
-    replayable: list[tuple[str, str]] = []
-    for k_bytes, v_bytes in raw_headers:
-        if _is_replayable_header(k_bytes):
-            replayable.append((k_bytes.decode("latin-1"), v_bytes.decode("latin-1")))
-    return replayable
-
-
-def _append_stored_headers(resp: Response, headers: Sequence[tuple[str, str]]) -> None:
-    for key, val in headers:
-        resp.raw_headers.append((key.encode("latin-1"), val.encode("latin-1")))
-
-
-def _resolve_replay_bytes(record: StoredIdempotencyRecord) -> bytes:
-    if _is_bodyless_status(record.status_code):
-        return b""
-    if record.response_raw_bytes is not None:
-        return record.response_raw_bytes
-    if record.response_body is not None:
-        return json.dumps(record.response_body).encode("utf-8")
-    return b""
-
-
-def _build_replay_http_response(record: StoredIdempotencyRecord) -> Response:
-    bodyless = _is_bodyless_status(record.status_code)
-    media_type = None if bodyless else (record.response_media_type or "application/json")
-    resp = Response(
-        content=_resolve_replay_bytes(record),
-        status_code=record.status_code,
-        media_type=media_type,
-    )
-    _append_stored_headers(resp, record.response_headers)
-    resp.headers["X-Idempotent-Replay"] = "true"
-    return resp
-
-
-def _coerce_chunk_bytes(chunk: Any) -> bytes:
-    if isinstance(chunk, bytes):
-        return chunk
-    if isinstance(chunk, memoryview):
-        return bytes(chunk)
-    return str(chunk).encode("utf-8")
-
-
-async def _read_response_bytes(response: Response) -> bytes:
-    iterator = getattr(response, "body_iterator", None)
-    if iterator is None:
-        body = getattr(response, "body", b"")
-        return body if isinstance(body, bytes) else bytes(body)
-    chunks: list[bytes] = []
-    async for chunk in iterator:
-        chunks.append(_coerce_chunk_bytes(chunk))
-    return b"".join(chunks)
-
-
-def _decode_response_body_for_store(status_code: int, raw_bytes: bytes) -> Any:
-    if _is_bodyless_status(status_code) or not raw_bytes:
-        return None
-    try:
-        return json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return {"raw": raw_bytes.decode("utf-8", errors="replace")}
-
-
-def _build_live_buffered_response(
-    original: Response,
-    raw_bytes: bytes,
-    preserved_headers: list[tuple[str, str]],
-    media_type: str,
-    has_idempotency_key: bool,
-) -> Response:
-    bodyless = _is_bodyless_status(original.status_code)
-    rebuilt = Response(
-        content=b"" if bodyless else raw_bytes,
-        status_code=original.status_code,
-        media_type=None if bodyless else media_type,
-        background=original.background,
-    )
-    _append_stored_headers(rebuilt, preserved_headers)
-    if has_idempotency_key:
-        rebuilt.headers["X-Idempotent-Replay"] = "false"
-    return rebuilt
-
-
-def _preview_from_dict(spec: ActionSpec, data: dict[str, Any]) -> DryRunPreview:
-    return DryRunPreview(
-        action_name=spec.name,
-        would_succeed=bool(data.get("would_succeed", True)),
-        summary=str(data.get("summary", f"Dry-run preview for {spec.name} succeeded.")),
-        planned_changes=list(data.get("planned_changes", [])),
-        state_diff=dict(data.get("state_diff", {})),
-        side_effects=list(data.get("side_effects", spec.side_effects)),
-        reversible=spec.rollback_fn is not None or spec.read_only,
-        reversibility=spec.reversibility,
-        rollback_confidence=spec.rollback_confidence,
-        external_side_effect=spec.external_side_effect,
-        warnings=list(data.get("warnings", [])),
-    )
-
-
-def _build_default_preview(
-    spec: ActionSpec,
-    validated_payload: dict[str, Any],
-    pre_snapshot: dict[str, Any],
-) -> DryRunPreview:
-    warnings: list[str] = []
-    if spec.destructive:
-        warnings.append(
-            f"Action '{spec.name}' is destructive; ensure Idempotency-Key is set so rollback remains available."
-        )
-    return DryRunPreview(
-        action_name=spec.name,
-        would_succeed=True,
-        summary=(
-            f"Dry-run validated for '{spec.name}' ({spec.method} {spec.path}). "
-            "No database mutations were committed."
-        ),
-        planned_changes=[f"{spec.method} {spec.path} with parameters {validated_payload}"],
-        state_diff={"before": pre_snapshot, "proposed_input": validated_payload},
-        side_effects=list(spec.side_effects),
-        reversible=spec.rollback_fn is not None or spec.read_only,
-        reversibility=spec.reversibility,
-        rollback_confidence=spec.rollback_confidence,
-        external_side_effect=spec.external_side_effect,
-        warnings=warnings,
-    )
-
-
-def _build_mcp_tool_definition(spec: ActionSpec) -> MCPToolDefinition:
-    optional_headers = ["X-Org-Id", "X-Dry-Run", "X-Agent-Transaction-Id"]
-    if not spec.read_only:
-        optional_headers.insert(0, "Idempotency-Key")
-    required_headers = ["X-Dry-Run (required prior to live mutation)"] if spec.require_dry_run else []
-    return MCPToolDefinition(
-        name=spec.name,
-        description=spec.description,
-        method=spec.method,
-        path=spec.path,
-        inputSchema=spec.input_schema,
-        outputSchema=spec.output_schema,
-        annotations=MCPToolAnnotations(
-            readOnlyHint=spec.read_only,
-            destructiveHint=spec.destructive,
-            idempotentHint=spec.idempotent,
-            openWorldHint=False,
-            supportsDryRun=True,
-            supportsRollback=spec.rollback_fn is not None,
-        ),
-        reversibility=spec.reversibility,
-        rollbackConfidence=spec.rollback_confidence,
-        externalSideEffect=spec.external_side_effect,
-        requiredHeaders=required_headers,
-        optionalHeaders=optional_headers,
-        examplePayload=spec.example_payload,
-    )
-
-
-def _format_action_flags(spec: ActionSpec) -> str:
-    flags = ["read-only" if spec.read_only else "mutating"]
-    if spec.destructive:
-        flags.append("destructive")
-    if spec.require_dry_run:
-        flags.append("requires-dry-run-first")
-    if spec.rollback_fn is not None:
-        flags.append("rollback-supported")
-    flags.append(f"reversibility:{spec.reversibility}")
-    if spec.external_side_effect:
-        flags.append("external-side-effects")
-    return ", ".join(flags)
-
-
-def _format_action_markdown(spec: ActionSpec) -> list[str]:
-    section = [
-        f"### `{spec.name}` ({spec.method} `{spec.path}`) [{_format_action_flags(spec)}]",
-        spec.description,
-    ]
-    if spec.example_payload:
-        section.append(f"- **Example Payload:** `{json.dumps(spec.example_payload, sort_keys=True)}`")
-    if spec.side_effects:
-        section.append(f"- **Side Effects:** {', '.join(spec.side_effects)}")
-    section.append(
-        f"- **Reversibility:** `{spec.reversibility}` "
-        f"(rollback confidence {spec.rollback_confidence:.2f}"
-        + (", includes external side effects" if spec.external_side_effect else "")
-        + ")"
-    )
-    section.append("")
-    return section
-
-
-def _rollback_http_response(result: RollbackResult) -> JSONResponse:
-    status_code = 500 if result.status == "partial_failure" else 200
-    return JSONResponse(status_code=status_code, content=result.model_dump())
 
 
 class AgentNativeSDK:
@@ -935,12 +157,8 @@ class AgentNativeSDK:
         self.base_url = base_url.rstrip("/")
         self.description = description
         self.enable_global_rollback = enable_global_rollback
-        self.dry_run_ttl_seconds = _coerce_duration_seconds(
-            dry_run_ttl_seconds, field="dry_run_ttl_seconds"
-        )
-        self.in_flight_ttl_seconds = _coerce_duration_seconds(
-            in_flight_ttl_seconds, field="in_flight_ttl_seconds"
-        )
+        self.dry_run_ttl_seconds = _coerce_duration_seconds(dry_run_ttl_seconds, field="dry_run_ttl_seconds")
+        self.in_flight_ttl_seconds = _coerce_duration_seconds(in_flight_ttl_seconds, field="in_flight_ttl_seconds")
         self.api_keys = _copy_api_keys(api_keys)
         self.jwt_verifier = jwt_verifier
         self.action_timeout_seconds = _validate_action_timeout(action_timeout_seconds)
@@ -1139,37 +357,6 @@ class AgentNativeSDK:
     def _auth_org(self, request: AnyRequest) -> str:
         return authenticate_request_org(request, self.api_keys, jwt_verifier=self.jwt_verifier)
 
-    async def _get_health_endpoint(self) -> Response:
-        self.refresh_routes()
-        healthy = self.store.ping()
-        payload = MCPHealthResponse(
-            status="ok" if healthy else "degraded",
-            app_name=self.app_name,
-            app_version=self.app_version,
-            mode=self.mode,
-            store_backend=type(self.store).__name__,
-            store_healthy=healthy,
-            registered_actions=len(self._actions),
-            uptime_seconds=round(max(0.0, time.monotonic() - self._started_mono), 3),
-        )
-        code = 200 if healthy else 503
-        return apply_security_headers(JSONResponse(status_code=code, content=payload.model_dump()))
-
-    async def _get_llms_txt_endpoint(self) -> Response:
-        self.refresh_routes()
-        return apply_security_headers(PlainTextResponse(content=self.generate_llms_txt()))
-
-    async def _get_mcp_tools_endpoint(self) -> Response:
-        self.refresh_routes()
-        manifest = self.generate_mcp_manifest()
-        return apply_security_headers(JSONResponse(status_code=200, content=manifest.model_dump()))
-
-    async def _get_diagnostics_endpoint(self, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        diagnostics = self.telemetry.get_diagnostics(org_id)
-        diagnostics.actions_by_reversibility = self._reversibility_coverage()
-        return apply_security_headers(JSONResponse(status_code=200, content=diagnostics.model_dump()))
-
     def _reversibility_coverage(self) -> dict[str, int]:
         """Registered-action counts by reversibility class (coverage, never a flat %)."""
         coverage = {"reversible": 0, "compensatable": 0, "irreversible": 0}
@@ -1177,86 +364,49 @@ class AgentNativeSDK:
             coverage[spec.reversibility] += 1
         return coverage
 
+    # Route handlers live in agent_native_sdk.routes.endpoints; these thin bound
+    # methods preserve FastAPI signature resolution (partial() loses __globals__).
+    async def _get_health_endpoint(self) -> Response:
+        return await health_endpoint(self)
+
+    async def _get_llms_txt_endpoint(self) -> Response:
+        return await llms_txt_endpoint(self)
+
+    async def _get_mcp_tools_endpoint(self) -> Response:
+        return await mcp_tools_endpoint(self)
+
+    async def _get_diagnostics_endpoint(self, request: AnyRequest) -> Response:
+        return await diagnostics_endpoint(self, request)
+
     async def _get_metrics_endpoint(self, request: AnyRequest) -> Response:
-        org_id = _resolve_metrics_org(request, self.api_keys, self.jwt_verifier)
-        body = self.telemetry.render_prometheus_metrics(org_id=org_id)
-        resp = PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
-        return apply_security_headers(resp)
+        return await metrics_endpoint(self, request)
 
     async def _get_records_endpoint(self, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        limit = parse_records_limit(request.query_params.get("limit"))
-        payload = build_records_payload(self.store, org_id, limit=limit)
-        return apply_security_headers(JSONResponse(status_code=200, content=payload))
+        return await records_endpoint(self, request)
 
     async def _get_approvals_endpoint(self, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        payload = build_approvals_payload(self.store, org_id)
-        return apply_security_headers(JSONResponse(status_code=200, content=payload))
+        return await approvals_endpoint(self, request)
 
     async def _get_console_endpoint(self) -> Response:
-        if not self.enable_console:
-            err = _build_console_disabled_error()
-            apply_error_contract(err, 404)
-            return apply_security_headers(JSONResponse(status_code=404, content=err.model_dump()))
-        self.refresh_routes()
-        return apply_security_headers(HTMLResponse(content=render_console_html(self)), is_html_console=True)
-
-    def _check_rpc_rate_limit(
-        self,
-        request: AnyRequest,
-        org_id: str,
-        raw_bytes: bytes,
-    ) -> tuple[RateLimitDecision | None, Response | None]:
-        if self.rate_limiter is None:
-            return None, None
-        has_auth = self.api_keys is not None or self.jwt_verifier is not None
-        eff_org = _resolve_rpc_rate_org(request, org_id, raw_bytes, has_auth)
-        decision = self.rate_limiter.check(eff_org)
-        if decision.allowed:
-            return decision, None
-        err = _build_rate_limit_error(None, decision)
-        apply_error_contract(err, 429, retry_after_seconds=int(decision.retry_after_seconds))
-        resp = apply_rate_limit_headers(JSONResponse(status_code=429, content=err.model_dump()), decision)
-        return decision, apply_security_headers(resp)
+        return await console_endpoint(self)
 
     async def _post_mcp_rpc_endpoint(self, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        raw_bytes = await request.body()
-        if len(raw_bytes) > self.max_body_bytes:
-            err = _build_payload_too_large_error(None, len(raw_bytes), self.max_body_bytes)
-            apply_error_contract(err, 413)
-            return apply_security_headers(JSONResponse(status_code=413, content=err.model_dump()))
-        decision, rl_err = self._check_rpc_rate_limit(request, org_id, raw_bytes)
-        if rl_err is not None:
-            return rl_err
-        resp = await handle_mcp_rpc(self, request)
-        return apply_security_headers(_attach_optional_rate_headers(resp, decision))
+        return await mcp_rpc_endpoint(self, request)
 
     async def _preview_rollback_by_key_endpoint(self, idempotency_key: str, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        preview = self.preview_rollback(idempotency_key, org_id=org_id)
-        return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
+        return await preview_rollback_by_key_endpoint(self, idempotency_key, request)
 
     async def _rollback_by_key_endpoint(self, idempotency_key: str, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        result = await self.rollback(idempotency_key, org_id=org_id)
-        return apply_security_headers(_rollback_http_response(result))
+        return await rollback_by_key_endpoint(self, idempotency_key, request)
 
     async def _preview_transaction_rollback_endpoint(self, transaction_id: str, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        preview = self.preview_transaction_rollback(transaction_id, org_id=org_id)
-        return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
+        return await preview_transaction_rollback_endpoint(self, transaction_id, request)
 
     async def _rollback_transaction_endpoint(self, transaction_id: str, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        result = await self.rollback_transaction(transaction_id, org_id=org_id)
-        return apply_security_headers(_rollback_http_response(result))
+        return await rollback_transaction_endpoint(self, transaction_id, request)
 
     async def _rollback_all_endpoint(self, request: AnyRequest) -> Response:
-        org_id = self._auth_org(request)
-        result = await self.rollback_all(org_id=org_id)
-        return apply_security_headers(_rollback_http_response(result))
+        return await rollback_all_endpoint(self, request)
 
     @staticmethod
     def _compile_path_pattern(
@@ -1414,11 +564,7 @@ class AgentNativeSDK:
         status_code: int,
         err_resp: AgentErrorResponse,
     ) -> Response:
-        retry_after = (
-            self.in_flight_ttl_seconds
-            if err_resp.error_code == "IDEMPOTENCY_KEY_IN_FLIGHT"
-            else None
-        )
+        retry_after = self.in_flight_ttl_seconds if err_resp.error_code == "IDEMPOTENCY_KEY_IN_FLIGHT" else None
         apply_error_contract(
             err_resp,
             status_code,
@@ -1514,7 +660,9 @@ class AgentNativeSDK:
         try:
             response = await self._call_next_with_timeout(request, call_next)
         except TimeoutError:
-            return self._finalize_error_model(ctx, 504, _build_action_timeout_error(ctx.spec, self.action_timeout_seconds))
+            return self._finalize_error_model(
+                ctx, 504, _build_action_timeout_error(ctx.spec, self.action_timeout_seconds)
+            )
         except AgentActionError as exc:
             return self._finalize_error_model(ctx, exc.status_code, build_action_error_response(exc, spec=ctx.spec))
         except Exception as exc:

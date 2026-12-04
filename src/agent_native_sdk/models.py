@@ -51,12 +51,8 @@ class AgentErrorResponse(BaseModel):
     recovery_suggestion: str = Field(
         ..., description="Next step for the agent (e.g., fix payload, run X-Dry-Run, or fetch state)"
     )
-    fix: str | None = Field(
-        default=None, description="Concrete remediation the agent should apply before retrying"
-    )
-    hint: str | None = Field(
-        default=None, description="Short pointer to the failing constraint or required next step"
-    )
+    fix: str | None = Field(default=None, description="Concrete remediation the agent should apply before retrying")
+    hint: str | None = Field(default=None, description="Short pointer to the failing constraint or required next step")
     retryable: bool | None = Field(
         default=None, description="Whether retrying the request can succeed (False for terminal errors)"
     )
@@ -73,9 +69,7 @@ class AgentErrorResponse(BaseModel):
     trace_id: str | None = Field(
         default=None, description="W3C trace id correlating this failure with server logs (5xx)"
     )
-    request_id: str | None = Field(
-        default=None, description="Per-request id echoed for support correlation (5xx)"
-    )
+    request_id: str | None = Field(default=None, description="Per-request id echoed for support correlation (5xx)")
 
 
 class DryRunPreview(BaseModel):

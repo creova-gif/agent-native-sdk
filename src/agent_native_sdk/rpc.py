@@ -41,9 +41,7 @@ _GOVERNANCE_HEADER_META_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _GOVERNANCE_LOWER_NAMES = frozenset(hdr.lower() for hdr, _ in _GOVERNANCE_HEADER_META_KEYS)
 
 
-def _rpc_error(
-    req_id: Any, code: int, message: str, data: str | None = None
-) -> JSONResponse:
+def _rpc_error(req_id: Any, code: int, message: str, data: str | None = None) -> JSONResponse:
     safe_id = req_id if isinstance(req_id, (str, int, float)) or req_id is None else None
     error: dict[str, Any] = {"code": code, "message": message}
     if data is not None:

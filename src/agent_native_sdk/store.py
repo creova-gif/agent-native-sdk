@@ -258,7 +258,11 @@ def _evaluate_existing_record(
     if existing.rolled_back:
         return ReservationOutcome(state="CONFLICT_ROLLED_BACK", record=existing)
     if existing.status == "IN_FLIGHT":
-        return ReservationOutcome(state="CONFLICT_IN_FLIGHT", record=existing) if _is_active_in_flight(existing, now) else None
+        return (
+            ReservationOutcome(state="CONFLICT_IN_FLIGHT", record=existing)
+            if _is_active_in_flight(existing, now)
+            else None
+        )
     if existing.request_fingerprint != request_fingerprint:
         return ReservationOutcome(state="CONFLICT_PAYLOAD", record=existing)
     return ReservationOutcome(state="REPLAY", record=existing)
@@ -1266,7 +1270,15 @@ class InMemoryIdempotencyStore:
             if idempotency_key is None:
                 return ReservationOutcome(state="RESERVED", lease_token=None, claimed_dry_run_expiry=claimed_exp)
             token = self._put_in_flight_unlocked(
-                org, idempotency_key, transaction_id, action_name, method, path, request_fingerprint, request_payload, now
+                org,
+                idempotency_key,
+                transaction_id,
+                action_name,
+                method,
+                path,
+                request_fingerprint,
+                request_payload,
+                now,
             )
             return ReservationOutcome(state="RESERVED", lease_token=token, claimed_dry_run_expiry=claimed_exp)
 

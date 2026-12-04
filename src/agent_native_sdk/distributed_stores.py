@@ -770,7 +770,16 @@ class PostgresIdempotencyStore:
         if idempotency_key is None:
             return ReservationOutcome(state="RESERVED", lease_token=None, claimed_dry_run_expiry=claimed_exp)
         token = self._upsert_in_flight_unlocked(
-            conn, org, idempotency_key, transaction_id, action_name, method, path, request_fingerprint, request_payload, now
+            conn,
+            org,
+            idempotency_key,
+            transaction_id,
+            action_name,
+            method,
+            path,
+            request_fingerprint,
+            request_payload,
+            now,
         )
         return ReservationOutcome(state="RESERVED", lease_token=token, claimed_dry_run_expiry=claimed_exp)
 
@@ -1191,7 +1200,9 @@ class RedisIdempotencyStore:
             sort_keys=True,
         )
         with self._lock:
-            self._client.set(self._approval_key(org, request_fingerprint), approval_json, ex=_ttl_ex_seconds(self._dry_run_ttl))
+            self._client.set(
+                self._approval_key(org, request_fingerprint), approval_json, ex=_ttl_ex_seconds(self._dry_run_ttl)
+            )
             self._client.eval(
                 REDIS_INDEX_APPROVAL_LUA,
                 2,

@@ -50,7 +50,11 @@ def _split_jwt_segments(token: str) -> tuple[str, str, str]:
     if len(parts) != 3:
         _raise_invalid_token("Malformed JWT: expected 3 dot-separated segments.")
     header_b64, payload_b64, sig_b64 = parts[0], parts[1], parts[2]
-    if not (_B64URL_SEGMENT_RE.match(header_b64) and _B64URL_SEGMENT_RE.match(payload_b64) and _B64URL_SEGMENT_RE.match(sig_b64)):
+    if not (
+        _B64URL_SEGMENT_RE.match(header_b64)
+        and _B64URL_SEGMENT_RE.match(payload_b64)
+        and _B64URL_SEGMENT_RE.match(sig_b64)
+    ):
         _raise_invalid_token("Malformed JWT: segments must be non-empty base64url strings.")
     return header_b64, payload_b64, sig_b64
 
@@ -108,15 +112,11 @@ def _verify_es256(key: Any, signing_input: bytes, sig_bytes: bytes) -> bool:
         return False
     r = int.from_bytes(sig_bytes[:32], "big")
     s = int.from_bytes(sig_bytes[32:], "big")
-    key.verify(
-        utils.encode_dss_signature(r, s), signing_input, ec.ECDSA(hashes.SHA256())
-    )
+    key.verify(utils.encode_dss_signature(r, s), signing_input, ec.ECDSA(hashes.SHA256()))
     return True
 
 
-def _verify_asymmetric_signature(
-    alg: str, pem: str | bytes, signing_input: bytes, sig_bytes: bytes
-) -> bool:
+def _verify_asymmetric_signature(alg: str, pem: str | bytes, signing_input: bytes, sig_bytes: bytes) -> bool:
     """Verify RS256/ES256 via the optional `cryptography` extra (`agent-native-sdk[crypto]`)."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import serialization
@@ -200,13 +200,9 @@ class JWTVerifier:
             return None
         return self.public_keys_by_kid.get(kid.strip())
 
-    def _verify_asymmetric_path(
-        self, alg: str, signing_input: bytes, sig_bytes: bytes, header: dict[str, Any]
-    ) -> bool:
+    def _verify_asymmetric_path(self, alg: str, signing_input: bytes, sig_bytes: bytes, header: dict[str, Any]) -> bool:
         pem = self._resolve_public_key(header)
-        return pem is not None and _verify_asymmetric_signature(
-            alg, pem, signing_input, sig_bytes
-        )
+        return pem is not None and _verify_asymmetric_signature(alg, pem, signing_input, sig_bytes)
 
     def _verify_hs256_or_custom(
         self,
@@ -220,9 +216,7 @@ class JWTVerifier:
             if key_bytes is not None:
                 expected = hmac.new(key_bytes, signing_input, hashlib.sha256).digest()
                 return hmac.compare_digest(sig_bytes, expected)
-        if alg in _ASYMMETRIC_ALGS and self._verify_asymmetric_path(
-            alg, signing_input, sig_bytes, header
-        ):
+        if alg in _ASYMMETRIC_ALGS and self._verify_asymmetric_path(alg, signing_input, sig_bytes, header):
             return True
         if self.custom_signature_verifier is not None:
             return bool(self.custom_signature_verifier(alg, signing_input, sig_bytes, header))

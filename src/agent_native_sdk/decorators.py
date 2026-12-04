@@ -42,9 +42,7 @@ def _resolve_rollback_confidence(
         if not 0.0 <= confidence <= 1.0:
             raise ValueError("rollback_confidence must be within [0.0, 1.0].")
         return confidence
-    resolved = _resolve_reversibility(
-        read_only=read_only, has_rollback=has_rollback, reversibility=reversibility
-    )
+    resolved = _resolve_reversibility(read_only=read_only, has_rollback=has_rollback, reversibility=reversibility)
     if resolved == "reversible":
         return 1.0
     return 0.5 if resolved == "compensatable" else 0.0

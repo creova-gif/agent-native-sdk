@@ -23,6 +23,7 @@ def _validate_sql_identifier(identifier: str) -> str:
         raise ValueError(f"Invalid SQL identifier: {identifier!r}")
     return identifier
 
+
 ContactTier = Literal["free", "pro", "enterprise"]
 ContactStatus = Literal["lead", "active", "archived"]
 DealStage = Literal["prospecting", "qualified", "proposal", "negotiation", "closed_won", "closed_lost"]

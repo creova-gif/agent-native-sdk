@@ -37,8 +37,7 @@ import httpx
 from agent_native_sdk.jwt_auth import _cryptography_available
 
 _CRYPTO_EXTRA_MSG: Final[str] = (
-    "RemoteJWKSFetcher requires the optional 'cryptography' dependency: "
-    "pip install 'agent-native-sdk[crypto]'"
+    "RemoteJWKSFetcher requires the optional 'cryptography' dependency: pip install 'agent-native-sdk[crypto]'"
 )
 
 ResolverFn = Callable[[str, int], list[str]]
@@ -58,9 +57,7 @@ def _validate_trust_config(
     """Pin the trust surface: https-only URL + host allowlist (threat S-1/S-2)."""
     parsed = urllib.parse.urlparse(jwks_url)
     if parsed.scheme != "https" or not parsed.hostname:
-        raise ValueError(
-            f"JWKS URL must be https with a hostname (threat S-1/S-2); got {jwks_url!r}."
-        )
+        raise ValueError(f"JWKS URL must be https with a hostname (threat S-1/S-2); got {jwks_url!r}.")
     host = parsed.hostname
     hosts = set(allowed_hosts) if allowed_hosts is not None else {host}
     if host not in hosts:
@@ -113,9 +110,7 @@ def _pinned_request(
     parts = urllib.parse.urlsplit(url)
     port = parts.port or 443
     literal = f"[{connect_ip}]" if ":" in connect_ip else connect_ip
-    pinned = urllib.parse.urlunsplit(
-        (parts.scheme, f"{literal}:{port}", parts.path or "/", parts.query, "")
-    )
+    pinned = urllib.parse.urlunsplit((parts.scheme, f"{literal}:{port}", parts.path or "/", parts.query, ""))
     headers = {"Host": parts.netloc}
     extensions = {"sni_hostname": sni_host} if sni_host is not None else {}
     return pinned, headers, extensions
@@ -129,9 +124,7 @@ def _reject_oversized_declared(content_length: str | None, cap: int) -> None:
     except ValueError:
         return
     if declared > cap:
-        raise JWKSResponseTooLargeError(
-            f"JWKS Content-Length {declared} exceeds {cap}-byte cap."
-        )
+        raise JWKSResponseTooLargeError(f"JWKS Content-Length {declared} exceeds {cap}-byte cap.")
 
 
 def _read_capped_body(resp: httpx.Response, cap: int) -> bytes:
@@ -139,9 +132,7 @@ def _read_capped_body(resp: httpx.Response, cap: int) -> bytes:
     for chunk in resp.iter_bytes():
         chunks += chunk
         if len(chunks) > cap:
-            raise JWKSResponseTooLargeError(
-                f"JWKS body exceeded {cap}-byte cap mid-stream."
-            )
+            raise JWKSResponseTooLargeError(f"JWKS body exceeded {cap}-byte cap mid-stream.")
     return bytes(chunks)
 
 
@@ -150,14 +141,7 @@ def _is_denied_ip(raw: str) -> bool:
         ip = ipaddress.ip_address(raw)
     except ValueError:
         return True
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
 
 
 def _b64url_to_int(segment: str) -> int:
@@ -180,24 +164,28 @@ def _jwk_to_pem(jwk: Mapping[str, Any]) -> str | None:
             return None
         kty = jwk.get("kty")
         if kty == "RSA" and isinstance(jwk.get("n"), str) and isinstance(jwk.get("e"), str):
-            return rsa.RSAPublicNumbers(
-                e=_b64url_to_int(jwk["e"]), n=_b64url_to_int(jwk["n"])
-            ).public_key().public_bytes(
-                Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
-            ).decode("ascii")
+            return (
+                rsa.RSAPublicNumbers(e=_b64url_to_int(jwk["e"]), n=_b64url_to_int(jwk["n"]))
+                .public_key()
+                .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+                .decode("ascii")
+            )
         if (
             kty == "EC"
             and jwk.get("crv") == "P-256"
             and isinstance(jwk.get("x"), str)
             and isinstance(jwk.get("y"), str)
         ):
-            return ec.EllipticCurvePublicNumbers(
-                x=_b64url_to_int(jwk["x"]),
-                y=_b64url_to_int(jwk["y"]),
-                curve=ec.SECP256R1(),
-            ).public_key().public_bytes(
-                Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
-            ).decode("ascii")
+            return (
+                ec.EllipticCurvePublicNumbers(
+                    x=_b64url_to_int(jwk["x"]),
+                    y=_b64url_to_int(jwk["y"]),
+                    curve=ec.SECP256R1(),
+                )
+                .public_key()
+                .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+                .decode("ascii")
+            )
         return None
     except Exception:
         return None
@@ -255,9 +243,7 @@ class RemoteJWKSFetcher:
     ) -> None:
         if not _cryptography_available():
             raise ImportError(_CRYPTO_EXTRA_MSG)
-        self._url, self._host, self._port, self._allowed_hosts = _validate_trust_config(
-            jwks_url, allowed_hosts
-        )
+        self._url, self._host, self._port, self._allowed_hosts = _validate_trust_config(jwks_url, allowed_hosts)
         if refresh_interval_seconds <= 0 or stale_max_age_seconds <= 0:
             raise ValueError("refresh_interval_seconds and stale_max_age_seconds must be > 0.")
         self._refresh_interval = refresh_interval_seconds
@@ -355,18 +341,14 @@ class RemoteJWKSFetcher:
         if status != 200:
             raise ValueError(f"JWKS endpoint returned HTTP {status}.")
         if len(body) > self._body_cap:
-            raise JWKSResponseTooLargeError(
-                f"JWKS body {len(body)} bytes exceeds {self._body_cap}-byte cap."
-            )
+            raise JWKSResponseTooLargeError(f"JWKS body {len(body)} bytes exceeds {self._body_cap}-byte cap.")
         return body
 
     def start(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
-            self._thread = threading.Thread(
-                target=self._run, name="jwks-refresh", daemon=True
-            )
+            self._thread = threading.Thread(target=self._run, name="jwks-refresh", daemon=True)
             self._thread.start()
 
     def close(self) -> None:

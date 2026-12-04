@@ -138,9 +138,7 @@ def _validate_explicit_mode(explicit_mode: str) -> GatewayMode:
     cleaned = explicit_mode.strip().lower()
     resolved = _VALID_MODES.get(cleaned)
     if resolved is None:
-        raise ValueError(
-            f"Invalid gateway mode {explicit_mode!r}; expected 'enforcing', 'shadow', or 'disabled'."
-        )
+        raise ValueError(f"Invalid gateway mode {explicit_mode!r}; expected 'enforcing', 'shadow', or 'disabled'.")
     return resolved
 
 

@@ -19,11 +19,7 @@ def compute_payload_diff(original: Mapping[str, Any], incoming: Mapping[str, Any
     added = {k: inc_red[k] for k in sorted(inc_red.keys() - orig_red.keys())}
     removed = {k: orig_red[k] for k in sorted(orig_red.keys() - inc_red.keys())}
     common_keys = sorted(orig_red.keys() & inc_red.keys())
-    changed = {
-        k: {"previous": orig_red[k], "current": inc_red[k]}
-        for k in common_keys
-        if orig_raw[k] != inc_raw[k]
-    }
+    changed = {k: {"previous": orig_red[k], "current": inc_red[k]} for k in common_keys if orig_raw[k] != inc_raw[k]}
     changed_fields = sorted(added.keys() | removed.keys() | changed.keys())
     return {
         "added": added,
