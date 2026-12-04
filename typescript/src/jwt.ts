@@ -6,6 +6,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { request as httpsRequest } from "node:https";
 import type {
   AgentErrorResponse,
   JWKKeySource,
@@ -413,20 +414,106 @@ function isDeniedIp(raw: string): boolean {
   );
 }
 
+const MAX_JWKS_BODY_BYTES = 256 * 1024;
+
+export class JWKSResponseTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JWKSResponseTooLargeError";
+  }
+}
+
 async function defaultResolve(host: string): Promise<ReadonlyArray<string>> {
   const records = await lookup(host, { all: true });
   return records.map((r: { address: string }) => r.address);
 }
 
-async function defaultFetch(
+interface JwksHttpResponse {
+  statusCode: number | undefined;
+  headers: Record<string, string | string[] | undefined>;
+  on(event: "data", listener: (chunk: Buffer) => void): this;
+  on(event: "end", listener: () => void): this;
+  on(event: "error", listener: (err: Error) => void): this;
+  destroy(error?: Error): void;
+}
+
+interface JwksClientRequest {
+  on(event: "timeout", listener: () => void): this;
+  on(event: "error", listener: (err: Error) => void): this;
+  destroy(error?: Error): void;
+  end(): void;
+}
+
+/**
+ * HTTPS GET that streams and byte-counts the body (autoplan T0). When
+ * `connectIp` is supplied the TCP connection is pinned to that
+ * validation-resolved address via a custom `lookup`, while `servername`/
+ * `Host` keep the original hostname — closing the DNS-rebind TOCTOU between
+ * the allowlist check and the fetch without weakening TLS verification.
+ */
+function defaultFetch(
   url: string,
-  timeoutMs: number
+  timeoutMs: number,
+  connectIp?: string,
+  maxBodyBytes: number = MAX_JWKS_BODY_BYTES
 ): Promise<{ status: number; body: Uint8Array }> {
-  const resp = await fetch(url, {
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const pinnedLookup = connectIp
+      ? (
+          _hostname: string,
+          _options: unknown,
+          cb: (err: Error | null, address?: string, family?: number) => void
+        ): void => {
+          cb(null, connectIp, connectIp.includes(":") ? 6 : 4);
+        }
+      : undefined;
+    const req = httpsRequest(
+      {
+        protocol: "https:",
+        hostname: u.hostname,
+        port: u.port === "" ? 443 : Number(u.port),
+        path: `${u.pathname}${u.search}`,
+        method: "GET",
+        servername: u.hostname,
+        headers: { host: u.host },
+        lookup: pinnedLookup,
+        timeout: timeoutMs,
+      },
+      (res: JwksHttpResponse) => {
+        const declared = Number(res.headers["content-length"]);
+        if (Number.isFinite(declared) && declared > maxBodyBytes) {
+          res.destroy();
+          req.destroy(new JWKSResponseTooLargeError(
+            `JWKS Content-Length ${declared} exceeds ${maxBodyBytes}-byte cap.`
+          ));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > maxBodyBytes) {
+            res.destroy();
+            req.destroy(new JWKSResponseTooLargeError(
+              `JWKS body exceeded ${maxBodyBytes}-byte cap mid-stream.`
+            ));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) });
+        });
+        res.on("error", reject);
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("JWKS fetch timed out."));
+    });
+    req.on("error", reject);
+    req.end();
   });
-  return { status: resp.status, body: new Uint8Array(await resp.arrayBuffer()) };
 }
 
 function jwkToPem(jwk: Record<string, unknown>): string | undefined {
@@ -462,6 +549,7 @@ export class RemoteJWKSFetcher {
   public fetchErrors = 0;
   public emptyKeys = 0;
   public kidMisses = 0;
+  public responseTooLarge = 0;
 
   private readonly url: string;
   private readonly host: string;
@@ -472,9 +560,11 @@ export class RemoteJWKSFetcher {
   private readonly jitterMs: number;
   private readonly missRefreshCooldownMs: number;
   private readonly pinnedKeysByKid: Record<string, string>;
+  private readonly fetchInjected: boolean;
   private readonly fetchFn: NonNullable<RemoteJWKSFetcherOptions["fetchFn"]>;
   private readonly resolveFn: NonNullable<RemoteJWKSFetcherOptions["resolveFn"]>;
   private readonly nowFn: () => number;
+  private readonly maxBodyBytes: number;
 
   private readonly keys = new Map<string, string>();
   private lastFreshAt: number | undefined;
@@ -504,7 +594,9 @@ export class RemoteJWKSFetcher {
     this.jitterMs = Math.max(0, options.jitterMs ?? 30_000);
     this.missRefreshCooldownMs = options.missRefreshCooldownMs ?? 60_000;
     this.pinnedKeysByKid = { ...options.pinnedKeysByKid };
+    this.fetchInjected = options.fetchFn !== undefined;
     this.fetchFn = options.fetchFn ?? defaultFetch;
+    this.maxBodyBytes = options.maxBodyBytes ?? MAX_JWKS_BODY_BYTES;
     this.resolveFn = options.resolveFn ?? defaultResolve;
     this.nowFn = options.nowFn ?? (() => Date.now());
     if (options.autostart !== false) {
@@ -548,9 +640,24 @@ export class RemoteJWKSFetcher {
           );
         }
       }
-      const { status, body } = await this.fetchFn(this.url, this.fetchTimeoutMs);
+      if (ips.length === 0) {
+        throw new Error(`JWKS host '${this.host}' resolved to no addresses.`);
+      }
+      const { status, body } = this.fetchInjected
+        ? await this.fetchFn(this.url, this.fetchTimeoutMs)
+        : await defaultFetch(
+            this.url,
+            this.fetchTimeoutMs,
+            ips[0],
+            this.maxBodyBytes
+          );
       if (status !== 200) {
         throw new Error(`JWKS endpoint returned HTTP ${status}.`);
+      }
+      if (body.byteLength > this.maxBodyBytes) {
+        throw new JWKSResponseTooLargeError(
+          `JWKS body ${body.byteLength} bytes exceeds ${this.maxBodyBytes}-byte cap.`
+        );
       }
       const doc: unknown = JSON.parse(Buffer.from(body).toString("utf8"));
       if (!isPlainRecord(doc) || !Array.isArray(doc.keys)) {
@@ -573,7 +680,8 @@ export class RemoteJWKSFetcher {
       this.lastFreshAt = this.nowFn();
       this.successfulFetches += 1;
       return true;
-    } catch {
+    } catch (err) {
+      if (err instanceof JWKSResponseTooLargeError) this.responseTooLarge += 1;
       this.fetchErrors += 1;
       return false;
     }

@@ -224,6 +224,8 @@ export interface RemoteJWKSFetcherOptions {
   ) => Promise<{ status: number; body: Uint8Array }>;
   resolveFn?: (host: string) => Promise<ReadonlyArray<string>>;
   nowFn?: () => number;
+  /** Streamed JWKS body cap in bytes (default 256 KiB). */
+  maxBodyBytes?: number;
   autostart?: boolean;
 }
 

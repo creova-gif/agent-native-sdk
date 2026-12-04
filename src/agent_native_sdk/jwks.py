@@ -44,6 +44,12 @@ _CRYPTO_EXTRA_MSG: Final[str] = (
 ResolverFn = Callable[[str, int], list[str]]
 TransportFn = Callable[[str, float], tuple[int, bytes]]
 
+MAX_JWKS_BODY_BYTES: Final[int] = 256 * 1024
+
+
+class JWKSResponseTooLargeError(ValueError):
+    """JWKS body exceeded the streamed byte cap (Content-Length or chunked)."""
+
 
 def _validate_trust_config(
     jwks_url: str,
@@ -67,10 +73,76 @@ def _default_resolver(host: str, port: int) -> list[str]:
     return sorted({str(info[4][0]) for info in infos})
 
 
-def _default_transport(url: str, timeout_seconds: float) -> tuple[int, bytes]:
-    with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
-        resp = client.get(url)
-        return resp.status_code, resp.content
+def _default_transport(
+    url: str,
+    timeout_seconds: float,
+    *,
+    connect_ip: str | None = None,
+    sni_host: str | None = None,
+    max_body_bytes: int = MAX_JWKS_BODY_BYTES,
+) -> tuple[int, bytes]:
+    """HTTPS GET with DNS-pinning and a streamed body cap (autoplan T0).
+
+    When ``connect_ip`` is supplied the TCP connection is pinned to that
+    validation-resolved address while ``Host``/SNI/cert hostname validation
+    still use the original host — closing the DNS-rebind TOCTOU between the
+    allowlist check and the fetch. The body is streamed and byte-counted:
+    oversized ``Content-Length`` is rejected before reading and chunked
+    overflow aborts mid-read.
+    """
+    request_url, headers, extensions = _pinned_request(url, connect_ip, sni_host)
+    kwargs: dict[str, Any] = {}
+    if headers:
+        kwargs["headers"] = headers
+    if extensions:
+        kwargs["extensions"] = extensions
+    with (
+        httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client,
+        client.stream("GET", request_url, **kwargs) as resp,
+    ):
+        _reject_oversized_declared(resp.headers.get("content-length"), max_body_bytes)
+        return resp.status_code, _read_capped_body(resp, max_body_bytes)
+
+
+def _pinned_request(
+    url: str, connect_ip: str | None, sni_host: str | None
+) -> tuple[str, dict[str, str], dict[str, str]]:
+    """Rewrite the request to the pinned IP while preserving Host/SNI."""
+    if connect_ip is None:
+        return url, {}, {}
+    parts = urllib.parse.urlsplit(url)
+    port = parts.port or 443
+    literal = f"[{connect_ip}]" if ":" in connect_ip else connect_ip
+    pinned = urllib.parse.urlunsplit(
+        (parts.scheme, f"{literal}:{port}", parts.path or "/", parts.query, "")
+    )
+    headers = {"Host": parts.netloc}
+    extensions = {"sni_hostname": sni_host} if sni_host is not None else {}
+    return pinned, headers, extensions
+
+
+def _reject_oversized_declared(content_length: str | None, cap: int) -> None:
+    if content_length is None:
+        return
+    try:
+        declared = int(content_length)
+    except ValueError:
+        return
+    if declared > cap:
+        raise JWKSResponseTooLargeError(
+            f"JWKS Content-Length {declared} exceeds {cap}-byte cap."
+        )
+
+
+def _read_capped_body(resp: httpx.Response, cap: int) -> bytes:
+    chunks = bytearray()
+    for chunk in resp.iter_bytes():
+        chunks += chunk
+        if len(chunks) > cap:
+            raise JWKSResponseTooLargeError(
+                f"JWKS body exceeded {cap}-byte cap mid-stream."
+            )
+    return bytes(chunks)
 
 
 def _is_denied_ip(raw: str) -> bool:
@@ -139,6 +211,7 @@ class JWKSFetchMetrics:
     fetch_errors: int = 0
     empty_keys: int = 0
     kid_misses: int = 0
+    response_too_large: int = 0
 
 
 class _LiveKeyView(Mapping[str, str]):
@@ -177,6 +250,7 @@ class RemoteJWKSFetcher:
         transport: TransportFn | None = None,
         resolver: ResolverFn | None = None,
         clock: Callable[[], float] = time.monotonic,
+        max_body_bytes: int = MAX_JWKS_BODY_BYTES,
         autostart: bool = True,
     ) -> None:
         if not _cryptography_available():
@@ -192,7 +266,8 @@ class RemoteJWKSFetcher:
         self._jitter = max(0.0, jitter_seconds)
         self._miss_cooldown = miss_refresh_cooldown_seconds
         self._pinned = dict(pinned_keys_by_kid or {})
-        self._transport = transport or _default_transport
+        self._transport = transport
+        self._body_cap = max_body_bytes
         self._resolver = resolver or _default_resolver
         self._clock = clock
 
@@ -246,10 +321,7 @@ class RemoteJWKSFetcher:
     def refresh(self) -> bool:
         """Fetch + parse + atomically swap the key map. Returns True on a fresh swap."""
         try:
-            self._check_dns_allowlist()
-            status, body = self._transport(self._url, self._fetch_timeout)
-            if status != 200:
-                raise ValueError(f"JWKS endpoint returned HTTP {status}.")
+            body = self._fetch_body()
             keys = self._parse_jwks(body)
             if not keys:
                 self.metrics.empty_keys += 1
@@ -259,9 +331,34 @@ class RemoteJWKSFetcher:
                 self._last_fresh_at = self._clock()
             self.metrics.successful_fetches += 1
             return True
+        except JWKSResponseTooLargeError:
+            self.metrics.response_too_large += 1
+            self.metrics.fetch_errors += 1
+            return False
         except Exception:
             self.metrics.fetch_errors += 1
             return False
+
+    def _fetch_body(self) -> bytes:
+        """Resolve+pin DNS, fetch over the egress channel, enforce the body cap."""
+        ips = self._resolve_allowed_ips()
+        if self._transport is not None:
+            status, body = self._transport(self._url, self._fetch_timeout)
+        else:
+            status, body = _default_transport(
+                self._url,
+                self._fetch_timeout,
+                connect_ip=ips[0],
+                sni_host=self._host,
+                max_body_bytes=self._body_cap,
+            )
+        if status != 200:
+            raise ValueError(f"JWKS endpoint returned HTTP {status}.")
+        if len(body) > self._body_cap:
+            raise JWKSResponseTooLargeError(
+                f"JWKS body {len(body)} bytes exceeds {self._body_cap}-byte cap."
+            )
+        return body
 
     def start(self) -> None:
         with self._lock:
@@ -304,15 +401,19 @@ class RemoteJWKSFetcher:
             self._last_miss_refresh_at = now
         self._wake.set()
 
-    def _check_dns_allowlist(self) -> None:
+    def _resolve_allowed_ips(self) -> list[str]:
         if self._host not in self._allowed_hosts:
             raise ValueError(f"JWKS host {self._host!r} not in allowlist.")
-        for ip in self._resolver(self._host, self._port):
+        ips = self._resolver(self._host, self._port)
+        for ip in ips:
             if _is_denied_ip(ip):
                 raise ValueError(
                     f"JWKS host {self._host!r} resolved to denied IP {ip} "
                     "(loopback/link-local/private/reserved blocked — S-2)."
                 )
+        if not ips:
+            raise ValueError(f"JWKS host {self._host!r} resolved to no addresses.")
+        return ips
 
     def _parse_jwks(self, body: bytes) -> dict[str, str]:
         doc = json.loads(body.decode("utf-8"))

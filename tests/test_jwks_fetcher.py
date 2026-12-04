@@ -318,3 +318,136 @@ def test_notify_kid_miss_throttled() -> None:
     fetcher.get_public_key("miss_3")
     assert fetcher._last_miss_refresh_at != first  # noqa: SLF001
     assert fetcher.metrics.kid_misses == 3
+
+
+# --- T0: transport hardening — streamed cap, DNS pinning, dedicated metric ---
+
+
+def test_oversized_injected_body_rejected_and_metriced(
+    rsa_pair: tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey],
+) -> None:
+    _, pub = rsa_pair
+
+    def transport(url: str, t: float) -> tuple[int, bytes]:
+        return (200, _jwks_body([_rsa_jwk(pub, "k1")]) + b" " * 300 * 1024)
+
+    fetcher = _make_fetcher(transport=transport, max_body_bytes=256 * 1024)
+    assert fetcher.refresh() is False
+    assert fetcher.metrics.response_too_large == 1
+    assert fetcher.metrics.fetch_errors == 1
+    assert fetcher.get_public_key("k1") is None
+
+
+def test_oversized_body_never_replaces_good_map(
+    rsa_pair: tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey],
+) -> None:
+    priv, pub = rsa_pair
+    state = {"big": False}
+
+    def transport(url: str, t: float) -> tuple[int, bytes]:
+        if state["big"]:
+            return (200, _jwks_body([_rsa_jwk(pub, "k2")]) + b"x" * 300 * 1024)
+        return (200, _jwks_body([_rsa_jwk(pub, "k1")]))
+
+    fetcher = _make_fetcher(transport=transport, max_body_bytes=256 * 1024)
+    assert fetcher.refresh() is True
+    state["big"] = True
+    assert fetcher.refresh() is False
+    assert fetcher.metrics.response_too_large == 1
+    token = _sign_rs256({"org_id": "o", "exp": time.time() + 300}, priv, "k1")
+    verifier = JWTVerifier(
+        public_keys_by_kid=fetcher.key_view, allowed_algorithms=frozenset({"RS256"})
+    )
+    assert verifier.extract_org_id(token) == "o"
+
+
+def test_default_transport_rejects_oversized_content_length() -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from agent_native_sdk.jwks import _default_transport
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Length", str(1024 * 1024))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/jwks"
+        with pytest.raises(Exception, match="cap"):
+            _default_transport(url, 5.0, max_body_bytes=1024)
+    finally:
+        server.shutdown()
+
+
+def test_default_transport_aborts_mid_stream_overflow() -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from agent_native_sdk.jwks import _default_transport
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"x" * 4096)
+            self.wfile.flush()
+            self.connection.close()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/jwks"
+        with pytest.raises(Exception, match="cap"):
+            _default_transport(url, 5.0, max_body_bytes=1024)
+    finally:
+        server.shutdown()
+
+
+def test_default_transport_pins_connect_ip_and_sni_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agent_native_sdk.jwks as jwks_mod
+
+    captured: dict[str, Any] = {}
+
+    def spy(url: str, timeout: float, **kwargs: Any) -> tuple[int, bytes]:
+        captured.update(kwargs)
+        captured["url"] = url
+        return (200, b"{}")
+
+    monkeypatch.setattr(jwks_mod, "_default_transport", spy)
+    fetcher = _make_fetcher(
+        transport=None,  # type: ignore[arg-type]
+        resolver=lambda host, port: ["93.184.216.34", "8.8.8.8"],
+    )
+    fetcher.refresh()
+    assert captured["connect_ip"] == "93.184.216.34"
+    assert captured["sni_host"] == "idp.example.com"
+    assert captured["max_body_bytes"] == 256 * 1024
+
+
+def test_empty_resolution_fails_closed() -> None:
+    calls: list[str] = []
+
+    def transport(url: str, t: float) -> tuple[int, bytes]:
+        calls.append(url)
+        return (200, b"{}")
+
+    fetcher = _make_fetcher(transport=transport, resolver=lambda h, p: [])
+    assert fetcher.refresh() is False
+    assert fetcher.metrics.fetch_errors == 1
+    assert calls == []

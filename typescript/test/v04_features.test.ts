@@ -767,6 +767,46 @@ async function testRemoteJwksFetcherRotationCache(): Promise<void> {
   assert.equal(ssrfCalls.length, 0);
 }
 
+async function testRemoteJwksBodyCapAndEmptyResolution(): Promise<void> {
+  const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const publicJwk = jwkFor(publicKey, "rsa_cap_1", "RS256");
+  const resolveFn = async (_host: string): Promise<ReadonlyArray<string>> => ["93.184.216.34"];
+
+  // Oversized injected body: rejected, metriced, prior map retained.
+  let big = false;
+  const fetcher = new RemoteJWKSFetcher({
+    jwksUrl: "https://idp.example.com/jwks.json",
+    maxBodyBytes: 1024,
+    fetchFn: async () => ({
+      status: 200,
+      body: big
+        ? new Uint8Array(jwksDoc([publicJwk]).length + 2048)
+        : jwksDoc([publicJwk]),
+    }),
+    resolveFn,
+    autostart: false,
+  });
+  assert.equal(await fetcher.refresh(), true);
+  assert.equal(fetcher.getPublicKey("rsa_cap_1") !== undefined, true);
+  big = true;
+  assert.equal(await fetcher.refresh(), false);
+  assert.equal(fetcher.responseTooLarge, 1);
+  assert.equal(fetcher.fetchErrors, 1);
+  assert.equal(fetcher.getPublicKey("rsa_cap_1") !== undefined, true);
+
+  // Empty DNS resolution fails closed — fetchFn is never invoked.
+  const emptyResolveFetcher = new RemoteJWKSFetcher({
+    jwksUrl: "https://idp.example.com/jwks.json",
+    fetchFn: async () => {
+      throw new Error("must not be called");
+    },
+    resolveFn: async () => [],
+    autostart: false,
+  });
+  assert.equal(await emptyResolveFetcher.refresh(), false);
+  assert.equal(emptyResolveFetcher.fetchErrors, 1);
+}
+
 async function testEs256JwtVerifierParity(): Promise<void> {
   let fakeNowMs = 1_700_000_000_000;
   const nowSec = Math.floor(fakeNowMs / 1000);
@@ -821,5 +861,6 @@ export async function runV04FeatureSuites(): Promise<void> {
   await testWcagGovernanceConsoleCspXssAndDisableGate();
   await testHealthProbeAndActionTimeoutPreservingDryRunApproval();
   await testRemoteJwksFetcherRotationCache();
+  await testRemoteJwksBodyCapAndEmptyResolution();
   await testEs256JwtVerifierParity();
 }
