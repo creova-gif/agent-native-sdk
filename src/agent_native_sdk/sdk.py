@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -81,6 +82,7 @@ from agent_native_sdk.routes.helpers import (
     _coerce_duration_seconds,
     _copy_api_keys,
     _decode_response_body_for_store,
+    _extract_actor_claims,
     _extract_preserved_headers,
     _extract_replay_headers,
     _extract_slash_params,
@@ -106,6 +108,7 @@ from agent_native_sdk.security import (
     TenantRateLimiter,
     apply_rate_limit_headers,
     apply_security_headers,
+    authenticate_request_claims,
     authenticate_request_org,
     redact_sensitive_data,
     resolve_gateway_mode,
@@ -151,6 +154,8 @@ class AgentNativeSDK:
         enable_console: bool = True,
         rate_limit_rps: float | None = None,
         rate_limit_burst: int | None = None,
+        delegation_policy: Callable[[dict[str, Any], ActionSpec], bool] | None = None,
+        rollback_claim_ttl_seconds: float | str | timedelta = 300.0,
     ) -> None:
         self.app_name = app_name
         self.app_version = app_version
@@ -167,6 +172,10 @@ class AgentNativeSDK:
         self.mode: GatewayMode = resolve_gateway_mode(mode)
         self.enable_console = enable_console
         self.rate_limiter: TenantRateLimiter | None = _resolve_rate_limiter(rate_limit_rps, rate_limit_burst)
+        self.delegation_policy = delegation_policy
+        self.rollback_claim_ttl_seconds = _coerce_duration_seconds(
+            rollback_claim_ttl_seconds, field="rollback_claim_ttl_seconds"
+        )
         self.store: IdempotencyStore = _resolve_store(
             store, db_path, self.dry_run_ttl_seconds, self.in_flight_ttl_seconds
         )
@@ -357,6 +366,9 @@ class AgentNativeSDK:
     def _auth_org(self, request: AnyRequest) -> str:
         return authenticate_request_org(request, self.api_keys, jwt_verifier=self.jwt_verifier)
 
+    def _auth_claims(self, request: AnyRequest) -> tuple[str, dict[str, Any] | None]:
+        return authenticate_request_claims(request, self.api_keys, jwt_verifier=self.jwt_verifier)
+
     def _reversibility_coverage(self) -> dict[str, int]:
         """Registered-action counts by reversibility class (coverage, never a flat %)."""
         coverage = {"reversible": 0, "compensatable": 0, "irreversible": 0}
@@ -496,6 +508,7 @@ class AgentNativeSDK:
         spec: ActionSpec,
         *,
         org_id: str,
+        actor_claims: dict[str, Any] | None = None,
     ) -> _ActionContext:
         is_dry_run = _is_truthy_header(request.headers.get("X-Dry-Run"))
         idem_key = _clean_optional_header(request.headers.get("Idempotency-Key"))
@@ -506,6 +519,7 @@ class AgentNativeSDK:
         request.state.idempotency_key = idem_key
         request.state.transaction_id = tx_id
         request.state.trace_id = trace_id
+        actor_sub, actor_act = _extract_actor_claims(actor_claims)
         return _ActionContext(
             spec=spec,
             org_id=org_id,
@@ -514,6 +528,9 @@ class AgentNativeSDK:
             transaction_id=tx_id,
             trace_id=trace_id,
             started_at=time.perf_counter(),
+            actor_sub=actor_sub,
+            actor_act=actor_act,
+            actor_claims=actor_claims,
         )
 
     def _authenticate_action_context(
@@ -522,13 +539,40 @@ class AgentNativeSDK:
         spec: ActionSpec,
     ) -> tuple[_ActionContext, Response | None]:
         try:
-            org_id = self._auth_org(request)
+            org_id, claims = self._auth_claims(request)
         except AgentActionError as exc:
             ctx = self._build_action_context(request, spec, org_id="unauthenticated")
             err_resp = build_action_error_response(exc, spec=spec)
             resp = self._finalize_error_model(ctx, exc.status_code, err_resp)
             return ctx, apply_security_headers(resp)
-        return self._build_action_context(request, spec, org_id=org_id), None
+        ctx = self._build_action_context(request, spec, org_id=org_id, actor_claims=claims)
+        denied = self._delegation_denied_response(ctx)
+        if denied is not None:
+            return ctx, denied
+        return ctx, None
+
+    def _delegation_denied_response(self, ctx: _ActionContext) -> Response | None:
+        """EXP-B: deny-closed delegation gate evaluated on verified JWT claims."""
+        if self.delegation_policy is None:
+            return None
+        try:
+            allowed = bool(self.delegation_policy(dict(ctx.actor_claims or {}), ctx.spec))
+        except Exception:
+            allowed = False
+        if allowed:
+            return None
+        err = AgentActionError(
+            f"Delegation policy denied action '{ctx.spec.name}' for this actor.",
+            error_code="DELEGATION_DENIED",
+            status_code=403,
+            recovery_suggestion=(
+                "Present a token whose claims satisfy the configured delegation_policy, "
+                "or ask an org admin to adjust the delegation rules."
+            ),
+        )
+        err_resp = build_action_error_response(err, spec=ctx.spec)
+        resp = self._finalize_error_model(ctx, 403, err_resp)
+        return apply_security_headers(resp)
 
     def _finalize_action_response(
         self,
@@ -732,6 +776,8 @@ class AgentNativeSDK:
             response_media_type=media_type,
             response_headers=replay_headers,
             response_raw_bytes=raw_bytes,
+            actor_sub=ctx.actor_sub,
+            actor_act=ctx.actor_act,
         )
         rebuilt = _build_live_buffered_response(
             response,
@@ -970,10 +1016,40 @@ class AgentNativeSDK:
             return None, f"{record.action_name}: {exc}"
         return (res if isinstance(res, dict) else restored_info), None
 
-    def _commit_rollback_prefix(self, org: str, completed_keys: list[str]) -> None:
-        if completed_keys:
-            self.store.mark_rolled_back_batch(completed_keys, org_id=org)
-            self.telemetry.record_rollbacks(org, len(completed_keys))
+    def _release_unfinished_claims(
+        self,
+        org: str,
+        records: list[StoredIdempotencyRecord],
+        completed_keys: list[str],
+        fencing_token: str,
+    ) -> None:
+        done = set(completed_keys)
+        remaining = [r.idempotency_key for r in records if r.idempotency_key not in done]
+        if remaining:
+            self.store.release_rollback_claims(
+                org_id=org, idempotency_keys=remaining, fencing_token=fencing_token
+            )
+
+    def _commit_rollback_prefix(
+        self, org: str, completed_keys: list[str], fencing_token: str
+    ) -> None:
+        finalized = 0
+        for key in completed_keys:
+            if self.store.finalize_rollback_claim(
+                org_id=org, idempotency_key=key, fencing_token=fencing_token
+            ):
+                finalized += 1
+        if finalized:
+            self.telemetry.record_rollbacks(org, finalized)
+
+    def _claim_still_held(self, org: str, key: str, fencing_token: str) -> bool:
+        """Recheck rollback claim ownership immediately before an irreversible callback."""
+        return key in self.store.claim_rollback_batch(
+            org_id=org,
+            idempotency_keys=[key],
+            fencing_token=fencing_token,
+            ttl_seconds=self.rollback_claim_ttl_seconds,
+        )
 
     async def _run_rollback_loop(
         self,
@@ -982,6 +1058,7 @@ class AgentNativeSDK:
         *,
         idempotency_key: str | None,
         transaction_id: str | None,
+        fencing_token: str,
     ) -> RollbackResult:
         completed_keys: list[str] = []
         actions: list[str] = []
@@ -991,9 +1068,34 @@ class AgentNativeSDK:
         fallback_tx = records[0].transaction_id if idempotency_key else None
         eff_tx_id = transaction_id if transaction_id is not None else fallback_tx
         for record in records:
+            if not self._claim_still_held(org, record.idempotency_key, fencing_token):
+                self._release_unfinished_claims(org, records, completed_keys, fencing_token)
+                self._commit_rollback_prefix(org, completed_keys, fencing_token)
+                message = (
+                    f"{record.action_name}: rollback claim lost before compensation "
+                    "(another rollback owner holds the fencing token)"
+                )
+                failed_steps.append(
+                    RollbackStepError(
+                        action_name=record.action_name,
+                        idempotency_key=record.idempotency_key,
+                        message=message,
+                    )
+                )
+                return RollbackResult(
+                    status="partial_failure",
+                    idempotency_key=idempotency_key,
+                    transaction_id=eff_tx_id,
+                    rolled_back_actions=actions,
+                    restored_snapshots=[redact_sensitive_data(s) for s in snapshots],
+                    errors=[message],
+                    failed_steps=failed_steps,
+                    completed_steps=completed_steps,
+                )
             restored, err_msg = await self._invoke_rollback_step(record)
             if err_msg is not None or restored is None:
-                self._commit_rollback_prefix(org, completed_keys)
+                self._release_unfinished_claims(org, records, completed_keys, fencing_token)
+                self._commit_rollback_prefix(org, completed_keys, fencing_token)
                 message = err_msg or f"{record.action_name}: rollback failed"
                 failed_steps.append(
                     RollbackStepError(
@@ -1016,7 +1118,7 @@ class AgentNativeSDK:
             actions.append(record.action_name)
             completed_steps.append(record.action_name)
             snapshots.append(restored)
-        self._commit_rollback_prefix(org, completed_keys)
+        self._commit_rollback_prefix(org, completed_keys, fencing_token)
         return RollbackResult(
             status="rolled_back",
             idempotency_key=idempotency_key,
@@ -1042,11 +1144,28 @@ class AgentNativeSDK:
                     idempotency_key=idempotency_key,
                     transaction_id=transaction_id,
                 )
+            fencing_token = uuid.uuid4().hex
+            claimed = set(
+                self.store.claim_rollback_batch(
+                    org_id=org,
+                    idempotency_keys=[r.idempotency_key for r in records],
+                    fencing_token=fencing_token,
+                    ttl_seconds=self.rollback_claim_ttl_seconds,
+                )
+            )
+            records = [r for r in records if r.idempotency_key in claimed]
+            if not records:
+                return RollbackResult(
+                    status="noop",
+                    idempotency_key=idempotency_key,
+                    transaction_id=transaction_id,
+                )
             return await self._run_rollback_loop(
                 org,
                 records,
                 idempotency_key=idempotency_key,
                 transaction_id=transaction_id,
+                fencing_token=fencing_token,
             )
 
     def preview_rollback(self, idempotency_key: str, org_id: str = "default") -> RollbackPreview:

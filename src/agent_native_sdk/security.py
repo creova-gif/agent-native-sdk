@@ -243,11 +243,33 @@ def authenticate_request_org(
     jwt_verifier: JWTVerifier | None = None,
 ) -> str:
     """Resolve and verify tenant org_id via JWT federation and/or constant-time API-key binding."""
+    org_id, _claims = authenticate_request_claims(request, api_keys, jwt_verifier=jwt_verifier)
+    return org_id
+
+
+def authenticate_request_claims(
+    request: AnyRequest,
+    api_keys: Mapping[str, str] | None = None,
+    *,
+    jwt_verifier: JWTVerifier | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Resolve tenant org_id and, for JWT auth, the verified claim set.
+
+    Returns ``(org_id, claims)`` where ``claims`` is the verified JWT payload
+    for bearer-JWT requests and ``None`` for API-key or header-only auth.
+    """
     if api_keys is None and jwt_verifier is None:
-        return normalize_org_id(request.headers.get("X-Org-Id"))
+        return normalize_org_id(request.headers.get("X-Org-Id")), None
+    bearer = _extract_bearer_token(request.headers.get("Authorization"))
+    if _should_verify_as_jwt(bearer, api_keys, jwt_verifier):
+        assert jwt_verifier is not None and bearer is not None
+        claims = jwt_verifier.verify_token(bearer)
+        bound_org = normalize_org_id(str(claims[jwt_verifier.org_claim]))
+        _verify_org_header_match(request.headers.get("X-Org-Id"), bound_org)
+        return bound_org, claims
     bound_org = _resolve_bound_org(request.headers, api_keys, jwt_verifier)
     _verify_org_header_match(request.headers.get("X-Org-Id"), bound_org)
-    return bound_org
+    return bound_org, None
 
 
 def _is_sensitive_key(key: Any) -> bool:

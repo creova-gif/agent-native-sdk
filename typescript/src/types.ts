@@ -371,6 +371,8 @@ export interface StoredRecord {
   output: unknown;
   rolledBack: boolean;
   createdAt: string;
+  actorSub?: string;
+  actorAct?: string;
 }
 
 export interface StoredApproval {

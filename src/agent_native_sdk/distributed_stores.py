@@ -46,6 +46,10 @@ _PG_RECORD_COLUMNS: Final[tuple[str, ...]] = (
     "status",
     "expires_at",
     "lease_token",
+    "actor_sub",
+    "actor_act",
+    "rollback_claim_token",
+    "rollback_claim_expires_at",
     "created_at",
 )
 
@@ -70,6 +74,10 @@ CREATE TABLE IF NOT EXISTS agent_idempotency_records (
     status TEXT NOT NULL DEFAULT 'COMMITTED',
     expires_at DOUBLE PRECISION,
     lease_token TEXT,
+    actor_sub TEXT,
+    actor_act TEXT,
+    rollback_claim_token TEXT,
+    rollback_claim_expires_at DOUBLE PRECISION,
     created_at DOUBLE PRECISION NOT NULL,
     UNIQUE (org_id, idempotency_key)
 )
@@ -105,6 +113,10 @@ SELECT
     status,
     expires_at,
     lease_token,
+    actor_sub,
+    actor_act,
+    rollback_claim_token,
+    rollback_claim_expires_at,
     created_at
 FROM agent_idempotency_records
 """
@@ -237,6 +249,38 @@ end
 return 1
 """
 
+REDIS_CLAIM_ROLLBACK_LUA: Final[str] = """
+local cur = redis.call("GET", KEYS[1])
+if cur and cur ~= ARGV[1] then
+    local pttl = redis.call("PTTL", KEYS[1])
+    if pttl > 0 then
+        return 0
+    end
+end
+redis.call("SET", KEYS[1], ARGV[1], "PX", tonumber(ARGV[2]))
+return 1
+"""
+
+REDIS_FINALIZE_ROLLBACK_LUA: Final[str] = """
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+    return 0
+end
+local raw = redis.call("GET", KEYS[2])
+if raw then
+    local rec = cjson.decode(raw)
+    rec.rolled_back = true
+    rec.rollback_claim_token = nil
+    rec.rollback_claim_expires_at = nil
+    local pttl = redis.call("PTTL", KEYS[2])
+    redis.call("SET", KEYS[2], cjson.encode(rec))
+    if pttl > 0 then
+        redis.call("PEXPIRE", KEYS[2], pttl)
+    end
+end
+redis.call("DEL", KEYS[1])
+return 1
+"""
+
 
 @runtime_checkable
 class DBAPICursor(Protocol):
@@ -334,6 +378,10 @@ def _envelope_to_record(data: Mapping[str, Any]) -> StoredIdempotencyRecord:
         status=_parse_status(data.get("status")),
         expires_at=_opt_float(data.get("expires_at")),
         lease_token=_opt_str(data.get("lease_token")),
+        actor_sub=_opt_str(data.get("actor_sub")),
+        actor_act=_opt_str(data.get("actor_act")),
+        rollback_claim_token=_opt_str(data.get("rollback_claim_token")),
+        rollback_claim_expires_at=_opt_float(data.get("rollback_claim_expires_at")),
         response_media_type=str(data.get("response_media_type", "application/json")),
         response_headers=_decode_headers(str(data.get("response_headers_json", "[]"))),
         response_raw_bytes=_decode_raw_bytes(data.get("response_raw_b64")),
@@ -416,6 +464,8 @@ def _build_commit_patch(
     path: str | None,
     request_fingerprint: str | None,
     request_payload: dict[str, Any] | None,
+    actor_sub: str | None = None,
+    actor_act: str | None = None,
 ) -> dict[str, Any]:
     patch: dict[str, Any] = {
         "pre_state_snapshot_json": json.dumps(pre_state_snapshot, sort_keys=True, default=str),
@@ -426,6 +476,8 @@ def _build_commit_patch(
         "response_raw_b64": _encode_raw_bytes(response_raw_bytes),
     }
     _set_if_present(patch, "transaction_id", transaction_id)
+    _set_if_present(patch, "actor_sub", actor_sub)
+    _set_if_present(patch, "actor_act", actor_act)
     _set_if_present(patch, "action_name", action_name)
     _set_if_present(patch, "method", None if method is None else method.upper())
     _set_if_present(patch, "path", path)
@@ -499,6 +551,13 @@ class PostgresIdempotencyStore:
                 ON agent_dry_run_approvals (expires_at)
                 """
             )
+            for ddl in (
+                "ALTER TABLE agent_idempotency_records ADD COLUMN IF NOT EXISTS actor_sub TEXT",
+                "ALTER TABLE agent_idempotency_records ADD COLUMN IF NOT EXISTS actor_act TEXT",
+                "ALTER TABLE agent_idempotency_records ADD COLUMN IF NOT EXISTS rollback_claim_token TEXT",
+                "ALTER TABLE agent_idempotency_records ADD COLUMN IF NOT EXISTS rollback_claim_expires_at DOUBLE PRECISION",
+            ):
+                cur.execute(ddl)
 
     def _maybe_prune_expired(self, cur: DBAPICursor, now: float) -> None:
         mono = time.monotonic()
@@ -802,6 +861,8 @@ class PostgresIdempotencyStore:
         request_fingerprint: str | None = None,
         request_payload: dict[str, Any] | None = None,
         consume_approval: bool = True,
+        actor_sub: str | None = None,
+        actor_act: str | None = None,
     ) -> bool:
         org = normalize_org_id(org_id)
         params = (
@@ -817,6 +878,8 @@ class PostgresIdempotencyStore:
             response_media_type,
             _encode_headers(response_headers),
             _encode_raw_bytes(response_raw_bytes),
+            actor_sub,
+            actor_act,
             org,
             idempotency_key,
             lease_token,
@@ -870,12 +933,101 @@ class PostgresIdempotencyStore:
                     response_raw_b64 = %s,
                     rolled_back = FALSE,
                     status = 'COMMITTED',
-                    expires_at = NULL
+                    expires_at = NULL,
+                    actor_sub = COALESCE(%s, actor_sub),
+                    actor_act = COALESCE(%s, actor_act)
                 WHERE org_id = %s AND idempotency_key = %s AND lease_token = %s
                 """,
                 update_params,
             )
             return cur.rowcount > 0
+
+    def claim_rollback_batch(
+        self,
+        *,
+        org_id: str = "default",
+        idempotency_keys: list[str],
+        fencing_token: str,
+        ttl_seconds: float,
+    ) -> list[str]:
+        org = normalize_org_id(org_id)
+        now = time.time()
+        expires = now + max(0.0, ttl_seconds)
+        claimed: list[str] = []
+
+        def _tx(conn: DBAPIConnection) -> None:
+            with _closing_cursor(conn) as cur:
+                for key in idempotency_keys:
+                    cur.execute(
+                        """
+                        UPDATE agent_idempotency_records
+                        SET rollback_claim_token = %s, rollback_claim_expires_at = %s
+                        WHERE org_id = %s AND idempotency_key = %s
+                          AND (rollback_claim_token IS NULL
+                               OR rollback_claim_token = %s
+                               OR rollback_claim_expires_at IS NULL
+                               OR rollback_claim_expires_at <= %s)
+                        """,
+                        (fencing_token, expires, org, key, fencing_token, now),
+                    )
+                    if cur.rowcount > 0:
+                        claimed.append(key)
+
+        self._run_tx(_tx)
+        return claimed
+
+    def finalize_rollback_claim(
+        self,
+        *,
+        org_id: str = "default",
+        idempotency_key: str,
+        fencing_token: str,
+    ) -> bool:
+        org = normalize_org_id(org_id)
+
+        def _tx(conn: DBAPIConnection) -> bool:
+            with _closing_cursor(conn) as cur:
+                cur.execute(
+                    """
+                    UPDATE agent_idempotency_records
+                    SET rolled_back = TRUE,
+                        rollback_claim_token = NULL,
+                        rollback_claim_expires_at = NULL
+                    WHERE org_id = %s AND idempotency_key = %s AND rollback_claim_token = %s
+                    """,
+                    (org, idempotency_key, fencing_token),
+                )
+                return cur.rowcount > 0
+
+        result: bool = self._run_tx(_tx)
+        return result
+
+    def release_rollback_claims(
+        self,
+        *,
+        org_id: str = "default",
+        idempotency_keys: list[str],
+        fencing_token: str,
+    ) -> int:
+        org = normalize_org_id(org_id)
+        released = 0
+
+        def _tx(conn: DBAPIConnection) -> None:
+            nonlocal released
+            with _closing_cursor(conn) as cur:
+                for key in idempotency_keys:
+                    cur.execute(
+                        """
+                        UPDATE agent_idempotency_records
+                        SET rollback_claim_token = NULL, rollback_claim_expires_at = NULL
+                        WHERE org_id = %s AND idempotency_key = %s AND rollback_claim_token = %s
+                        """,
+                        (org, key, fencing_token),
+                    )
+                    released += cur.rowcount
+
+        self._run_tx(_tx)
+        return released
 
     def abort_execution(
         self,
@@ -1346,6 +1498,8 @@ class RedisIdempotencyStore:
         request_fingerprint: str | None = None,
         request_payload: dict[str, Any] | None = None,
         consume_approval: bool = True,
+        actor_sub: str | None = None,
+        actor_act: str | None = None,
     ) -> bool:
         org = normalize_org_id(org_id)
         patch = _build_commit_patch(
@@ -1361,6 +1515,8 @@ class RedisIdempotencyStore:
             path=path,
             request_fingerprint=request_fingerprint,
             request_payload=request_payload,
+            actor_sub=actor_sub,
+            actor_act=actor_act,
         )
         fp_str = request_fingerprint or ""
         rec_key = self._record_key(org, idempotency_key) if idempotency_key else f"{self._prefix}:noop"
@@ -1380,6 +1536,68 @@ class RedisIdempotencyStore:
                 str(_ttl_ex_seconds(self._record_ttl)),
             )
         return int(res) == 1
+
+    def _rollback_claim_key(self, org: str, idempotency_key: str) -> str:
+        return f"{self._prefix}:org:{org}:rbclaim:{idempotency_key}"
+
+    def claim_rollback_batch(
+        self,
+        *,
+        org_id: str = "default",
+        idempotency_keys: list[str],
+        fencing_token: str,
+        ttl_seconds: float,
+    ) -> list[str]:
+        org = normalize_org_id(org_id)
+        px = max(1, int(math.ceil(max(0.0, ttl_seconds) * 1000)))
+        claimed: list[str] = []
+        with self._lock:
+            for key in idempotency_keys:
+                res = self._client.eval(
+                    REDIS_CLAIM_ROLLBACK_LUA,
+                    1,
+                    self._rollback_claim_key(org, key),
+                    fencing_token,
+                    str(px),
+                )
+                if int(res) == 1:
+                    claimed.append(key)
+        return claimed
+
+    def finalize_rollback_claim(
+        self,
+        *,
+        org_id: str = "default",
+        idempotency_key: str,
+        fencing_token: str,
+    ) -> bool:
+        org = normalize_org_id(org_id)
+        with self._lock:
+            res = self._client.eval(
+                REDIS_FINALIZE_ROLLBACK_LUA,
+                2,
+                self._rollback_claim_key(org, idempotency_key),
+                self._record_key(org, idempotency_key),
+                fencing_token,
+            )
+        return int(res) == 1
+
+    def release_rollback_claims(
+        self,
+        *,
+        org_id: str = "default",
+        idempotency_keys: list[str],
+        fencing_token: str,
+    ) -> int:
+        org = normalize_org_id(org_id)
+        released = 0
+        with self._lock:
+            for key in idempotency_keys:
+                claim_key = self._rollback_claim_key(org, key)
+                if _as_opt_text(self._client.get(claim_key)) == fencing_token:
+                    self._client.delete(claim_key)
+                    released += 1
+        return released
 
     def abort_execution(
         self,

@@ -120,6 +120,9 @@ class _ActionContext:
     transaction_id: str | None
     trace_id: str
     started_at: float
+    actor_sub: str | None = None
+    actor_act: str | None = None
+    actor_claims: dict[str, Any] | None = None
 
 
 def _is_truthy_header(value: str | None) -> bool:
@@ -133,6 +136,18 @@ def _clean_optional_header(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped if stripped else None
+
+
+def _extract_actor_claims(claims: dict[str, Any] | None) -> tuple[str | None, str | None]:
+    """EXP-B: normalize JWT ``sub``/``act`` claims for actor attribution."""
+    if not claims:
+        return None, None
+    sub = claims.get("sub")
+    act = claims.get("act")
+    act_sub = act.get("sub") if isinstance(act, dict) else act
+    actor_sub = sub if isinstance(sub, str) and sub else None
+    actor_act = act_sub if isinstance(act_sub, str) and act_sub else None
+    return actor_sub, actor_act
 
 
 async def _maybe_await(value: Any) -> Any:

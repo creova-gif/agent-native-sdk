@@ -65,6 +65,8 @@ def _exercise_contract(store: IdempotencyStore) -> None:
         status_code=200,
         response_body={"ok": True},
         response_headers=[("content-type", "application/json")],
+        actor_sub="env-agent",
+        actor_act="env-delegate",
     )
     assert committed is True
 
@@ -74,6 +76,8 @@ def _exercise_contract(store: IdempotencyStore) -> None:
     assert record.rolled_back is False
     assert record.response_body == {"ok": True}
     assert record.transaction_id == "tx-env-lane"
+    assert record.actor_sub == "env-agent"
+    assert record.actor_act == "env-delegate"
 
     lifo = store.list_active_records_lifo(org_id=org)
     assert any(r.idempotency_key == key for r in lifo)
@@ -83,6 +87,29 @@ def _exercise_contract(store: IdempotencyStore) -> None:
 
     approvals = store.list_active_approvals(org_id=org)
     assert isinstance(approvals, list)
+
+    # T3 rollback fencing contract: exclusive claim, fenced finalize, release.
+    claimed = store.claim_rollback_batch(
+        org_id=org,
+        idempotency_keys=[key],
+        fencing_token="env-fence-a",
+        ttl_seconds=60.0,
+    )
+    assert claimed == [key]
+    assert store.claim_rollback_batch(
+        org_id=org,
+        idempotency_keys=[key],
+        fencing_token="env-fence-b",
+        ttl_seconds=60.0,
+    ) == []
+    assert not store.finalize_rollback_claim(
+        org_id=org, idempotency_key=key, fencing_token="env-fence-b"
+    )
+    assert store.release_rollback_claims(
+        org_id=org, idempotency_keys=[key], fencing_token="env-fence-a"
+    ) == 1
+    still_active = store.get(key, org_id=org)
+    assert still_active is not None and still_active.rolled_back is False
 
     store.mark_rolled_back(key, org_id=org)
     rolled = store.get(key, org_id=org)

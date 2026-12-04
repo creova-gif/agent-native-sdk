@@ -258,7 +258,7 @@ def test_tenant_isolation_and_v2_migration(tmp_path: Path) -> None:
     check_conn = sqlite3.connect(str(legacy_db))
     version_val = check_conn.execute("PRAGMA user_version").fetchone()[0]
     check_conn.close()
-    assert version_val == 2
+    assert version_val == 3
 
     lifo_default = migrated.list_active_records_lifo()
     assert [r.idempotency_key for r in lifo_default] == ["leg_k2", "leg_k1"]
