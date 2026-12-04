@@ -182,6 +182,35 @@ type DiagnosticsCounterField =
   | "self_healed_count"
   | "rollbacks";
 
+const DURATION_RE = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?\s*$/i;
+const DURATION_UNIT_MS: Record<string, number> = {
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+};
+
+/** Accept milliseconds (number) or '<number><ms|s|m|h|d>' duration strings. */
+function parseDurationMs(value: number | string, field: string): number {
+  let ms: number;
+  if (typeof value === "number") {
+    ms = value;
+  } else {
+    const match = DURATION_RE.exec(value);
+    if (match === null) {
+      throw new Error(
+        `Invalid duration '${value}' for ${field}. Use milliseconds or '<number><ms|s|m|h|d>' (e.g. '15m').`
+      );
+    }
+    ms = Number(match[1]) * DURATION_UNIT_MS[(match[2] ?? "ms").toLowerCase()];
+  }
+  if (!Number.isFinite(ms) || ms <= 0) {
+    throw new Error(`Invalid duration for ${field}: '${String(value)}'. Must be > 0.`);
+  }
+  return ms;
+}
+
 function createZeroDiagnostics(orgId: string): MCPDiagnosticsResponse {
   return {
     org_id: orgId,
@@ -235,19 +264,17 @@ export class AgentNativeTSRegistry {
           ? options.jwtAuth
           : new JWTVerifier(options.jwtAuth);
     }
-    if (
-      options.actionTimeoutMs !== undefined &&
-      (!Number.isFinite(options.actionTimeoutMs) || options.actionTimeoutMs <= 0)
-    ) {
-      throw new Error(
-        `Invalid actionTimeoutMs '${String(options.actionTimeoutMs)}'. Must be > 0.`
-      );
-    }
-    this.actionTimeoutMs = options.actionTimeoutMs;
+    this.actionTimeoutMs =
+      options.actionTimeoutMs !== undefined
+        ? parseDurationMs(options.actionTimeoutMs, "actionTimeoutMs")
+        : undefined;
     this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.maxRecords = options.maxRecords ?? 1000;
     this.maxApprovals = options.maxApprovals ?? 1000;
-    this.dryRunTtlMs = options.dryRunTtlMs ?? 900_000;
+    this.dryRunTtlMs =
+      options.dryRunTtlMs !== undefined
+        ? parseDurationMs(options.dryRunTtlMs, "dryRunTtlMs")
+        : 900_000;
     this.enableGlobalRollback = options.enableGlobalRollback ?? false;
     this.enableConsole = options.enableConsole ?? true;
     this.rateLimitRps = options.rateLimitRps;

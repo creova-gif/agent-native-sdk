@@ -1,7 +1,7 @@
 {
   "name": "@agent-native-sdk/typescript",
   "version": "0.4.0",
-  "description": "TypeScript (Next.js/Hono/Cloudflare Workers/Fetch) SDK for AgentNativeSDK with /llms.txt, MCP JSON-RPC 2.0, X-Dry-Run previews, JWT and API-key tenant auth, WCAG console, health probes, handler timeouts, rate limiting, and LIFO rollbacks",
+  "description": "TypeScript client/registry (AgentNativeTSRegistry) for agent-native governance — mount createFetchHandler() in your own Next.js/Hono/Cloudflare Workers server for /llms.txt, MCP JSON-RPC 2.0, X-Dry-Run previews, JWT/API-key tenant auth, rate limiting, and LIFO rollbacks. Registry scope: not a standalone gateway transport (roadmap). Requires Node 22+ (--experimental-strip-types).",
   "type": "module",
   "main": "src/index.ts",
   "exports": {

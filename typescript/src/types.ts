@@ -315,13 +315,15 @@ export interface RegistryOptions {
   mode?: GatewayMode;
   apiKeys?: Record<string, string>;
   jwtAuth?: JWTAuthOptions | JWTVerifier;
-  actionTimeoutMs?: number;
+  /** Milliseconds, or a duration string like "500ms"/"30s"/"15m"/"2h"/"1d". */
+  actionTimeoutMs?: number | string;
   rateLimitRps?: number;
   rateLimitBurst?: number;
   maxBodyBytes?: number;
   maxRecords?: number;
   maxApprovals?: number;
-  dryRunTtlMs?: number;
+  /** Milliseconds, or a duration string like "15m". */
+  dryRunTtlMs?: number | string;
   enableGlobalRollback?: boolean;
   enableConsole?: boolean;
 }

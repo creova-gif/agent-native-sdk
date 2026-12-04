@@ -8,7 +8,9 @@
 [![Node 22+ / TypeScript](https://img.shields.io/badge/Node_22%2B-TypeScript-3178C6.svg)](typescript/package.json)
 [![MCP 2025-03-26](https://img.shields.io/badge/MCP-2025--03--26-38BDF8.svg)](docs/adr/002-multi-tenant-governance-and-mcp-rpc.md)
 
-`AgentNativeSDK` turns FastAPI and TypeScript (Next.js, Hono, Cloudflare Workers, Bun, Deno) applications into multi-tenant, agent-safe interfaces with `/llms.txt`, `/mcp/tools.json`, Streamable HTTP `POST /mcp/rpc` (JSON-RPC 2.0), zero-decorator OpenAPI route onboarding, single-use `X-Dry-Run` previews, pluggable `IdempotencyStore` backends (`SQLite` WAL & `InMemory`), redacted field-level `409` payload diffs, non-destructive rollback previews, per-tenant token-bucket rate limiting (`429`), OpenMetrics (`GET /mcp/metrics`), zero-trust `api_keys` tenant auth, and an embedded WCAG 2.1 AA Governance Console (`/mcp/console`).
+`AgentNativeSDK` turns FastAPI and TypeScript (Next.js, Hono, Cloudflare Workers, Bun, Deno) applications into multi-tenant, agent-safe interfaces with `/llms.txt`, `/mcp/tools.json`, Streamable HTTP `POST /mcp/rpc` (JSON-RPC 2.0), zero-decorator OpenAPI route onboarding, single-use `X-Dry-Run` previews, pluggable `IdempotencyStore` backends (`SQLite` WAL, `PostgreSQL`, `Redis` & `InMemory`), redacted field-level `409` payload diffs, non-destructive rollback previews, per-tenant token-bucket rate limiting (`429`), OpenMetrics (`GET /mcp/metrics`), zero-trust `api_keys`/JWT tenant auth (HS256 + JWKS RS256/ES256), and an embedded WCAG 2.1 AA Governance Console (`/mcp/console`).
+
+> **Package scope.** The Python package (`agent-native-sdk`) is the governed gateway — it mounts middleware into your FastAPI app. The TypeScript package (`@agent-native-sdk/typescript`) is a **client/registry** (`AgentNativeTSRegistry`): you register actions and mount `createFetchHandler()` inside your own Fetch-based server (Next.js, Hono, Cloudflare Workers). It is not a standalone gateway transport — a hosted TS transport is on the roadmap.
 
 ![AgentNativeSDK Gateway Architecture](docs/assets/gateway-flow.svg)
 
@@ -46,9 +48,11 @@ pip install -e ".[dev]"
 
 ### TypeScript (Node 22+)
 
+Requires **Node.js 22+**. The package ships TypeScript source and runs via Node's type stripping — invoke tests/scripts with `node --experimental-strip-types`, or compile to your target first. `package.json` declares `"engines": { "node": ">=22.0.0" }`; a prebuilt dist fallback is tracked on the roadmap.
+
 ```bash
 cd typescript
-npm test
+npm test   # node --experimental-strip-types test/sdk.test.ts
 ```
 
 ### Docker (Non-Root `python:3.12-slim` Container)
@@ -64,6 +68,41 @@ docker run --rm -p 8000:8000 -v agent_sdk_data:/data agent-native-sdk:0.3.0
 Then open `http://localhost:8000/mcp/console`, `http://localhost:8000/mcp/metrics`, `http://localhost:8000/llms.txt`, or `http://localhost:8000/mcp/tools.json`.
 
 ## Quickstart
+
+**Target: first governed action in ≤ 10 minutes** (TTHW, DX-1). The loop below — install, mount, dry-run, live call, rollback — is the product's signature: an agent previews a mutation, commits it, and undoes it without guessing.
+
+```bash
+pip install -e ".[dev]"
+PYTHONPATH=src uvicorn examples.quickstart.app:app --port 8000
+```
+
+`examples/quickstart/app.py` is a complete governed gateway: one `PATCH /crm/deals/{deal_id}/stage` action with dry-run enforcement, snapshot/rollback, rate limiting, and tenant auth. Then:
+
+```bash
+# 1. Discovery — the agent-facing surface
+curl -s http://localhost:8000/llms.txt
+curl -s http://localhost:8000/mcp/tools.json -H "Authorization: Bearer ansdk_live_quickstart"
+
+# 2. Dry-run preview — validates + returns a state diff, mutates nothing
+curl -s -X PATCH http://localhost:8000/crm/deals/deal_1/stage \
+  -H "Authorization: Bearer ansdk_live_quickstart" \
+  -H "X-Dry-Run: true" -H "Content-Type: application/json" \
+  -d '{"stage": "proposal"}'
+
+# 3. Live call — Idempotency-Key + transaction grouping
+curl -s -X PATCH http://localhost:8000/crm/deals/deal_1/stage \
+  -H "Authorization: Bearer ansdk_live_quickstart" \
+  -H "Idempotency-Key: deal-1-stage-1" \
+  -H "X-Agent-Transaction-Id: tx_demo_1" \
+  -H "Content-Type: application/json" \
+  -d '{"stage": "proposal"}'
+
+# 4. Roll back the whole transaction (LIFO)
+curl -s -X POST http://localhost:8000/mcp/transactions/tx_demo_1/rollback \
+  -H "Authorization: Bearer ansdk_live_quickstart"
+```
+
+Every `4xx`/`5xx` response carries `fix`, `hint`, `retryable`, `sideEffects`, and (on `5xx`) `traceId`/`requestId` — agents self-heal from the error body alone. Operator UI at `http://localhost:8000/mcp/console`, metrics at `/mcp/metrics`, diagnostics at `/mcp/diagnostics`.
 
 ### 1. FastAPI Gateway with Zero-Trust `api_keys` & Per-Tenant Rate Limiting
 
@@ -133,6 +172,8 @@ sdk.import_openapi_routes(app, include_tags=["inventory"])
 sdk.mount(app)
 ```
 
+`import_openapi_routes` is intentionally conservative: undecorated routes get HTTP-verb safety defaults (GET/HEAD/OPTIONS → read-only, everything else → mutating with snapshot requirements documented in [docs/API_REFERENCE.md](docs/API_REFERENCE.md)). The documented primary entry point is the bound method `sdk.import_openapi_routes(app, ...)`; the module-level `import_openapi_routes(sdk, app, ...)` function is the same implementation and remains exported for advanced composition.
+
 ### 3. TypeScript Web Fetch Gateway (`Next.js App Router` / `Hono` / `Cloudflare Workers`)
 
 ```typescript
@@ -166,7 +207,52 @@ export const POST = fetchHandler;
 export const DELETE = fetchHandler;
 ```
 
-### 4. Inspect Rollback Impact Before Executing Undo
+### 4. Distributed Stores (PostgreSQL / Redis)
+
+For multi-pod deployments swap the default SQLite store for a shared backend — the `IdempotencyStore` protocol is identical across implementations:
+
+```python
+from agent_native_sdk import PostgresIdempotencyStore, RedisIdempotencyStore
+
+# PostgreSQL (psycopg connection or factory)
+store = PostgresIdempotencyStore(conn_or_factory="postgresql://user:pass@host/db")
+
+# Redis
+store = RedisIdempotencyStore(client=redis_client)  # redis-py client
+
+sdk = AgentNativeSDK(app_name="AcmeCRM", store=store)
+```
+
+Both enforce the same `lease_token` fencing and in-flight TTL semantics as SQLite WAL; expired Redis sequence gaps surface as explicit markers, never silent skips.
+
+### 5. JWT Federation (HS256 kid rotation & JWKS RS256/ES256)
+
+```python
+from agent_native_sdk import JWTVerifier, RemoteJWKSFetcher
+
+# HS256 with per-tenant key rotation via kid
+verifier = JWTVerifier(
+    secrets_by_kid={"k1": "...", "k2": "..."},
+    issuer="https://idp.example.com",
+    audience="agent-native-sdk",
+    org_claim="org_id",
+)
+
+# Asymmetric RS256/ES256 via remote JWKS (requires the 'crypto' extra)
+fetcher = RemoteJWKSFetcher("https://idp.example.com/.well-known/jwks.json",
+                            allowed_hosts={"idp.example.com"})
+verifier = JWTVerifier(
+    public_keys_by_kid=fetcher.key_view,  # live-rotating view
+    issuer="https://idp.example.com",
+    allowed_algorithms=frozenset({"RS256", "ES256"}),
+)
+
+sdk = AgentNativeSDK(app_name="AcmeCRM", jwt_verifier=verifier)
+```
+
+JWKS fetches are streamed under a 256 KB cap, pinned to the resolved IP (DNS-rebinding defense), background-refreshed, and fail closed on unknown `kid`. Install the crypto extra for asymmetric verification: `pip install "agent-native-sdk[crypto]"`.
+
+### 6. Inspect Rollback Impact Before Executing Undo
 
 ```bash
 curl -sS http://localhost:8000/mcp/transactions/tx_99/preview-rollback \
@@ -190,8 +276,9 @@ curl -sS http://localhost:8000/mcp/transactions/tx_99/preview-rollback \
 | `max_body_bytes` | `int` | `1_048_576` | Request body byte ceiling (`413 PAYLOAD_TOO_LARGE`, `AGENT_SDK_MAX_BODY_BYTES`). |
 | `mode` | `str \| None` | `"enforcing"` | Governance rollout mode: `"enforcing"`, `"shadow"`, or `"disabled"` (`AGENT_SDK_MODE`). |
 | `enable_console` | `bool` | `True` | Mounts `GET /mcp/console`, `GET /mcp/records`, and `GET /mcp/approvals`. |
-| `dry_run_ttl_seconds` | `float` | `900.0` | Expiration window in seconds for single-use `(org_id, fingerprint)` dry-run approvals. |
-| `in_flight_ttl_seconds` | `float` | `60.0` | Lease duration in seconds before a stalled `IN_FLIGHT` reservation can be reclaimed. |
+| `dry_run_ttl_seconds` | `float \| str \| timedelta` | `900.0` | Expiration window for single-use `(org_id, fingerprint)` dry-run approvals. Accepts seconds, `timedelta`, or duration strings (`"15m"`, `"2h"`, `"500ms"`). |
+| `in_flight_ttl_seconds` | `float \| str \| timedelta` | `60.0` | Lease duration before a stalled `IN_FLIGHT` reservation can be reclaimed. Same duration-string support. |
+| `action_timeout_seconds` | `float \| str \| timedelta \| None` | `None` | Per-action handler timeout (`504 ACTION_TIMEOUT` when exceeded). Same duration-string support. |
 | `enable_global_rollback` | `bool` | `False` | Gates `POST /mcp/rollback-all` (`403 GLOBAL_ROLLBACK_DISABLED` when `False`). |
 
 ### HTTP Protocol Headers

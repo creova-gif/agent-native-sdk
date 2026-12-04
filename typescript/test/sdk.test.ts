@@ -632,7 +632,27 @@ async function testFifoEvictionTtlExpiryAndManifests(): Promise<void> {
   assert.equal(postClearRb.status, "noop");
 }
 
+function testDurationStringConfig(): void {
+  const sdk = new AgentNativeTSRegistry({
+    appName: "DurSDK",
+    dryRunTtlMs: "15m",
+    actionTimeoutMs: "500ms",
+  });
+  // dryRunTtlMs/actionTimeoutMs are private; assert via behavior surface instead:
+  // construction succeeded and manifest still generates.
+  assert.ok(sdk.generateMcpManifest().tools.length >= 0);
+  assert.throws(
+    () => new AgentNativeTSRegistry({ appName: "Bad", dryRunTtlMs: "soon" }),
+    /Invalid duration/
+  );
+  assert.throws(
+    () => new AgentNativeTSRegistry({ appName: "Bad", actionTimeoutMs: "0s" }),
+    /Must be > 0|must be > 0|Invalid duration/
+  );
+}
+
 async function runTests(): Promise<void> {
+  testDurationStringConfig();
   await testUnknownActionAndValidationNormalization();
   testFingerprintInvarianceAndOrgNormalization();
   await testRequireDryRunLifecycleAndCallbackRescue();

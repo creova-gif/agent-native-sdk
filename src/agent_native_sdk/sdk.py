@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
@@ -370,12 +371,39 @@ def _resolve_metrics_org(
     return _clean_optional_header(request.headers.get("X-Org-Id"))
 
 
-def _validate_action_timeout(timeout: float | None) -> float | None:
+_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?\s*$", re.IGNORECASE)
+_DURATION_UNIT_SECONDS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def _duration_string_seconds(text: str, field: str) -> float:
+    match = _DURATION_RE.match(text)
+    if match is None:
+        raise ValueError(
+            f"Invalid duration {text!r} for {field}. "
+            "Use seconds or '<number><ms|s|m|h|d>' (e.g. '15m', '500ms')."
+        )
+    return float(match.group(1)) * _DURATION_UNIT_SECONDS[(match.group(2) or "s").lower()]
+
+
+def _coerce_duration_seconds(value: float | str | timedelta, *, field: str) -> float:
+    """Accept seconds (float/int), '<number><ms|s|m|h|d>' strings, or timedelta."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a positive duration, got {value!r}")
+    if isinstance(value, timedelta):
+        seconds = value.total_seconds()
+    elif isinstance(value, str):
+        seconds = _duration_string_seconds(value, field)
+    else:
+        seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{field} must be > 0, got {value!r}")
+    return seconds
+
+
+def _validate_action_timeout(timeout: float | str | timedelta | None) -> float | None:
     if timeout is None:
         return None
-    if isinstance(timeout, bool) or timeout <= 0 or not math.isfinite(timeout):
-        raise ValueError("action_timeout_seconds must be > 0")
-    return float(timeout)
+    return _coerce_duration_seconds(timeout, field="action_timeout_seconds")
 
 
 def _build_action_timeout_error(spec: ActionSpec, timeout_seconds: float | None) -> AgentErrorResponse:
@@ -825,11 +853,11 @@ class AgentNativeSDK:
         db_path: str = ":memory:",
         store: IdempotencyStore | None = None,
         enable_global_rollback: bool = False,
-        dry_run_ttl_seconds: float = 900.0,
-        in_flight_ttl_seconds: float = 60.0,
+        dry_run_ttl_seconds: float | str | timedelta = 900.0,
+        in_flight_ttl_seconds: float | str | timedelta = 60.0,
         api_keys: dict[str, str] | None = None,
         jwt_verifier: JWTVerifier | None = None,
-        action_timeout_seconds: float | None = None,
+        action_timeout_seconds: float | str | timedelta | None = None,
         max_body_bytes: int = 1_048_576,
         mode: GatewayMode | None = None,
         enable_console: bool = True,
@@ -841,8 +869,12 @@ class AgentNativeSDK:
         self.base_url = base_url.rstrip("/")
         self.description = description
         self.enable_global_rollback = enable_global_rollback
-        self.dry_run_ttl_seconds = dry_run_ttl_seconds
-        self.in_flight_ttl_seconds = in_flight_ttl_seconds
+        self.dry_run_ttl_seconds = _coerce_duration_seconds(
+            dry_run_ttl_seconds, field="dry_run_ttl_seconds"
+        )
+        self.in_flight_ttl_seconds = _coerce_duration_seconds(
+            in_flight_ttl_seconds, field="in_flight_ttl_seconds"
+        )
         self.api_keys = _copy_api_keys(api_keys)
         self.jwt_verifier = jwt_verifier
         self.action_timeout_seconds = _validate_action_timeout(action_timeout_seconds)
@@ -851,7 +883,9 @@ class AgentNativeSDK:
         self.mode: GatewayMode = resolve_gateway_mode(mode)
         self.enable_console = enable_console
         self.rate_limiter: TenantRateLimiter | None = _resolve_rate_limiter(rate_limit_rps, rate_limit_burst)
-        self.store: IdempotencyStore = _resolve_store(store, db_path, dry_run_ttl_seconds, in_flight_ttl_seconds)
+        self.store: IdempotencyStore = _resolve_store(
+            store, db_path, self.dry_run_ttl_seconds, self.in_flight_ttl_seconds
+        )
         self.telemetry = AgentTelemetry()
         self._actions: dict[str, ActionSpec] = {}
         self._static_routes: dict[tuple[str, str], ActionSpec] = {}
