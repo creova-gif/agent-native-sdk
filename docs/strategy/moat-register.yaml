@@ -14,19 +14,21 @@ moats:
     hypothesis: Deterministic dry-run + LIFO rollback + idempotency fencing is harder to
       reproduce correctly than to describe; saga/gateway competitors approximate it.
     capabilities: [x-dry-run, idempotency-store-protocol, lifo-rollback, lease-fencing,
-      replay-header-allowlist, pluggable-stores-sqlite-pg-redis-memory]
+      replay-header-allowlist, pluggable-stores-sqlite-pg-redis-memory,
+      record-seq-range-export, async-store-face, delegation-claims]
     implementation_status: shipped
     maturity: M3
     code_locations: [src/agent_native_sdk/sdk.py, src/agent_native_sdk/store.py,
-      src/agent_native_sdk/distributed_stores.py, typescript/src/index.ts]
+      src/agent_native_sdk/distributed_stores.py, src/agent_native_sdk/async_stores.py,
+      typescript/src/index.ts]
     evaluation: benchmarks/run_benchmarks.py --check (10-task CRM suite, 100-req burst)
     benchmark_baseline: README "Reproducible Benchmark Results" table (v0.3.0 measurements)
     acceptance_threshold: rollback restores 100% of fixture state; 0 errors at 100-req burst
-    latest_verified_result: 87 pytest + node suites green; benchmark table published
-    evidence: [README.md#reproducible-benchmark-results, tests/test_gateway_v2.py]
-    risks: [cross-process rollback fencing incomplete until T3, external side effects
-      only compensatable not reversible]
-    next_milestone: T3 delegation claims + cross-process rollback fencing
+    latest_verified_result: 120 pytest + node suites green; T3 fencing, T4 record_seq, T6 async face landed
+    evidence: [README.md#reproducible-benchmark-results, tests/test_gateway_v2.py,
+      tests/test_record_seq_t4.py, tests/test_async_stores_t6.py, tests/test_delegation_t3.py]
+    risks: [external side effects only compensatable not reversible]
+    next_milestone: T7 manifests / T8 egress outbox
 
   - id: MOAT-P2
     name: Agent-ready error contract

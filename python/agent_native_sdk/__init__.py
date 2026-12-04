@@ -11,6 +11,7 @@ if _SRC_ROOT not in sys.path:
 if str(_SRC_PKG) not in __path__:
     __path__.append(str(_SRC_PKG))
 
+_async_stores = importlib.import_module("agent_native_sdk.async_stores")
 _decorators = importlib.import_module("agent_native_sdk.decorators")
 _diff = importlib.import_module("agent_native_sdk.diff")
 _distributed_stores = importlib.import_module("agent_native_sdk.distributed_stores")
@@ -32,8 +33,10 @@ ActionSpec = _models.ActionSpec
 AgentActionError = _models.AgentActionError
 AgentErrorResponse = _models.AgentErrorResponse
 AgentNativeSDK = _sdk.AgentNativeSDK
+AsyncIdempotencyStore = _async_stores.AsyncIdempotencyStore
 CallToolResult = _models.CallToolResult
 DryRunPreview = _models.DryRunPreview
+ExecutorBackedAsyncStore = _async_stores.ExecutorBackedAsyncStore
 FieldErrorHint = _models.FieldErrorHint
 GatewayMode = _security.GatewayMode
 IdempotencyStore = _store.IdempotencyStore
@@ -48,6 +51,7 @@ MCPToolDefinition = _models.MCPToolDefinition
 MCPToolsManifest = _models.MCPToolsManifest
 PostgresIdempotencyStore = _distributed_stores.PostgresIdempotencyStore
 RateLimitDecision = _security.RateLimitDecision
+RecordRangePage = _store.RecordRangePage
 RedisIdempotencyStore = _distributed_stores.RedisIdempotencyStore
 RemoteJWKSFetcher = _jwks.RemoteJWKSFetcher
 ReservationOutcome = _store.ReservationOutcome
@@ -70,14 +74,17 @@ import_openapi_routes = _openapi.import_openapi_routes
 normalize_org_id = _models.normalize_org_id
 redact_sensitive_data = _security.redact_sensitive_data
 resolve_gateway_mode = _security.resolve_gateway_mode
+wrap_async_store = _async_stores.wrap_async_store
 
 __all__ = [
     "ActionSpec",
     "AgentActionError",
     "AgentErrorResponse",
     "AgentNativeSDK",
+    "AsyncIdempotencyStore",
     "CallToolResult",
     "DryRunPreview",
+    "ExecutorBackedAsyncStore",
     "FieldErrorHint",
     "GatewayMode",
     "IdempotencyStore",
@@ -92,6 +99,7 @@ __all__ = [
     "MCPToolsManifest",
     "PostgresIdempotencyStore",
     "RateLimitDecision",
+    "RecordRangePage",
     "RedisIdempotencyStore",
     "RemoteJWKSFetcher",
     "ReservationOutcome",
@@ -115,4 +123,5 @@ __all__ = [
     "normalize_org_id",
     "redact_sensitive_data",
     "resolve_gateway_mode",
+    "wrap_async_store",
 ]

@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from agent_native_sdk.async_stores import (
+    AsyncIdempotencyStore,
+    ExecutorBackedAsyncStore,
+    wrap_async_store,
+)
 from agent_native_sdk.decorators import agent_action, get_action_spec
 from agent_native_sdk.diff import build_rollback_preview, compute_payload_diff
 from agent_native_sdk.distributed_stores import PostgresIdempotencyStore, RedisIdempotencyStore
@@ -43,6 +48,7 @@ from agent_native_sdk.security import (
 from agent_native_sdk.store import (
     IdempotencyStore,
     InMemoryIdempotencyStore,
+    RecordRangePage,
     ReservationOutcome,
     SQLiteIdempotencyStore,
     StoredIdempotencyRecord,
@@ -60,8 +66,10 @@ __all__ = [
     "AgentActionError",
     "AgentErrorResponse",
     "AgentNativeSDK",
+    "AsyncIdempotencyStore",
     "CallToolResult",
     "DryRunPreview",
+    "ExecutorBackedAsyncStore",
     "FieldErrorHint",
     "GatewayMode",
     "IdempotencyStore",
@@ -76,6 +84,7 @@ __all__ = [
     "MCPToolsManifest",
     "PostgresIdempotencyStore",
     "RateLimitDecision",
+    "RecordRangePage",
     "RedisIdempotencyStore",
     "RemoteJWKSFetcher",
     "ReservationOutcome",
@@ -99,4 +108,5 @@ __all__ = [
     "normalize_org_id",
     "redact_sensitive_data",
     "resolve_gateway_mode",
+    "wrap_async_store",
 ]

@@ -47,7 +47,7 @@ else:
 
 async def health_endpoint(sdk: AgentNativeSDK) -> Response:
     sdk.refresh_routes()
-    healthy = sdk.store.ping()
+    healthy = await sdk._store_await("ping")
     payload = MCPHealthResponse(
         status="ok" if healthy else "degraded",
         app_name=sdk.app_name,
@@ -144,7 +144,7 @@ async def mcp_rpc_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Response
 
 async def preview_rollback_by_key_endpoint(sdk: AgentNativeSDK, idempotency_key: str, request: AnyRequest) -> Response:
     org_id = sdk._auth_org(request)
-    preview = sdk.preview_rollback(idempotency_key, org_id=org_id)
+    preview = await sdk.preview_rollback(idempotency_key, org_id=org_id)
     return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
 
 
@@ -158,7 +158,7 @@ async def preview_transaction_rollback_endpoint(
     sdk: AgentNativeSDK, transaction_id: str, request: AnyRequest
 ) -> Response:
     org_id = sdk._auth_org(request)
-    preview = sdk.preview_transaction_rollback(transaction_id, org_id=org_id)
+    preview = await sdk.preview_transaction_rollback(transaction_id, org_id=org_id)
     return apply_security_headers(JSONResponse(status_code=200, content=preview.model_dump()))
 
 

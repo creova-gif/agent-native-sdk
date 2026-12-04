@@ -9,6 +9,7 @@ Middleware Pipeline:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import time
 import uuid
@@ -216,17 +217,40 @@ class AgentNativeSDK:
         return self._rpc_client
 
     async def aclose(self) -> None:
-        """Asynchronously close the shared RPC client and underlying SQLite store."""
+        """Asynchronously close the shared RPC client and underlying store."""
         if self._rpc_client is not None and not self._rpc_client.is_closed:
             await self._rpc_client.aclose()
         self._rpc_client = None
-        self.store.close()
+        aclose_fn = getattr(self.store, "aclose", None)
+        if aclose_fn is not None:
+            maybe = aclose_fn()
+            if inspect.isawaitable(maybe):
+                await maybe
+        else:
+            self.store.close()
 
     def close(self) -> None:
-        """Synchronously close the shared RPC client and underlying SQLite store."""
+        """Synchronously close the shared RPC client and underlying store."""
         _close_rpc_client_sync(self._rpc_client)
         self._rpc_client = None
         self.store.close()
+
+    async def _store_await(self, method: str, /, *args: Any, **kwargs: Any) -> Any:
+        """Await a store call, preferring the async ``.aio`` face when configured.
+
+        ``ExecutorBackedAsyncStore`` exposes an ``aio`` attribute implementing
+        ``AsyncIdempotencyStore``; plain synchronous stores are called
+        directly. Awaitable results are awaited, plain values returned — so
+        this seam works identically for sync stores, dual-face wrappers, and
+        native async stores.
+        """
+        store = self.store
+        aio = getattr(store, "aio", None)
+        target = aio if aio is not None else store
+        result = getattr(target, method)(*args, **kwargs)
+        if inspect.isawaitable(result):
+            return await result
+        return result
 
     def mount(self, app: FastAPI) -> None:
         """Attach middleware, exception handlers, and /llms.txt + /mcp/* endpoints to FastAPI."""
@@ -654,7 +678,7 @@ class AgentNativeSDK:
         except Exception as exc:
             err = _build_internal_error("DRY_RUN_FAILED", f"Dry-run failed for '{ctx.spec.name}': {exc}", ctx.spec)
             return self._finalize_error_model(ctx, 500, err)
-        self.store.record_dry_run_approval(fingerprint, org_id=ctx.org_id)
+        await self._store_await("record_dry_run_approval", fingerprint, org_id=ctx.org_id)
         preview.state_diff = redact_sensitive_data(preview.state_diff)
         resp = JSONResponse(status_code=200, content=preview.model_dump())
         return self._finalize_action_response(ctx, resp)
@@ -720,13 +744,14 @@ class AgentNativeSDK:
         is_agent_err = bool(getattr(request.state, "is_agent_error", False))
         return self._finalize_action_response(ctx, response, error_code=err_code, is_agent_error=is_agent_err)
 
-    def _abort_reserved_execution(
+    async def _abort_reserved_execution(
         self,
         ctx: _ActionContext,
         outcome: ReservationOutcome,
         fingerprint: str,
     ) -> None:
-        self.store.abort_execution(
+        await self._store_await(
+            "abort_execution",
             org_id=ctx.org_id,
             idempotency_key=ctx.idempotency_key,
             lease_token=outcome.lease_token,
@@ -766,7 +791,8 @@ class AgentNativeSDK:
         preserved_headers = _extract_preserved_headers(response.raw_headers)
         replay_headers = _extract_replay_headers(response.raw_headers)
         parsed_body = _decode_response_body_for_store(response.status_code, raw_bytes)
-        self.store.commit_execution(
+        await self._store_await(
+            "commit_execution",
             org_id=ctx.org_id,
             idempotency_key=ctx.idempotency_key,
             lease_token=outcome.lease_token,
@@ -799,17 +825,17 @@ class AgentNativeSDK:
     ) -> Response:
         pre_snapshot, snap_err = await self._run_snapshot_guarded(ctx, validated_payload)
         if snap_err is not None or pre_snapshot is None:
-            self._abort_reserved_execution(ctx, outcome, fingerprint)
+            await self._abort_reserved_execution(ctx, outcome, fingerprint)
             assert snap_err is not None
             return self._finalize_error_model(ctx, snap_err[0], snap_err[1])
         try:
             response = await self._call_next_with_timeout(request, call_next)
         except TimeoutError:
-            self._abort_reserved_execution(ctx, outcome, fingerprint)
+            await self._abort_reserved_execution(ctx, outcome, fingerprint)
             err = _build_action_timeout_error(ctx.spec, self.action_timeout_seconds)
             return self._finalize_error_model(ctx, 504, err)
         except Exception as exc:
-            self._abort_reserved_execution(ctx, outcome, fingerprint)
+            await self._abort_reserved_execution(ctx, outcome, fingerprint)
             return self._finalize_downstream_exception(ctx, exc)
         return await self._finalize_mutation_response(
             ctx, request, outcome, fingerprint, validated_payload, pre_snapshot, response
@@ -836,7 +862,7 @@ class AgentNativeSDK:
         response: Response,
     ) -> Response:
         if response.status_code >= 400:
-            self._abort_reserved_execution(ctx, outcome, fingerprint)
+            await self._abort_reserved_execution(ctx, outcome, fingerprint)
             err_code: str | None = getattr(request.state, "agent_error_code", None)
             is_agent_err = bool(getattr(request.state, "is_agent_error", False))
             return self._finalize_action_response(ctx, response, error_code=err_code, is_agent_error=is_agent_err)
@@ -844,7 +870,7 @@ class AgentNativeSDK:
             return await self._commit_and_rebuild_2xx(
                 ctx, request, outcome, fingerprint, validated_payload, pre_snapshot, response
             )
-        self._abort_reserved_execution(ctx, outcome, fingerprint)
+        await self._abort_reserved_execution(ctx, outcome, fingerprint)
         return self._finalize_action_response(ctx, response)
 
     async def _handle_mutating_request(
@@ -857,7 +883,8 @@ class AgentNativeSDK:
     ) -> Response:
         lock_key = (ctx.org_id, ctx.idempotency_key or f"fp:{fingerprint}")
         async with _hold_keyed_lock(self._exec_locks, lock_key):
-            outcome = self.store.reserve_execution(
+            outcome = await self._store_await(
+                "reserve_execution",
                 org_id=ctx.org_id,
                 idempotency_key=ctx.idempotency_key,
                 transaction_id=ctx.transaction_id,
@@ -981,8 +1008,8 @@ class AgentNativeSDK:
             return auth_err_resp
         return await self._dispatch_after_auth(ctx, request, call_next, path_params)
 
-    def _load_single_rollback_records(self, org: str, idempotency_key: str) -> list[StoredIdempotencyRecord]:
-        record = self.store.get(idempotency_key, org_id=org)
+    async def _load_single_rollback_records(self, org: str, idempotency_key: str) -> list[StoredIdempotencyRecord]:
+        record = await self._store_await("get", idempotency_key, org_id=org)
         if record is None or record.rolled_back:
             return []
         if record.status == "IN_FLIGHT":
@@ -1016,7 +1043,7 @@ class AgentNativeSDK:
             return None, f"{record.action_name}: {exc}"
         return (res if isinstance(res, dict) else restored_info), None
 
-    def _release_unfinished_claims(
+    async def _release_unfinished_claims(
         self,
         org: str,
         records: list[StoredIdempotencyRecord],
@@ -1026,30 +1053,34 @@ class AgentNativeSDK:
         done = set(completed_keys)
         remaining = [r.idempotency_key for r in records if r.idempotency_key not in done]
         if remaining:
-            self.store.release_rollback_claims(
+            await self._store_await(
+                "release_rollback_claims",
                 org_id=org, idempotency_keys=remaining, fencing_token=fencing_token
             )
 
-    def _commit_rollback_prefix(
+    async def _commit_rollback_prefix(
         self, org: str, completed_keys: list[str], fencing_token: str
     ) -> None:
         finalized = 0
         for key in completed_keys:
-            if self.store.finalize_rollback_claim(
+            if await self._store_await(
+                "finalize_rollback_claim",
                 org_id=org, idempotency_key=key, fencing_token=fencing_token
             ):
                 finalized += 1
         if finalized:
             self.telemetry.record_rollbacks(org, finalized)
 
-    def _claim_still_held(self, org: str, key: str, fencing_token: str) -> bool:
+    async def _claim_still_held(self, org: str, key: str, fencing_token: str) -> bool:
         """Recheck rollback claim ownership immediately before an irreversible callback."""
-        return key in self.store.claim_rollback_batch(
+        claimed = await self._store_await(
+            "claim_rollback_batch",
             org_id=org,
             idempotency_keys=[key],
             fencing_token=fencing_token,
             ttl_seconds=self.rollback_claim_ttl_seconds,
         )
+        return key in claimed
 
     async def _run_rollback_loop(
         self,
@@ -1068,9 +1099,9 @@ class AgentNativeSDK:
         fallback_tx = records[0].transaction_id if idempotency_key else None
         eff_tx_id = transaction_id if transaction_id is not None else fallback_tx
         for record in records:
-            if not self._claim_still_held(org, record.idempotency_key, fencing_token):
-                self._release_unfinished_claims(org, records, completed_keys, fencing_token)
-                self._commit_rollback_prefix(org, completed_keys, fencing_token)
+            if not await self._claim_still_held(org, record.idempotency_key, fencing_token):
+                await self._release_unfinished_claims(org, records, completed_keys, fencing_token)
+                await self._commit_rollback_prefix(org, completed_keys, fencing_token)
                 message = (
                     f"{record.action_name}: rollback claim lost before compensation "
                     "(another rollback owner holds the fencing token)"
@@ -1094,8 +1125,8 @@ class AgentNativeSDK:
                 )
             restored, err_msg = await self._invoke_rollback_step(record)
             if err_msg is not None or restored is None:
-                self._release_unfinished_claims(org, records, completed_keys, fencing_token)
-                self._commit_rollback_prefix(org, completed_keys, fencing_token)
+                await self._release_unfinished_claims(org, records, completed_keys, fencing_token)
+                await self._commit_rollback_prefix(org, completed_keys, fencing_token)
                 message = err_msg or f"{record.action_name}: rollback failed"
                 failed_steps.append(
                     RollbackStepError(
@@ -1118,7 +1149,7 @@ class AgentNativeSDK:
             actions.append(record.action_name)
             completed_steps.append(record.action_name)
             snapshots.append(restored)
-        self._commit_rollback_prefix(org, completed_keys, fencing_token)
+        await self._commit_rollback_prefix(org, completed_keys, fencing_token)
         return RollbackResult(
             status="rolled_back",
             idempotency_key=idempotency_key,
@@ -1131,13 +1162,13 @@ class AgentNativeSDK:
     async def _execute_rollback_batch(
         self,
         org: str,
-        loader: Callable[[], list[StoredIdempotencyRecord]],
+        loader: Callable[[], Awaitable[list[StoredIdempotencyRecord]]],
         *,
         idempotency_key: str | None = None,
         transaction_id: str | None = None,
     ) -> RollbackResult:
         async with _hold_keyed_lock(self._rollback_locks, org):
-            records = loader()
+            records = await loader()
             if not records:
                 return RollbackResult(
                     status="noop",
@@ -1146,7 +1177,8 @@ class AgentNativeSDK:
                 )
             fencing_token = uuid.uuid4().hex
             claimed = set(
-                self.store.claim_rollback_batch(
+                await self._store_await(
+                    "claim_rollback_batch",
                     org_id=org,
                     idempotency_keys=[r.idempotency_key for r in records],
                     fencing_token=fencing_token,
@@ -1168,18 +1200,18 @@ class AgentNativeSDK:
                 fencing_token=fencing_token,
             )
 
-    def preview_rollback(self, idempotency_key: str, org_id: str = "default") -> RollbackPreview:
+    async def preview_rollback(self, idempotency_key: str, org_id: str = "default") -> RollbackPreview:
         """Build a non-destructive rollback preview for a single Idempotency-Key."""
         org = normalize_org_id(org_id)
         self.refresh_routes()
-        records = self._load_single_rollback_records(org, idempotency_key)
+        records = await self._load_single_rollback_records(org, idempotency_key)
         return build_rollback_preview(org, records, self._actions, idempotency_key=idempotency_key)
 
-    def preview_transaction_rollback(self, transaction_id: str, org_id: str = "default") -> RollbackPreview:
+    async def preview_transaction_rollback(self, transaction_id: str, org_id: str = "default") -> RollbackPreview:
         """Build a non-destructive LIFO rollback preview for a multi-step transaction."""
         org = normalize_org_id(org_id)
         self.refresh_routes()
-        records = self.store.get_transaction_records(transaction_id, org_id=org)
+        records = await self._store_await("get_transaction_records", transaction_id, org_id=org)
         return build_rollback_preview(org, records, self._actions, transaction_id=transaction_id)
 
     async def rollback(self, idempotency_key: str, org_id: str = "default") -> RollbackResult:
@@ -1198,7 +1230,7 @@ class AgentNativeSDK:
         self.refresh_routes()
         return await self._execute_rollback_batch(
             org,
-            partial(self.store.get_transaction_records, transaction_id, org_id=org),
+            partial(self._store_await, "get_transaction_records", transaction_id, org_id=org),
             transaction_id=transaction_id,
         )
 
@@ -1218,7 +1250,7 @@ class AgentNativeSDK:
         self.refresh_routes()
         return await self._execute_rollback_batch(
             org,
-            partial(self.store.list_active_records_lifo, org_id=org),
+            partial(self._store_await, "list_active_records_lifo", org_id=org),
         )
 
     def generate_mcp_manifest(self) -> MCPToolsManifest:

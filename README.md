@@ -229,6 +229,10 @@ Both enforce the same `lease_token` fencing and in-flight TTL semantics as SQLit
 
 Every record carries a monotonic `record_seq` allocated by the store when the record is first persisted (at reservation on Python backends, at commit on the TypeScript in-memory registry). `iter_records_range(org_id, seq_lo, seq_hi, *, limit=500)` returns a `RecordRangePage(records, next_since_seq, gaps)` for pull-based audit export — pass `next_since_seq` back as `seq_lo` to continue paging. Sequence semantics are **store-global allocation order**, not a dense per-org counter: on SQLite/PostgreSQL/InMemory the sequence is shared across orgs, so missing numbers inside a range belong to other tenants and are *not* reported as gaps; on Redis the sequence is per-org, so `gaps` explicitly lists sequence numbers whose records expired via TTL. Keyless mutations (`Idempotency-Key` absent) never create records — audit export therefore covers keyed mutations only; wire `X-Transaction-Id` for cross-request grouping.
 
+#### Async store face (`wrap_async_store`)
+
+Synchronous stores block the event loop while they wait on store I/O. `wrap_async_store(store, *, max_workers=8, max_pending=None)` wraps any `IdempotencyStore` in a dual-face adapter: the sync face delegates unchanged, and `store.aio` exposes an `AsyncIdempotencyStore` whose calls are dispatched onto a dedicated bounded `ThreadPoolExecutor`. `AgentNativeSDK` automatically prefers the `.aio` face on its async store call sites (reservations, commits, aborts, rollback claims, previews, health ping), so async handlers never block on store I/O — no `asyncpg`/`redis.asyncio` required. Backpressure is bounded by a per-loop semaphore (`max_pending`, default `max_workers`): a cancelled waiter is never enqueued, while a call cancelled *after* dispatch is shielded to completion so a worker never races a compensating abort. Call `await sdk.aclose()` (or `store.aclose()`) on shutdown to drain the executor.
+
 ### 5. JWT Federation (HS256 kid rotation & JWKS RS256/ES256)
 
 ```python
