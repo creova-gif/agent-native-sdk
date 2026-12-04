@@ -1,0 +1,182 @@
+# AgentNativeSDK moat register — machine-readable (moat-driven engineering directive §16).
+# Maturity scale: M0 hypothesis · M1 research · M2 prototype · M3 verified ·
+# M4 commercial · M5 compounding · M6 durable.
+# Rule: never mark a documented capability above its evidence. Update on meaningful dev.
+
+register_version: "2026-11-30"
+product: agent-native-sdk
+
+moats:
+  - id: MOAT-P1
+    name: Compensating-execution engine
+    category: process_power
+    objective: Make agent mutations previewable, idempotent, and undoable as a primitive.
+    hypothesis: Deterministic dry-run + LIFO rollback + idempotency fencing is harder to
+      reproduce correctly than to describe; saga/gateway competitors approximate it.
+    capabilities: [x-dry-run, idempotency-store-protocol, lifo-rollback, lease-fencing,
+      replay-header-allowlist, pluggable-stores-sqlite-pg-redis-memory]
+    implementation_status: shipped
+    maturity: M3
+    code_locations: [src/agent_native_sdk/sdk.py, src/agent_native_sdk/store.py,
+      src/agent_native_sdk/distributed_stores.py, typescript/src/index.ts]
+    evaluation: benchmarks/run_benchmarks.py --check (10-task CRM suite, 100-req burst)
+    benchmark_baseline: README "Reproducible Benchmark Results" table (v0.3.0 measurements)
+    acceptance_threshold: rollback restores 100% of fixture state; 0 errors at 100-req burst
+    latest_verified_result: 87 pytest + node suites green; benchmark table published
+    evidence: [README.md#reproducible-benchmark-results, tests/test_gateway_v2.py]
+    risks: [cross-process rollback fencing incomplete until T3, external side effects
+      only compensatable not reversible]
+    next_milestone: T3 delegation claims + cross-process rollback fencing
+
+  - id: MOAT-P2
+    name: Agent-ready error contract
+    category: process_power
+    objective: Errors an agent can self-heal from in a single turn.
+    hypothesis: fix/hint + retryable + evidence-based side_effects + trace ids shorten
+      agent recovery loops measurably vs. prose error messages.
+    capabilities: [fix-hint-all-4xx, retryable-classification, side-effects-evidence,
+      trace-id-request-id-5xx, structured-rollback-failures, -32602-param-naming]
+    implementation_status: shipped
+    maturity: M2
+    code_locations: [src/agent_native_sdk/errors.py, src/agent_native_sdk/models.py,
+      typescript/src/index.ts, tests/test_error_contract_t05.py]
+    evaluation: contract tests pin field presence/classification per error code
+    benchmark_baseline: none yet — turn-count impact unmeasured
+    acceptance_threshold: every 4xx carries fix+hint+retryable+side_effects; 5xx carries ids
+    latest_verified_result: T0.5 committed 800da1c, 8 contract tests green
+    evidence: [tests/test_error_contract_t05.py, commit 800da1c]
+    risks: [no published before/after agent-turn measurement yet]
+    next_milestone: T10.5 EvalReportCard measures recovery-turn delta
+
+  - id: MOAT-P3
+    name: Self-healing telemetry
+    category: process_power
+    objective: Detect 4xx->2xx recovery per trace and report it honestly.
+    hypothesis: traceparent-correlated self-heal counters are a differentiated ops signal
+      most gateways do not expose.
+    capabilities: [traceparent-extraction, self-heal-counters, prometheus-0.0.4,
+      per-org-diagnostics, reversibility-coverage-by-class]
+    implementation_status: shipped
+    maturity: M2
+    code_locations: [src/agent_native_sdk/telemetry.py, src/agent_native_sdk/sdk.py]
+    evaluation: tests/test_gateway_v2.py telemetry suite
+    benchmark_baseline: n/a (correctness signal, not perf)
+    acceptance_threshold: self_healed_count increments only on observed 4xx->2xx same-trace
+    latest_verified_result: diagnostics golden updated T0.5/T0.7, suite green
+    evidence: [tests/test_gateway_v2.py, src/agent_native_sdk/telemetry.py]
+    risks: [coverage-by-class is registered-action counts, not per-rollback outcomes yet]
+    next_milestone: T8 egress outbox feeds plane-side heal analytics
+
+  - id: MOAT-B1
+    name: Reproducible evaluation harness
+    category: proprietary_resources
+    objective: Versioned, rerunnable proof of agent-task outcomes.
+    hypothesis: A published methodology + runnable benchmark is a trust asset competitors
+      cannot copy without equivalent engineering rigor.
+    capabilities: [10-task-crm-benchmark, multi-store-profiler, burst-load-gate,
+      eval-harness-module]
+    implementation_status: shipped
+    maturity: M3
+    code_locations: [benchmarks/run_benchmarks.py, src/agent_native_sdk/eval_harness.py]
+    evaluation: benchmarks/run_benchmarks.py --check must pass deterministically
+    benchmark_baseline: README benchmark table (Python 3.12.12, Darwin arm64, n=200)
+    acceptance_threshold: --check exits 0; numbers reproducible within noise
+    latest_verified_result: baseline green at T-1; table published
+    evidence: [benchmarks/, README.md#reproducible-benchmark-results]
+    risks: [single-workload CRM domain; no external/partner workflows yet (T10.5)]
+    next_milestone: T10.5 EvalReportCard with irreversibility + external-API cases
+
+  - id: MOAT-C1
+    name: Accumulated governance history
+    category: switching_costs
+    objective: Value grows with stored records, approvals, and audit trail per tenant.
+    hypothesis: Operators and agents come to depend on record/approval/diagnostics
+      history; exportable audit (T7) increases lock-in honestly via portability.
+    capabilities: [redacted-records-console, approvals-store, diagnostics-history,
+      rollback-previews]
+    implementation_status: shipped
+    maturity: M2
+    code_locations: [src/agent_native_sdk/console.py, src/agent_native_sdk/store.py]
+    evaluation: console/records test coverage
+    benchmark_baseline: n/a
+    acceptance_threshold: records/approvals survive restart on durable stores
+    latest_verified_result: console + records endpoints tested
+    evidence: [tests/test_enterprise_security_and_console.py]
+    risks: [value compounds only with adoption; no export until T7]
+    next_milestone: T7 versioned manifests + audit export (portability preserves trust)
+
+  - id: MOAT-D1
+    name: Open reversibility contract + zero-dep self-host posture
+    category: counter_positioning
+    objective: Own the SDK-side safety contract gateways consume, not a hosted plane.
+    hypothesis: Hosted MCP gateways cannot match in-process, zero-added-dependency,
+      offline-capable governance; an open wire contract invites integration.
+    capabilities: [zero-dep-core, reversibility-class-wire, openapi-import,
+      self-host-sqlite-default, crypto-optional-extra]
+    implementation_status: shipped
+    maturity: M2
+    code_locations: [pyproject.toml, src/agent_native_sdk/models.py,
+      docs/designs/ceo-and-eng-review-plan.md]
+    evaluation: import-without-cryptography lane (T5), packaging asserts (T10)
+    benchmark_baseline: dependency footprint = fastapi+pydantic+httpx only
+    acceptance_threshold: package imports cleanly without optional extras
+    latest_verified_result: T0.7 contract shipped 625bf6f
+    evidence: [commit 625bf6f, pyproject.toml]
+    risks: [positioning claim unvalidated with design partners; TD-1a gate decision]
+    next_milestone: T5 no-extra env lane; T11a competitive matrix validates claim
+
+  - id: MOAT-E1
+    name: Honest-verification brand
+    category: brand_trust
+    objective: Every claim backed by runnable evidence; negative results published.
+    hypothesis: In a market of vaporware agent tooling, reproducible benchmarks and
+      explicit unknowns (known_org=false, side_effects=unknown) earn trust.
+    capabilities: [published-benchmark-table, honest-unknown-semantics,
+      redaction-by-default, threat-model-doc]
+    implementation_status: shipped
+    maturity: M2
+    code_locations: [README.md, benchmarks/, docs/THREAT_MODEL.md]
+    evaluation: docs-vs-code drift checks in review; benchmark --check
+    benchmark_baseline: n/a
+    acceptance_threshold: no unverifiable superlatives in README/docs
+    latest_verified_result: moat claim corrected by CEO review (autoplan 2026-11-30)
+    evidence: [docs/designs/ceo-and-eng-review-plan.md review record]
+    risks: [trust is slow to compound; requires continued discipline]
+    next_milestone: T11a spec enforces claim-evidence pairing
+
+  - id: MOAT-F1
+    name: Ecosystem network effects
+    category: network_effects
+    objective: Shared action manifests / tool ecosystem increase value with adoption.
+    hypothesis: Versioned manifests (T7) + OpenAPI import could seed a reusable
+      action-library ecosystem.
+    capabilities: [mcp-tools-manifest, openapi-route-import]
+    implementation_status: hypothesis
+    maturity: M0
+    code_locations: [src/agent_native_sdk/openapi.py, src/agent_native_sdk/models.py]
+    evaluation: none — demand unproven
+    benchmark_baseline: n/a
+    acceptance_threshold: external reuse of manifests/imports observed
+    latest_verified_result: none
+    evidence: []
+    risks: [do not build marketplace mechanics before demand exists (directive §4)]
+    next_milestone: revisit after T7 manifests ship and design partners exist
+
+  - id: MOAT-G1
+    name: Tiered store economics
+    category: scale_economies
+    objective: Same protocol spans zero-disk edge to multi-pod PG/Redis.
+    hypothesis: One IdempotencyStore protocol across SQLite/InMemory/Postgres/Redis
+      lets cost scale with deployment size instead of features.
+    capabilities: [sqlite-wal, inmemory-fifo, postgres, redis, lease-fencing,
+      record-seq-watermark-planned]
+    implementation_status: shipped
+    maturity: M2
+    code_locations: [src/agent_native_sdk/store.py, src/agent_native_sdk/distributed_stores.py]
+    evaluation: parametrized store contract suite (tests/stores/)
+    benchmark_baseline: README store-overhead table
+    acceptance_threshold: contract suite green across all impls
+    latest_verified_result: stores shipped; T4 record_seq pending
+    evidence: [src/agent_native_sdk/distributed_stores.py]
+    risks: [live PG/Redis contract lane not yet run (T5 sequencing)]
+    next_milestone: T5 live-store lane, then T4 record_seq
