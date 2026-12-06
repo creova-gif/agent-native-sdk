@@ -14,6 +14,7 @@ if str(_SRC_PKG) not in __path__:
 _async_stores = importlib.import_module("agent_native_sdk.async_stores")
 _decorators = importlib.import_module("agent_native_sdk.decorators")
 _diff = importlib.import_module("agent_native_sdk.diff")
+_egress = importlib.import_module("agent_native_sdk.egress")
 _distributed_stores = importlib.import_module("agent_native_sdk.distributed_stores")
 _errors = importlib.import_module("agent_native_sdk.errors")
 _jwks = importlib.import_module("agent_native_sdk.jwks")
@@ -37,8 +38,15 @@ AgentNativeSDK = _sdk.AgentNativeSDK
 AsyncIdempotencyStore = _async_stores.AsyncIdempotencyStore
 CallToolResult = _models.CallToolResult
 DryRunPreview = _models.DryRunPreview
+EGRESS_DB_FILENAME = _egress.EGRESS_DB_FILENAME
+EGRESS_MAX_PENDING_DEFAULT = _egress.EGRESS_MAX_PENDING_DEFAULT
+EGRESS_SCHEMA_VERSION = _egress.EGRESS_SCHEMA_VERSION
+EgressClient = _egress.EgressClient
+EgressEvent = _egress.EgressEvent
+EgressQueue = _egress.EgressQueue
 ExecutorBackedAsyncStore = _async_stores.ExecutorBackedAsyncStore
 FieldErrorHint = _models.FieldErrorHint
+FlushResult = _egress.FlushResult
 GatewayMode = _security.GatewayMode
 IdempotencyStore = _store.IdempotencyStore
 InMemoryIdempotencyStore = _store.InMemoryIdempotencyStore
@@ -97,9 +105,16 @@ __all__ = [
     "AuditExporter",
     "CallToolResult",
     "DryRunPreview",
+    "EGRESS_DB_FILENAME",
+    "EGRESS_MAX_PENDING_DEFAULT",
+    "EGRESS_SCHEMA_VERSION",
     "EXPORT_MAX_RANGE",
+    "EgressClient",
+    "EgressEvent",
+    "EgressQueue",
     "ExecutorBackedAsyncStore",
     "FieldErrorHint",
+    "FlushResult",
     "GatewayMode",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",

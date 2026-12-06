@@ -11,6 +11,7 @@ import type {
   ExecuteResult,
   RollbackResult,
 } from "../src/index.ts";
+import { runEgressT8Suites } from "./egress_t8.test.ts";
 import { runV03GatewayAndSecuritySuites } from "./gateway_security.test.ts";
 import { runV04FeatureSuites } from "./v04_features.test.ts";
 
@@ -661,6 +662,7 @@ async function runTests(): Promise<void> {
   await testFifoEvictionTtlExpiryAndManifests();
   await runV03GatewayAndSecuritySuites();
   await runV04FeatureSuites();
+  await runEgressT8Suites();
   console.log("TypeScript SDK v0.4.0 verification passed (all parity, gateway, security, JWT, WCAG console, health & timeout suites).");
 }
 

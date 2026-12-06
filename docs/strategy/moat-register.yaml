@@ -15,21 +15,24 @@ moats:
       reproduce correctly than to describe; saga/gateway competitors approximate it.
     capabilities: [x-dry-run, idempotency-store-protocol, lifo-rollback, lease-fencing,
       replay-header-allowlist, pluggable-stores-sqlite-pg-redis-memory,
-      record-seq-range-export, async-store-face, delegation-claims]
+      record-seq-range-export, async-store-face, delegation-claims,
+      egress-outbox-sidecar]
     implementation_status: shipped
     maturity: M3
     code_locations: [src/agent_native_sdk/sdk.py, src/agent_native_sdk/store.py,
       src/agent_native_sdk/distributed_stores.py, src/agent_native_sdk/async_stores.py,
-      typescript/src/index.ts]
+      src/agent_native_sdk/egress.py, typescript/src/index.ts,
+      typescript/src/egress.ts]
     evaluation: benchmarks/run_benchmarks.py --check (10-task CRM suite, 100-req burst)
     benchmark_baseline: README "Reproducible Benchmark Results" table (v0.3.0 measurements)
     acceptance_threshold: rollback restores 100% of fixture state; 0 errors at 100-req burst
-    latest_verified_result: 142 pytest + node suites green; T3 fencing, T4 record_seq, T6 async face, T7 manifests+export landed
+    latest_verified_result: 167 pytest + node suites green; T3 fencing, T4 record_seq, T6 async face, T7 manifests+export, T8 egress outbox landed
     evidence: [README.md#reproducible-benchmark-results, tests/test_gateway_v2.py,
       tests/test_record_seq_t4.py, tests/test_async_stores_t6.py, tests/test_delegation_t3.py,
-      tests/test_manifest_t7.py]
-    risks: [external side effects only compensatable not reversible]
-    next_milestone: T8 egress outbox
+      tests/test_manifest_t7.py, tests/test_egress_t8.py, docs/adr/007-egress-outbox-sidecar.md]
+    risks: [external side effects only compensatable not reversible;
+      egress is best-effort — plane loss bounded by gap markers, not zero-loss]
+    next_milestone: T10.5 EvalReportCard; T11a plane spec consumes egress schema
 
   - id: MOAT-P2
     name: Agent-ready error contract
@@ -65,10 +68,12 @@ moats:
     evaluation: tests/test_gateway_v2.py telemetry suite
     benchmark_baseline: n/a (correctness signal, not perf)
     acceptance_threshold: self_healed_count increments only on observed 4xx->2xx same-trace
-    latest_verified_result: diagnostics golden updated T0.5/T0.7, suite green
-    evidence: [tests/test_gateway_v2.py, src/agent_native_sdk/telemetry.py]
+    latest_verified_result: diagnostics golden updated T0.5/T0.7, suite green;
+      T8 adds agent_egress_* metrics + diagnostics depth
+    evidence: [tests/test_gateway_v2.py, src/agent_native_sdk/telemetry.py,
+      src/agent_native_sdk/routes/endpoints.py]
     risks: [coverage-by-class is registered-action counts, not per-rollback outcomes yet]
-    next_milestone: T8 egress outbox feeds plane-side heal analytics
+    next_milestone: T11a plane-side heal analytics consumes egress stream
 
   - id: MOAT-B1
     name: Reproducible evaluation harness
@@ -106,11 +111,14 @@ moats:
     acceptance_threshold: records/approvals survive restart on durable stores;
       export verifies offline via SHA-256 manifest recompute
     latest_verified_result: T7 landed — manifest publish/supersede/rollback/diff +
-      org-scoped streaming export with checksum manifest + verify CLI; 24 tests green
-    evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py]
+      org-scoped streaming export with checksum manifest + verify CLI; 24 tests green.
+      T8 landed — durable egress outbox sidecar with PENDING→COMMIT_CONFIRMED→FLUSHED
+      state machine, fencing-token claims, gap markers, mount-time reconcile
+    evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
+      tests/test_egress_t8.py]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: T8 egress outbox (portability + plane telemetry)
+    next_milestone: T11a plane ingestion consumes egress + export streams
 
   - id: MOAT-D1
     name: Open reversibility contract + zero-dep self-host posture

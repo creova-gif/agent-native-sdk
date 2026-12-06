@@ -1,4 +1,5 @@
 import { CONSOLE_CSP_POLICY, escapeHtml, renderConsoleHtml } from "./console.ts";
+import { EgressQueue, type EgressStats } from "./egress.ts";
 import { buildFetchHandler } from "./gateway.ts";
 import { JWTVerifier, RemoteJWKSFetcher } from "./jwt.ts";
 import { buildLlmsTxt, buildMcpManifest, formatPrometheusMetrics } from "./manifest.ts";
@@ -19,6 +20,18 @@ export {
   renderConsoleHtml,
   resolveGatewayMode, TenantRateLimiter,
 };
+
+export {
+  EgressClient, EgressQueue,
+  EGRESS_STATE_ABORTED, EGRESS_STATE_COMMIT_CONFIRMED, EGRESS_STATE_FLUSHED, EGRESS_STATE_PENDING,
+  EGRESS_SCHEMA_VERSION,
+} from "./egress.ts";
+
+export type {
+  EgressClaimOptions, EgressClientOptions, EgressEvent, EgressFlushPayload, EgressQueueOptions,
+  EgressRecordLookup, EgressReconcileOptions, EgressState, EgressStats, EgressTransport,
+  EgressWireEvent, FlushResult,
+} from "./egress.ts";
 
 export type {
   ActionDefinition, ActiveApprovalSummary, AgentErrorResponse, AuthResult, ConsoleRenderOptions,
@@ -255,6 +268,7 @@ export class AgentNativeTSRegistry {
   public readonly enableConsole: boolean;
   public readonly apiKeys: Record<string, string> | undefined;
   public readonly jwtVerifier: JWTVerifier | undefined;
+  public readonly egressQueue: EgressQueue | undefined;
 
   private readonly startedAtMs: number;
   private readonly description: string;
@@ -302,6 +316,7 @@ export class AgentNativeTSRegistry {
     this.enableGlobalRollback = options.enableGlobalRollback ?? false;
     this.enableConsole = options.enableConsole ?? true;
     this.rateLimitRps = options.rateLimitRps;
+    this.egressQueue = options.egressQueue;
     if (options.rateLimitRps !== undefined && options.rateLimitRps > 0) {
       this.rateLimiter = new TenantRateLimiter({
         ratePerSecond: options.rateLimitRps,
@@ -697,24 +712,32 @@ export class AgentNativeTSRegistry {
       this.approvals.delete(approvalKey);
       if (headers.idempotencyKey) {
         const [, recordKey] = compositeTenantKey(orgId, headers.idempotencyKey);
-        setBoundedFifo(
-          this.records,
-          recordKey,
-          {
-            orgId,
-            idempotencyKey: headers.idempotencyKey,
-            transactionId: headers.transactionId,
-            actionName: action.name,
-            fingerprint,
-            input: validatedInput,
-            snapshot,
-            output,
-            rolledBack: false,
-            createdAt: new Date().toISOString(),
-            recordSeq: this._nextRecordSeq(),
-          },
-          this.maxRecords
-        );
+        const recordSeq = this._nextRecordSeq();
+        const egressUuid = this._egressBeginCommit(orgId, headers, action);
+        try {
+          setBoundedFifo(
+            this.records,
+            recordKey,
+            {
+              orgId,
+              idempotencyKey: headers.idempotencyKey,
+              transactionId: headers.transactionId,
+              actionName: action.name,
+              fingerprint,
+              input: validatedInput,
+              snapshot,
+              output,
+              rolledBack: false,
+              createdAt: new Date().toISOString(),
+              recordSeq,
+            },
+            this.maxRecords
+          );
+        } catch (err) {
+          this._egressAbort(egressUuid);
+          throw err;
+        }
+        this._egressConfirm(egressUuid, recordSeq);
       }
     }
 
@@ -797,6 +820,80 @@ export class AgentNativeTSRegistry {
       }
       return item;
     });
+  }
+
+  // -- egress outbox (EXP-A / T8) -------------------------------------------
+  // Best-effort by contract: egress must never block or fail the request path.
+
+  private _egressBeginCommit(
+    orgId: string,
+    headers: ExecuteHeaders,
+    action: ActionDefinition<Record<string, unknown>, unknown>
+  ): string | undefined {
+    const queue = this.egressQueue;
+    if (queue === undefined || headers.idempotencyKey === undefined) {
+      return undefined;
+    }
+    try {
+      return queue.appendRecordPending({
+        orgId,
+        idempotencyKey: headers.idempotencyKey,
+        payload: {
+          action_name: action.name,
+          method: action.method,
+          path: action.path,
+          transaction_id: headers.transactionId ?? null,
+        },
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  private _egressConfirm(eventUuid: string | undefined, recordSeq: number): void {
+    if (eventUuid === undefined || this.egressQueue === undefined) {
+      return;
+    }
+    try {
+      this.egressQueue.confirmCommit(eventUuid, recordSeq);
+    } catch {
+      // Egress is best-effort — a sidecar failure never affects the commit.
+    }
+  }
+
+  private _egressAbort(eventUuid: string | undefined): void {
+    if (eventUuid === undefined || this.egressQueue === undefined) {
+      return;
+    }
+    try {
+      this.egressQueue.abortEvent(eventUuid);
+    } catch {
+      // Egress is best-effort — a sidecar failure never affects the commit.
+    }
+  }
+
+  getEgressStats(): EgressStats | undefined {
+    return this.egressQueue?.stats();
+  }
+
+  reconcileEgressPending(
+    minAgeMs = 30_000
+  ): { confirmed: number; aborted: number; skipped: number } | undefined {
+    const queue = this.egressQueue;
+    if (queue === undefined) {
+      return undefined;
+    }
+    return queue.reconcilePending(
+      (orgId, idempotencyKey) => {
+        for (const rec of this.records.values()) {
+          if (rec.orgId === orgId && rec.idempotencyKey === idempotencyKey) {
+            return { status: "COMMITTED", recordSeq: rec.recordSeq };
+          }
+        }
+        return undefined;
+      },
+      { minAgeMs }
+    );
   }
 
   private _nextRecordSeq(): number {

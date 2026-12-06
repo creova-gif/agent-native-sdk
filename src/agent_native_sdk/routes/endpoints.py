@@ -89,9 +89,34 @@ async def diagnostics_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Resp
     return apply_security_headers(JSONResponse(status_code=200, content=diagnostics.model_dump()))
 
 
+def _egress_metrics_lines(sdk: AgentNativeSDK) -> list[str]:
+    """Prometheus gauge/counter lines for the egress outbox sidecar (EXP-A / T8)."""
+    queue = sdk.egress_queue
+    if queue is None:
+        return []
+    stats = queue.stats()
+    return [
+        "# HELP agent_egress_buffer_depth Unflushed egress outbox events.",
+        "# TYPE agent_egress_buffer_depth gauge",
+        f"agent_egress_buffer_depth {stats['depth']}",
+        "# HELP agent_egress_flushed_total Egress events acked by flushers.",
+        "# TYPE agent_egress_flushed_total counter",
+        f"agent_egress_flushed_total {stats['flushed_total']}",
+        "# HELP agent_egress_dropped_total Record events dropped at capacity (gap-marked).",
+        "# TYPE agent_egress_dropped_total counter",
+        f"agent_egress_dropped_total {stats['dropped_total']}",
+        "# HELP agent_egress_append_lost_total Sidecar append failures (best-effort).",
+        "# TYPE agent_egress_append_lost_total counter",
+        f"agent_egress_append_lost_total {stats['append_lost_total']}",
+    ]
+
+
 async def metrics_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Response:
     org_id = _resolve_metrics_org(request, sdk.api_keys, sdk.jwt_verifier)
     body = sdk.telemetry.render_prometheus_metrics(org_id=org_id)
+    egress_lines = _egress_metrics_lines(sdk)
+    if egress_lines:
+        body += "\n".join(egress_lines) + "\n"
     resp = PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
     return apply_security_headers(resp)
 

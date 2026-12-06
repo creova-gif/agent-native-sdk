@@ -242,6 +242,17 @@ Programmatic access uses the same stores: `ManifestRegistry`/`InMemoryManifestSt
 
 Synchronous stores block the event loop while they wait on store I/O. `wrap_async_store(store, *, max_workers=8, max_pending=None)` wraps any `IdempotencyStore` in a dual-face adapter: the sync face delegates unchanged, and `store.aio` exposes an `AsyncIdempotencyStore` whose calls are dispatched onto a dedicated bounded `ThreadPoolExecutor`. `AgentNativeSDK` automatically prefers the `.aio` face on its async store call sites (reservations, commits, aborts, rollback claims, previews, health ping), so async handlers never block on store I/O — no `asyncpg`/`redis.asyncio` required. Backpressure is bounded by a per-loop semaphore (`max_pending`, default `max_workers`): a cancelled waiter is never enqueued, while a call cancelled *after* dispatch is shielded to completion so a worker never races a compensating abort. Call `await sdk.aclose()` (or `store.aclose()`) on shutdown to drain the executor.
 
+#### Egress outbox sidecar (EXP-A)
+
+Set `egress_db_path` to enable the durable egress outbox (`sdk_egress_queue.db`, SQLite WAL). Every committed keyed mutation emits a `record.committed` event through the `PENDING → COMMIT_CONFIRMED → FLUSHED` state machine (plus `ABORTED` tombstones) so a control plane can reconcile gateway state without ever touching the request path:
+
+```python
+sdk = AgentNativeSDK(app_name="AcmeCRM", egress_db_path="/var/lib/sdk/egress.db",
+                     cluster_id="prod-us-east")
+```
+
+The envelope carries an `event_uuid` independent of `Idempotency-Key`, `schema_version`, immutable `cluster_instance_id`, display `cluster_id`, `org_id`, backend-issued `record_seq`, and `occurred_at` — metadata only, never request/response bodies. Delivery is at-least-once via `EgressClient.flush_once()`/`flush_all()` against a plane endpoint with `claim_batch(worker_id, fencing_token)` multi-worker fencing; the plane dedupes on `event_uuid` and quarantines `PENDING` events until the commit marker arrives. Sidecar failures are best-effort: appends that fail increment `append_lost_total` and never block or fail the record commit; a full buffer drops new events (stop-new) and emits a coalesced `gap.marker` so billing can reconcile under-counts. Orphaned `PENDING` rows are resolved against the record store at mount (`reconcile_pending`). Metrics surface on `GET /mcp/metrics` as `agent_egress_buffer_depth`, `agent_egress_flushed_total`, `agent_egress_dropped_total`, and `agent_egress_append_lost_total`. See `docs/adr/007-egress-outbox-sidecar.md`.
+
 ### 5. JWT Federation (HS256 kid rotation & JWKS RS256/ES256)
 
 ```python
@@ -297,6 +308,9 @@ curl -sS http://localhost:8000/mcp/transactions/tx_99/preview-rollback \
 | `in_flight_ttl_seconds` | `float \| str \| timedelta` | `60.0` | Lease duration before a stalled `IN_FLIGHT` reservation can be reclaimed. Same duration-string support. |
 | `action_timeout_seconds` | `float \| str \| timedelta \| None` | `None` | Per-action handler timeout (`504 ACTION_TIMEOUT` when exceeded). Same duration-string support. |
 | `enable_global_rollback` | `bool` | `False` | Gates `POST /mcp/rollback-all` (`403 GLOBAL_ROLLBACK_DISABLED` when `False`). |
+| `egress_db_path` | `str \| None` | `None` | SQLite WAL sidecar path enabling the egress outbox (`sdk_egress_queue.db`); `None` disables egress entirely. |
+| `egress_max_pending` | `int` | `50_000` | Max unflushed egress events before stop-new drops + `gap.marker` reconciliation. |
+| `cluster_id` | `str` | `"default"` | Display cluster identity stamped on every egress event (fleet attribution). |
 
 ### HTTP Protocol Headers
 

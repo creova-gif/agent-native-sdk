@@ -25,8 +25,9 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   TypeScript `createFetchHandler()` already ship. The reversibility wire
   contract (`reversibility`, `rollback_confidence`, `external_side_effect`)
   landed in T0.7 as the open contract the plane consumes.
-- **Priority:** P3 (gated) · **Depends on:** T8 egress outbox contract,
-  T4 `record_seq` watermark, T11a spec.
+- **Priority:** P3 (gated) · **Depends on:** ~~T8 egress outbox contract~~
+  (landed — `egress.py` sidecar + TS mirror, ADR-007), T4 `record_seq`
+  watermark (landed), T11a spec.
 
 ## Async Execution Adapters
 

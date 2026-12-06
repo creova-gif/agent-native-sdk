@@ -28,6 +28,7 @@ from starlette.responses import Response
 
 from agent_native_sdk.decorators import get_action_spec
 from agent_native_sdk.diff import build_rollback_preview
+from agent_native_sdk.egress import EgressQueue
 from agent_native_sdk.errors import (
     apply_error_contract,
     build_action_error_response,
@@ -172,6 +173,9 @@ class AgentNativeSDK:
         rate_limit_burst: int | None = None,
         delegation_policy: Callable[[dict[str, Any], ActionSpec], bool] | None = None,
         rollback_claim_ttl_seconds: float | str | timedelta = 300.0,
+        egress_db_path: str | None = None,
+        egress_max_pending: int = 50_000,
+        cluster_id: str = "default",
     ) -> None:
         self.app_name = app_name
         self.app_version = app_version
@@ -203,6 +207,18 @@ class AgentNativeSDK:
             spec_provider=lambda: self.generate_mcp_manifest().model_dump(),
         )
         self.audit_exporter = AuditExporter(record_store=self.store, manifest_store=self.manifest_store)
+        self.egress_queue: EgressQueue | None = None
+        if egress_db_path is not None:
+            try:
+                self.egress_queue = EgressQueue(
+                    egress_db_path,
+                    max_pending=egress_max_pending,
+                    cluster_id=cluster_id,
+                )
+            except Exception:
+                # Egress is best-effort by contract — an unusable sidecar path
+                # degrades to "no egress" rather than failing gateway startup.
+                self.egress_queue = None
         self.telemetry = AgentTelemetry()
         self._actions: dict[str, ActionSpec] = {}
         self._static_routes: dict[tuple[str, str], ActionSpec] = {}
@@ -252,6 +268,8 @@ class AgentNativeSDK:
         else:
             self.store.close()
         self.manifest_store.close()
+        if self.egress_queue is not None:
+            self.egress_queue.close()
 
     def close(self) -> None:
         """Synchronously close the shared RPC client and underlying stores."""
@@ -259,6 +277,8 @@ class AgentNativeSDK:
         self._rpc_client = None
         self.store.close()
         self.manifest_store.close()
+        if self.egress_queue is not None:
+            self.egress_queue.close()
 
     async def _store_await(self, method: str, /, *args: Any, **kwargs: Any) -> Any:
         """Await a store call, preferring the async ``.aio`` face when configured.
@@ -276,6 +296,76 @@ class AgentNativeSDK:
         if inspect.isawaitable(result):
             return await result
         return result
+
+    # -- egress outbox (EXP-A / T8) -----------------------------------------
+    # Every append is best-effort: the sidecar must never block or fail the
+    # request path. PENDING is written before the store commit, COMMIT_CONFIRMED
+    # after success, ABORTED on failure — the plane quarantines PENDING rows
+    # until the marker arrives or its bounded timeout elapses.
+
+    def _egress_event_payload(self, ctx: _ActionContext, request: AnyRequest) -> dict[str, Any]:
+        return {
+            "action_name": ctx.spec.name,
+            "method": request.method,
+            "path": request.url.path,
+            "transaction_id": ctx.transaction_id,
+            "actor_sub": ctx.actor_sub,
+            "actor_act": ctx.actor_act,
+            "trace_id": ctx.trace_id,
+        }
+
+    async def _egress_begin_commit(self, ctx: _ActionContext, request: AnyRequest) -> str | None:
+        queue = self.egress_queue
+        if queue is None or ctx.idempotency_key is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                queue.append_record_pending,
+                org_id=ctx.org_id,
+                idempotency_key=ctx.idempotency_key,
+                payload=self._egress_event_payload(ctx, request),
+            )
+        except Exception:
+            return None
+
+    async def _egress_record_seq(self, ctx: _ActionContext) -> int | None:
+        if ctx.idempotency_key is None:
+            return None
+        try:
+            record = await self._store_await("get", ctx.idempotency_key, org_id=ctx.org_id)
+        except Exception:
+            return None
+        seq = getattr(record, "record_seq", None)
+        return int(seq) if seq is not None else None
+
+    async def _egress_settle_commit(
+        self, event_uuid: str | None, ctx: _ActionContext, *, committed: bool
+    ) -> None:
+        queue = self.egress_queue
+        if queue is None or event_uuid is None:
+            return
+        try:
+            if committed:
+                seq = await self._egress_record_seq(ctx)
+                await asyncio.to_thread(queue.confirm_commit, event_uuid, record_seq=seq)
+            else:
+                await asyncio.to_thread(queue.abort_event, event_uuid)
+        except Exception:
+            return
+
+    def _reconcile_egress_pending(self) -> None:
+        """Resolve crash-orphaned PENDING rows against the record store at mount."""
+        queue = self.egress_queue
+        if queue is None:
+            return
+
+        def _lookup(org_id: str, idempotency_key: str) -> Any:
+            return self.store.get(idempotency_key, org_id=org_id)
+
+        try:
+            queue.reconcile_pending(_lookup, min_age_seconds=30.0)
+        except Exception:
+            return
 
     def mount(self, app: FastAPI) -> None:
         """Attach middleware, exception handlers, and /llms.txt + /mcp/* endpoints to FastAPI."""
@@ -428,6 +518,7 @@ class AgentNativeSDK:
             include_in_schema=False,
         )
         self._routes_cache_valid = False
+        self._reconcile_egress_pending()
 
     def _lookup_request_spec(self, request: AnyRequest) -> ActionSpec | None:
         cached = getattr(request.state, "matched_action", None)
@@ -888,20 +979,26 @@ class AgentNativeSDK:
         preserved_headers = _extract_preserved_headers(response.raw_headers)
         replay_headers = _extract_replay_headers(response.raw_headers)
         parsed_body = _decode_response_body_for_store(response.status_code, raw_bytes)
-        await self._store_await(
-            "commit_execution",
-            org_id=ctx.org_id,
-            idempotency_key=ctx.idempotency_key,
-            lease_token=outcome.lease_token,
-            pre_state_snapshot=pre_snapshot,
-            status_code=response.status_code,
-            response_body=parsed_body,
-            response_media_type=media_type,
-            response_headers=replay_headers,
-            response_raw_bytes=raw_bytes,
-            actor_sub=ctx.actor_sub,
-            actor_act=ctx.actor_act,
-        )
+        egress_uuid = await self._egress_begin_commit(ctx, request)
+        try:
+            committed = await self._store_await(
+                "commit_execution",
+                org_id=ctx.org_id,
+                idempotency_key=ctx.idempotency_key,
+                lease_token=outcome.lease_token,
+                pre_state_snapshot=pre_snapshot,
+                status_code=response.status_code,
+                response_body=parsed_body,
+                response_media_type=media_type,
+                response_headers=replay_headers,
+                response_raw_bytes=raw_bytes,
+                actor_sub=ctx.actor_sub,
+                actor_act=ctx.actor_act,
+            )
+        except Exception:
+            await self._egress_settle_commit(egress_uuid, ctx, committed=False)
+            raise
+        await self._egress_settle_commit(egress_uuid, ctx, committed=bool(committed))
         rebuilt = _build_live_buffered_response(
             response,
             raw_bytes,

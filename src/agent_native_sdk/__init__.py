@@ -10,6 +10,15 @@ from agent_native_sdk.async_stores import (
 from agent_native_sdk.decorators import agent_action, get_action_spec
 from agent_native_sdk.diff import build_rollback_preview, compute_payload_diff
 from agent_native_sdk.distributed_stores import PostgresIdempotencyStore, RedisIdempotencyStore
+from agent_native_sdk.egress import (
+    EGRESS_DB_FILENAME,
+    EGRESS_MAX_PENDING_DEFAULT,
+    EGRESS_SCHEMA_VERSION,
+    EgressClient,
+    EgressEvent,
+    EgressQueue,
+    FlushResult,
+)
 from agent_native_sdk.errors import (
     build_action_error_response,
     build_example_payload_from_schema,
@@ -83,9 +92,16 @@ __all__ = [
     "AuditExporter",
     "CallToolResult",
     "DryRunPreview",
+    "EGRESS_DB_FILENAME",
+    "EGRESS_MAX_PENDING_DEFAULT",
+    "EGRESS_SCHEMA_VERSION",
     "EXPORT_MAX_RANGE",
+    "EgressClient",
+    "EgressEvent",
+    "EgressQueue",
     "ExecutorBackedAsyncStore",
     "FieldErrorHint",
+    "FlushResult",
     "GatewayMode",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",

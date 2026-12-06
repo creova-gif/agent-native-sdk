@@ -52,6 +52,9 @@ AgentNativeSDK(
     rate_limit_rps: float | None = None,
     rate_limit_burst: int | None = None,
     action_timeout_seconds: float | None = None,
+    egress_db_path: str | None = None,
+    egress_max_pending: int = 50_000,
+    cluster_id: str = "default",
 )
 ```
 
@@ -77,6 +80,9 @@ AgentNativeSDK(
 | `rate_limit_rps` | `float \| None` | `None` | Sustained per-tenant token-bucket refill rate in requests/second (also configurable via `AGENT_SDK_RATE_LIMIT_RPS`). When positive, excess requests return `429 RATE_LIMIT_EXCEEDED`. |
 | `rate_limit_burst` | `int \| None` | `None` | Maximum per-tenant token-bucket burst capacity (also configurable via `AGENT_SDK_RATE_LIMIT_BURST`; defaults to `max(1, ceil(rate_limit_rps))` when `rate_limit_rps` is set). |
 | `action_timeout_seconds` | `float \| None` | `None` | Optional live handler execution timeout in seconds (also configurable via `AGENT_SDK_ACTION_TIMEOUT_SECONDS`). Exceeding this budget returns `504 ACTION_TIMEOUT`, aborts the `IN_FLIGHT` lease, and restores any claimed single-use `X-Dry-Run` approval. |
+| `egress_db_path` | `str \| None` | `None` | SQLite WAL sidecar path enabling the durable egress outbox (`sdk_egress_queue.db`; `None` disables egress entirely). See "Egress Outbox" below. |
+| `egress_max_pending` | `int` | `50_000` | Maximum unflushed egress events before stop-new drops and coalesced `gap.marker` emission. |
+| `cluster_id` | `str` | `"default"` | Display cluster identity stamped on every egress event (fleet attribution; `cluster_instance_id` remains the immutable per-sidecar UUID). |
 
 ### Instance Methods
 
@@ -108,6 +114,16 @@ AgentNativeSDK(
 - **`compute_payload_diff(expected_payload, actual_payload) -> dict[str, Any]`:** Computes a redacted field-level delta (`{"added": ..., "removed": ..., "changed": ..., "changed_fields": [...]}`) included in `field_hints[0].constraints["diff"]` on `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`.
 - **`build_rollback_preview(records, actions_by_name, *, org_id, idempotency_key=None, transaction_id=None) -> RollbackPreview`:** Pure helper assembling a non-destructive `RollbackPreview` from `StoredIdempotencyRecord` rows.
 - **`TenantRateLimiter(rps, burst=None, max_orgs=2000)` & `RateLimitDecision`:** Bounded-FIFO token-bucket limiter returning `RateLimitDecision(allowed: bool, limit: int, remaining: int, retry_after_seconds: float)`.
+
+### Egress Outbox (`src/agent_native_sdk/egress.py`)
+
+When `egress_db_path` is set, every committed keyed mutation appends a `record.committed` event to a SQLite WAL sidecar queue (`sdk_egress_queue.db`) — a first outbound data path for control-plane ingestion, audit, and metered billing. Egress is strictly best-effort: sidecar append failures increment `append_lost_total` and never block or fail the record commit.
+
+- **`EgressQueue(path, *, max_pending=50_000, cluster_id="default")`:** Durable outbox with envelope fields `event_uuid` (independent of `Idempotency-Key`), `schema_version` (`agent-sdk-egress/1`), immutable `cluster_instance_id`, display `cluster_id`, `org_id`, `idempotency_key`, `record_seq`, `occurred_at`, `kind`, `state`, and metadata-only `payload`. State machine `PENDING → COMMIT_CONFIRMED → FLUSHED` plus `ABORTED` tombstones; bounded capacity drops new events at `max_pending` and emits a coalesced `gap.marker`.
+- **`claim_batch(worker_id, fencing_token, *, limit, lease_seconds)` / `ack_batch` / `release_batch`:** Multi-worker leasing with fencing tokens so a stalled worker cannot mutate rows a newer claim owns.
+- **`reconcile_pending(record_lookup, *, min_age_seconds, limit)`:** Resolves crash-orphaned `PENDING` rows at mount — `COMMITTED` records promote to `COMMIT_CONFIRMED` with `record_seq`; missing/`IN_FLIGHT` records become `ABORTED` tombstones.
+- **`EgressClient(queue, endpoint, *, headers=None, batch_size=500, worker_id=None, lease_seconds=60.0, transport=None)`:** Claims batches and POSTs `EgressFlushPayload` (`{schema_version, cluster_instance_id, batch_id, events}`) to a plane endpoint; 2xx acks, anything else releases for retry.
+- **Metrics:** `agent_egress_buffer_depth` (gauge), `agent_egress_flushed_total`, `agent_egress_dropped_total`, `agent_egress_append_lost_total` on `GET /mcp/metrics`; `GET /mcp/diagnostics` exposes queue `depth`/`max_pending`. See `docs/adr/007-egress-outbox-sidecar.md`.
 
 ---
 

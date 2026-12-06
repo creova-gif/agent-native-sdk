@@ -1,3 +1,4 @@
+import type { EgressQueue } from "./egress.ts";
 import type { JWTVerifier } from "./jwt.ts";
 
 export type GatewayMode = "enforcing" | "shadow" | "disabled";
@@ -344,6 +345,10 @@ export interface RegistryOptions {
   dryRunTtlMs?: number | string;
   enableGlobalRollback?: boolean;
   enableConsole?: boolean;
+  /** Optional egress outbox (EXP-A / T8). When set, committed mutations emit
+   * `record.committed` events through the PENDING -> COMMIT_CONFIRMED -> FLUSHED
+   * state machine for plane delivery via EgressClient. */
+  egressQueue?: EgressQueue;
 }
 
 export interface ExecuteHeaders {
