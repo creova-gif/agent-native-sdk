@@ -54,6 +54,8 @@ class FullBenchmarkReport:
     platform: str
     crm_completion_rate: float
     raw_rest_completion_rate: float
+    crm_task_completed: int
+    crm_task_total: int
     token_reduction_pct: float
     retry_reduction_pct: float
     rollback_restored_exact_state: bool
@@ -277,6 +279,8 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         platform=f"{platform.system()} {platform.machine()}",
         crm_completion_rate=crm_res.sdk_completion_rate,
         raw_rest_completion_rate=crm_res.raw_rest_completion_rate,
+        crm_task_completed=sum(1 for m in crm_res.task_metrics if m.completed),
+        crm_task_total=len(crm_res.task_metrics),
         token_reduction_pct=crm_res.token_reduction_pct,
         retry_reduction_pct=crm_res.retry_reduction_pct,
         rollback_restored_exact_state=crm_res.rollback_restored_exact_state,

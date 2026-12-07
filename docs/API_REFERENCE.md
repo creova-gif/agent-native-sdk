@@ -125,6 +125,17 @@ When `egress_db_path` is set, every committed keyed mutation appends a `record.c
 - **`EgressClient(queue, endpoint, *, headers=None, batch_size=500, worker_id=None, lease_seconds=60.0, transport=None)`:** Claims batches and POSTs `EgressFlushPayload` (`{schema_version, cluster_instance_id, batch_id, events}`) to a plane endpoint; 2xx acks, anything else releases for retry.
 - **Metrics:** `agent_egress_buffer_depth` (gauge), `agent_egress_flushed_total`, `agent_egress_dropped_total`, `agent_egress_append_lost_total` on `GET /mcp/metrics`; `GET /mcp/diagnostics` exposes queue `depth`/`max_pending`. See `docs/adr/007-egress-outbox-sidecar.md`.
 
+### Eval Report Card (`src/agent_native_sdk/eval_report.py`)
+
+EXP-F / T10.5 partner-evaluation artifact honoring the report-card credibility contract (`docs/PARTNER_EVAL.md`): quantized pass/fail per `--check` threshold dimension, bucketed latency/throughput bands (never raw run-varying values), Wilson 95% score intervals for proportions, versioned embedded methodology, declared workflow provenance (`sdk_authored` / `partner_supplied` / `blind`), and dedicated safety scenarios scoring the irreversibility, partial-recovery, and external-side-effect contracts.
+
+- **`EvalReportCard`** — `schema_version="agent-sdk-eval-report/1"` card with `status` (`PASS` | `FAIL` | `INCOMPLETE` | dimension-level `NOT_RUN`), `dimensions: list[EvalDimension]`, `workflow_provenance`, `failure_modes`, `methodology`; `to_dict()`/`to_json()` (canonical, deterministic for identical inputs) and `render_html()` (self-contained artifact, pending the T11a format spec).
+- **`build_report_card(benchmark, *, extra_dimensions=None, workflow_suites=None, include_safety_scenarios=True, generated_at=None, sdk_version=None)`** — scores a `FullBenchmarkReport`-shaped object (attribute or mapping) into the card.
+- **`run_report_card(benchmark_fn, **kwargs)`** — runs the benchmark callable and emits an `INCOMPLETE` card (never a crash) on mid-run failure; **`incomplete_report_card(error)`** builds that card directly.
+- **`run_safety_scenarios()`** — deterministic in-process scenarios for the three safety-contract dimensions.
+- **`WorkflowSuite(suite_id, provenance, task_count, description="")`** — declares partner-supplied/blind suite provenance; absent suites surface as an honest `NOT_RUN` `partner_workflow_coverage` dimension.
+- CLI: `python -m agent_native_sdk.eval_report --iterations 200 --html card.html --json card.json --check` (repo-only; imports `benchmarks.run_benchmarks` lazily).
+
 ---
 
 ## 2. Action Registration: `@agent_action` & `import_openapi_routes`

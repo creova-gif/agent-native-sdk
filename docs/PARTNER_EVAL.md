@@ -3,8 +3,8 @@
 How design partners validate agent-native governance on their own workflows.
 This document describes the *evaluation contract* — what we measure, what we
 do not claim, and how to reproduce results. It complements
-`benchmarks/run_benchmarks.py` (the in-repo CRM suite) and the upcoming
-EvalReportCard artifact (T10.5).
+`benchmarks/run_benchmarks.py` (the in-repo CRM suite) and the
+`EvalReportCard` artifact (`src/agent_native_sdk/eval_report.py`, T10.5).
 
 ## What the SDK guarantees (verifiable)
 
@@ -41,6 +41,34 @@ EvalReportCard artifact (T10.5).
 4. **Report card** — results are emitted as a self-contained EvalReportCard
    (quantized scores + confidence intervals + methodology + failure modes);
    `INCOMPLETE` is emitted honestly on mid-run crashes.
+
+## Generating the report card
+
+```bash
+PYTHONPATH=src:. python -m agent_native_sdk.eval_report \
+    --iterations 200 --html eval-card.html --json eval-card.json --check
+```
+
+The card (`schema_version: agent-sdk-eval-report/1`) scores quantized
+dimensions — task completion (with Wilson 95% CI), token/retry efficiency,
+rollback fidelity, gateway overhead (latency bands), burst reliability, and
+three safety-contract scenarios (irreversibility declaration, partial
+recovery, external-side-effect flagging) — plus a `NOT_RUN`
+`partner_workflow_coverage` dimension until partner-supplied or blind
+suites are provided via `build_report_card(..., workflow_suites=[...])`.
+Programmatic use:
+
+```python
+from benchmarks.run_benchmarks import run_all_benchmarks
+from agent_native_sdk import run_report_card, WorkflowSuite
+
+card = run_report_card(lambda: run_all_benchmarks(iterations=200))
+card.render_html()   # self-contained artifact (pending T11a format spec)
+card.to_json()       # canonical JSON, deterministic for identical inputs
+```
+
+`INCOMPLETE` is emitted — never a crash or silent pass — when the benchmark
+runner fails mid-run.
 
 ## Reproducing in-repo numbers
 

@@ -82,17 +82,27 @@ moats:
     hypothesis: A published methodology + runnable benchmark is a trust asset competitors
       cannot copy without equivalent engineering rigor.
     capabilities: [10-task-crm-benchmark, multi-store-profiler, burst-load-gate,
-      eval-harness-module]
+      eval-harness-module, eval-report-card-ci, safety-contract-scenarios,
+      workflow-provenance]
     implementation_status: shipped
     maturity: M3
-    code_locations: [benchmarks/run_benchmarks.py, src/agent_native_sdk/eval_harness.py]
-    evaluation: benchmarks/run_benchmarks.py --check must pass deterministically
+    code_locations: [benchmarks/run_benchmarks.py, src/agent_native_sdk/eval_harness.py,
+      src/agent_native_sdk/eval_report.py]
+    evaluation: benchmarks/run_benchmarks.py --check must pass deterministically;
+      eval_report card emits quantized scores + Wilson CIs
     benchmark_baseline: README benchmark table (Python 3.12.12, Darwin arm64, n=200)
-    acceptance_threshold: --check exits 0; numbers reproducible within noise
-    latest_verified_result: baseline green at T-1; table published
-    evidence: [benchmarks/, README.md#reproducible-benchmark-results]
-    risks: [single-workload CRM domain; no external/partner workflows yet (T10.5)]
-    next_milestone: T10.5 EvalReportCard with irreversibility + external-API cases
+    acceptance_threshold: --check exits 0; numbers reproducible within noise;
+      card bytes deterministic for identical inputs; INCOMPLETE on mid-run crash
+    latest_verified_result: T10.5 landed — EvalReportCard (agent-sdk-eval-report/1)
+      with quantized dims, Wilson CIs, safety scenarios, provenance, self-contained
+      HTML + canonical JSON; 12 contract tests green
+    evidence: [benchmarks/, README.md#reproducible-benchmark-results,
+      tests/test_eval_report_t105.py, docs/PARTNER_EVAL.md]
+    risks: [single-workload CRM domain; partner-supplied + blind suites still
+      NOT_RUN until design partners supply workflows; HTML format provisional
+      pending T11a spec]
+    next_milestone: partner-supplied workflow suites feed build_report_card;
+      T11a finalizes artifact format spec
 
   - id: MOAT-C1
     name: Accumulated governance history

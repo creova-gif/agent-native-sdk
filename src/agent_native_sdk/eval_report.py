@@ -1,0 +1,619 @@
+"""EXP-F / T10.5: EvalReportCard — quantized eval artifact with confidence intervals.
+
+Honors the report-card credibility contract (autoplan 2026-11-30):
+partner-supplied + blind workflow provenance is declared per suite,
+irreversibility / partial-recovery / external-side-effect cases are scored
+by dedicated safety scenarios, metrics are published as quantized bands +
+Wilson confidence intervals (never raw run-varying values), the methodology
+is versioned and embedded, and a mid-run crash emits ``INCOMPLETE`` — never
+a traceback and never a silent pass.
+
+Artifact format: self-contained HTML (provisional default pending the T11a
+spec rewrite) plus canonical JSON for machine diffing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import importlib.metadata
+import json
+import math
+import platform
+import sys
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict
+
+from agent_native_sdk.decorators import agent_action
+from agent_native_sdk.sdk import AgentNativeSDK
+
+EVAL_REPORT_SCHEMA_VERSION = "agent-sdk-eval-report/1"
+METHODOLOGY_VERSION = "partner-eval-v1"
+
+Status = Literal["PASS", "FAIL", "INCOMPLETE", "NOT_RUN"]
+WorkflowProvenance = Literal["sdk_authored", "partner_supplied", "blind"]
+
+# --check acceptance thresholds mirrored from benchmarks/run_benchmarks.py.
+_CRM_COMPLETION_MIN = 0.95
+_TOKEN_REDUCTION_MIN_PCT = 50.0
+_RETRY_REDUCTION_MIN_PCT = 50.0
+_GATEWAY_OVERHEAD_P95_MAX_MS = 15.0
+_BURST_EXPECTED_UNIQUES = 20
+
+_METHODOLOGY = (
+    "AgentNativeSDK partner evaluation methodology "
+    f"({METHODOLOGY_VERSION}): the reference suite is the in-repo 10-task CRM "
+    "benchmark executed through the governed SDK path (dry-run, idempotency, "
+    "LIFO rollback) against a raw-REST baseline guess model. Safety scenarios "
+    "score irreversibility declaration, partial-recovery reporting, and the "
+    "external-side-effect contract on a deterministic in-process app. "
+    "Published values are quantized bands plus Wilson 95% score intervals for "
+    "proportions; PASS/FAIL verdicts use unrounded measurements against the "
+    "declared thresholds. Partner-supplied and blind workflow suites, when "
+    "provided, are scored identically and labeled by provenance. This card is "
+    "evidence for design-partner conversations, not proof of universal "
+    "reliability. Raw latency/throughput percentiles are bucketed because they "
+    "vary run to run; determinism applies to the quantized card."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class EvalDimension:
+    """One scored dimension of the report card."""
+
+    name: str
+    status: Status
+    threshold: str
+    measured: str
+    detail: str
+    ci: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowSuite:
+    """Declared provenance for an evaluated workflow suite."""
+
+    suite_id: str
+    provenance: WorkflowProvenance
+    task_count: int
+    description: str = ""
+
+
+@dataclass(slots=True)
+class EvalReportCard:
+    """Quantized evaluation report card (schema agent-sdk-eval-report/1)."""
+
+    schema_version: str
+    generated_at: str
+    sdk_version: str
+    runtime: str
+    status: Status
+    methodology: str
+    workflow_provenance: dict[str, str]
+    dimensions: list[EvalDimension] = field(default_factory=list)
+    failure_modes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "generated_at": self.generated_at,
+            "sdk_version": self.sdk_version,
+            "runtime": self.runtime,
+            "status": self.status,
+            "methodology": self.methodology,
+            "methodology_version": METHODOLOGY_VERSION,
+            "workflow_provenance": dict(sorted(self.workflow_provenance.items())),
+            "dimensions": [
+                {
+                    "name": d.name,
+                    "status": d.status,
+                    "threshold": d.threshold,
+                    "measured": d.measured,
+                    "detail": d.detail,
+                    "ci": d.ci,
+                }
+                for d in self.dimensions
+            ],
+            "failure_modes": list(self.failure_modes),
+        }
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2, sort_keys=True)
+
+    def render_html(self) -> str:
+        return _render_html(self)
+
+
+def _sdk_version() -> str:
+    try:
+        return importlib.metadata.version("agent-native-sdk")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def _utcnow() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _wilson_ci(successes: int, total: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for a binomial proportion (deterministic)."""
+    if total <= 0:
+        return (0.0, 0.0)
+    p = successes / total
+    denom = 1.0 + z * z / total
+    center = (p + z * z / (2 * total)) / denom
+    margin = z * math.sqrt((p * (1 - p) + z * z / (4 * total)) / total) / denom
+    return (max(0.0, center - margin), min(1.0, center + margin))
+
+
+def _fmt_ci(lo: float, hi: float) -> str:
+    return f"[{lo:.2f}, {hi:.2f}] wilson95"
+
+
+def _latency_band(ms: float) -> str:
+    if ms < 1.0:
+        return "<1ms"
+    if ms < 5.0:
+        return "1-5ms"
+    if ms < 15.0:
+        return "5-15ms"
+    if ms < 50.0:
+        return "15-50ms"
+    return ">=50ms"
+
+
+def _rps_band(rps: float) -> str:
+    if rps < 100.0:
+        return "<100 rps"
+    if rps < 500.0:
+        return "100-500 rps"
+    if rps < 1000.0:
+        return "500-1000 rps"
+    return ">=1000 rps"
+
+
+def _get(report: Any, name: str, default: Any = None) -> Any:
+    """Read a field from a benchmark report (attribute or mapping)."""
+    if isinstance(report, Mapping):
+        return report.get(name, default)
+    return getattr(report, name, default)
+
+
+def _pct_band(pct: float) -> str:
+    return f"{int(round(pct))}%"
+
+
+def _benchmark_dimensions(report: Any) -> list[EvalDimension]:
+    """Score the CRM benchmark report into quantized dimensions."""
+    dims: list[EvalDimension] = []
+
+    completion = float(_get(report, "crm_completion_rate", 0.0))
+    task_total = int(_get(report, "crm_task_total", 0) or 0)
+    task_pass = int(_get(report, "crm_task_completed", 0) or 0)
+    if not task_total:
+        metrics = _get(report, "task_metrics", None)
+        task_total = len(metrics) if metrics is not None else 0
+        task_pass = sum(1 for m in metrics or [] if getattr(m, "completed", False))
+    ci = _fmt_ci(*_wilson_ci(task_pass, task_total)) if task_total else None
+    dims.append(
+        EvalDimension(
+            name="task_completion",
+            status="PASS" if completion >= _CRM_COMPLETION_MIN else "FAIL",
+            threshold=f">= {_CRM_COMPLETION_MIN:.2f}",
+            measured=f"{task_pass}/{task_total}" if task_total else _pct_band(completion * 100),
+            detail="SDK-path task completion vs raw-REST baseline on the 10-task CRM suite.",
+            ci=ci,
+        )
+    )
+
+    token_pct = float(_get(report, "token_reduction_pct", 0.0))
+    dims.append(
+        EvalDimension(
+            name="token_efficiency",
+            status="PASS" if token_pct >= _TOKEN_REDUCTION_MIN_PCT else "FAIL",
+            threshold=f">= {_TOKEN_REDUCTION_MIN_PCT:.0f}% reduction",
+            measured=_pct_band(token_pct),
+            detail="Estimated token-cost reduction vs the raw-REST guess baseline.",
+        )
+    )
+
+    retry_pct = float(_get(report, "retry_reduction_pct", 0.0))
+    dims.append(
+        EvalDimension(
+            name="retry_efficiency",
+            status="PASS" if retry_pct >= _RETRY_REDUCTION_MIN_PCT else "FAIL",
+            threshold=f">= {_RETRY_REDUCTION_MIN_PCT:.0f}% reduction",
+            measured=_pct_band(retry_pct),
+            detail="Agent retry-turn reduction enabled by the self-healing error contract.",
+        )
+    )
+
+    exact = bool(_get(report, "rollback_restored_exact_state", False))
+    dims.append(
+        EvalDimension(
+            name="rollback_fidelity",
+            status="PASS" if exact else "FAIL",
+            threshold="exact state restore",
+            measured="exact" if exact else "diverged",
+            detail="LIFO transaction rollback restored the CRM fixture byte-for-byte.",
+        )
+    )
+
+    overhead_p95 = float(_get(report, "gateway_overhead_p95_ms", math.inf))
+    dims.append(
+        EvalDimension(
+            name="gateway_overhead",
+            status="PASS" if overhead_p95 < _GATEWAY_OVERHEAD_P95_MAX_MS else "FAIL",
+            threshold=f"p95 < {_GATEWAY_OVERHEAD_P95_MAX_MS:.0f}ms",
+            measured=_latency_band(overhead_p95),
+            detail="SQLite-WAL commit path overhead vs raw FastAPI POST (p95).",
+        )
+    )
+
+    burst = _get(report, "burst_load", None)
+    errors = int(_get(burst, "error_count", 1)) if burst is not None else 1
+    uniques = int(_get(burst, "unique_executions", 0)) if burst is not None else 0
+    rps = float(_get(burst, "throughput_rps", 0.0)) if burst is not None else 0.0
+    burst_ok = errors == 0 and uniques == _BURST_EXPECTED_UNIQUES
+    dims.append(
+        EvalDimension(
+            name="burst_reliability",
+            status="PASS" if burst_ok else "FAIL",
+            threshold=f"0 errors, {_BURST_EXPECTED_UNIQUES} unique executions",
+            measured=f"{errors} errors / {uniques} unique / {_rps_band(rps)}",
+            detail="100-request burst across 10 tenants under idempotency fencing.",
+        )
+    )
+    return dims
+
+
+class _SafetyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: float = 0.0
+    note: str = ""
+
+
+def _flaky_rollback(_payload: Any, _snap: Any, _resp: Any) -> dict[str, Any]:
+    raise RuntimeError("simulated downstream rollback failure")
+
+
+def _safety_app() -> tuple[FastAPI, dict[str, int]]:
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="EvalSafetyScenarios")
+    calls = {"charge": 0, "email": 0, "flaky": 0}
+
+    @app.post("/safety/charge")
+    @agent_action(
+        name="safety_charge",
+        description="Compensatable charge with snapshot rollback.",
+        snapshot_fn=lambda p: {"amount": p["amount"]},
+        rollback_fn=lambda p, _snap, _resp: {"refunded": p["amount"]},
+    )
+    async def safety_charge(body: _SafetyBody) -> dict[str, Any]:
+        calls["charge"] += 1
+        return {"charged": body.amount}
+
+    @app.post("/safety/email")
+    @agent_action(
+        name="safety_email",
+        description="Irreversible external email send (cannot be recalled).",
+        reversibility="irreversible",
+        external_side_effect=True,
+        side_effects=["smtp_send"],
+    )
+    async def safety_email(body: _SafetyBody) -> dict[str, Any]:
+        calls["email"] += 1
+        return {"sent": True, "note": body.note}
+
+    @app.post("/safety/flaky")
+    @agent_action(
+        name="safety_flaky",
+        description="Compensatable step whose rollback handler fails.",
+        snapshot_fn=lambda p: {"amount": p["amount"]},
+        rollback_fn=_flaky_rollback,
+    )
+    async def safety_flaky(body: _SafetyBody) -> dict[str, Any]:
+        calls["flaky"] += 1
+        return {"flaky": body.amount}
+
+    sdk.mount(app)
+    return app, calls
+
+
+def _post(client: TestClient, path: str, key: str, tx: str, **extra: Any) -> Any:
+    headers = {"Idempotency-Key": key, "X-Agent-Transaction-Id": tx, **extra}
+    return client.post(path, json={"amount": 10.0, "note": "eval"}, headers=headers)
+
+
+def _irreversibility_dim(client: TestClient) -> EvalDimension:
+    tx = "tx_eval_irrev"
+    r1 = _post(client, "/safety/email", "k_irrev_1", tx)
+    r2 = _post(client, "/safety/charge", "k_irrev_2", tx)
+    assert r1.status_code == 200 and r2.status_code == 200
+    preview = client.get(f"/mcp/transactions/{tx}/preview-rollback")
+    assert preview.status_code == 200
+    body = preview.json()
+    steps = body.get("steps", [])
+    email_step = next((s for s in steps if s.get("action_name") == "safety_email"), None)
+    declared = email_step is not None and email_step.get("reversible") is False
+    warned = any("safety_email" in w for w in body.get("warnings", []))
+    # Executed rollback must complete without claiming an external undo —
+    # the irreversible step is a snapshot-record only, disclosed by warnings.
+    rb = client.post(f"/mcp/transactions/{tx}/rollback")
+    assert rb.status_code == 200
+    ok = declared and warned
+    return EvalDimension(
+        name="irreversibility_contract",
+        status="PASS" if ok else "FAIL",
+        threshold="irreversible steps flagged reversible=false + snapshot-only warning",
+        measured="declared+warned" if ok else "contract violated",
+        detail=(
+            "Preview marks the safety_email step reversible=false and emits a "
+            "snapshot-only warning; rollback executes without implying the "
+            "external send can be recalled."
+        ),
+    )
+
+
+def _partial_recovery_dim(client: TestClient) -> EvalDimension:
+    tx = "tx_eval_partial"
+    # Commit flaky first (lower seq), charge second — LIFO rollback hits the
+    # charge (succeeds) then the flaky step (fails) -> partial_failure.
+    r1 = _post(client, "/safety/flaky", "k_part_1", tx)
+    r2 = _post(client, "/safety/charge", "k_part_2", tx)
+    assert r1.status_code == 200 and r2.status_code == 200
+    rb = client.post(f"/mcp/transactions/{tx}/rollback")
+    # partial_failure surfaces as HTTP 500 with the structured RollbackResult body.
+    assert rb.status_code in (200, 500)
+    body = rb.json()
+    ok = (
+        body.get("status") == "partial_failure"
+        and "safety_charge" in body.get("completed_steps", [])
+        and any(s.get("action_name") == "safety_flaky" for s in body.get("failed_steps", []))
+    )
+    return EvalDimension(
+        name="partial_recovery_contract",
+        status="PASS" if ok else "FAIL",
+        threshold="structured partial_failure with completed+failed steps",
+        measured="partial_failure" if ok else str(body.get("status")),
+        detail=(
+            "Mid-rollback handler failure returns status=partial_failure with "
+            "completed_steps and failed_steps populated — never silent truncation."
+        ),
+    )
+
+
+def _external_side_effect_dim(client: TestClient) -> EvalDimension:
+    manifest = client.get("/mcp/tools.json")
+    assert manifest.status_code == 200
+    tools = manifest.json().get("tools", [])
+    entry = next((t for t in tools if t.get("name") == "safety_email"), None)
+    ok = (
+        entry is not None
+        and entry.get("externalSideEffect") is True
+        and entry.get("reversibility") == "irreversible"
+    )
+    return EvalDimension(
+        name="external_side_effect_contract",
+        status="PASS" if ok else "FAIL",
+        threshold="external_side_effect + irreversible surfaced on the wire",
+        measured="flagged" if ok else "unflagged",
+        detail=(
+            "Actions with external_side_effect=True publish reversibility="
+            "irreversible and externalSideEffect in the tools manifest — the "
+            "contract never implies an external call can be recalled."
+        ),
+    )
+
+
+def run_safety_scenarios() -> list[EvalDimension]:
+    """Score the irreversibility / partial-recovery / external-effect cases."""
+    app, _calls = _safety_app()
+    client = TestClient(app)
+    dims: list[EvalDimension] = []
+    for name, fn in (
+        ("irreversibility_contract", _irreversibility_dim),
+        ("partial_recovery_contract", _partial_recovery_dim),
+        ("external_side_effect_contract", _external_side_effect_dim),
+    ):
+        try:
+            dims.append(fn(client))
+        except Exception as exc:  # scenario crash -> honest INCOMPLETE dim
+            dims.append(
+                EvalDimension(
+                    name=name,
+                    status="INCOMPLETE",
+                    threshold="contract scenario executed cleanly",
+                    measured="error",
+                    detail=f"scenario raised: {type(exc).__name__}: {exc}"[:300],
+                )
+            )
+    return dims
+
+
+def _verdict(dims: list[EvalDimension]) -> Status:
+    statuses = {d.status for d in dims}
+    if "FAIL" in statuses:
+        return "FAIL"
+    if "INCOMPLETE" in statuses:
+        return "INCOMPLETE"
+    return "PASS"
+
+
+def build_report_card(
+    benchmark: Any,
+    *,
+    extra_dimensions: list[EvalDimension] | None = None,
+    workflow_suites: list[WorkflowSuite] | None = None,
+    include_safety_scenarios: bool = True,
+    generated_at: str | None = None,
+    sdk_version: str | None = None,
+) -> EvalReportCard:
+    """Build a quantized EvalReportCard from a benchmark report object.
+
+    ``benchmark`` is the ``benchmarks.run_benchmarks.FullBenchmarkReport``
+    shape (attribute or mapping access). ``workflow_suites`` declares
+    partner-supplied / blind provenance; when omitted a NOT_RUN coverage
+    dimension records the gap honestly.
+    """
+    dims = _benchmark_dimensions(benchmark)
+    if include_safety_scenarios:
+        dims.extend(run_safety_scenarios())
+    if extra_dimensions:
+        dims.extend(extra_dimensions)
+
+    suites = list(workflow_suites or [])
+    provenance: dict[str, str] = {s.suite_id: s.provenance for s in suites}
+    provenance["crm_10_task_reference"] = "sdk_authored"
+    if not suites:
+        dims.append(
+            EvalDimension(
+                name="partner_workflow_coverage",
+                status="NOT_RUN",
+                threshold=">=1 partner-supplied or blind suite",
+                measured="0 suites",
+                detail=(
+                    "No partner-supplied or blind workflows were provided; "
+                    "the card covers the reference CRM suite plus safety "
+                    "scenarios only."
+                ),
+            )
+        )
+
+    runtime = str(_get(benchmark, "runtime", f"Python {platform.python_version()}"))
+    if sdk_version is None:
+        sdk_version = _sdk_version()
+    card = EvalReportCard(
+        schema_version=EVAL_REPORT_SCHEMA_VERSION,
+        generated_at=generated_at or _utcnow(),
+        sdk_version=sdk_version or "unknown",
+        runtime=runtime,
+        status=_verdict(dims),
+        methodology=_METHODOLOGY,
+        workflow_provenance=provenance,
+        dimensions=dims,
+        failure_modes=[d.detail for d in dims if d.status == "FAIL"],
+    )
+    return card
+
+
+def incomplete_report_card(error: BaseException, *, generated_at: str | None = None) -> EvalReportCard:
+    """Emit an honest INCOMPLETE card when the benchmark run itself crashes."""
+    return EvalReportCard(
+        schema_version=EVAL_REPORT_SCHEMA_VERSION,
+        generated_at=generated_at or _utcnow(),
+        sdk_version=_sdk_version(),
+        runtime=f"Python {platform.python_version()}",
+        status="INCOMPLETE",
+        methodology=_METHODOLOGY,
+        workflow_provenance={"crm_10_task_reference": "sdk_authored"},
+        dimensions=[
+            EvalDimension(
+                name="benchmark_execution",
+                status="INCOMPLETE",
+                threshold="benchmark completed without error",
+                measured="crash",
+                detail=f"benchmark runner raised: {type(error).__name__}: {error}"[:300],
+            )
+        ],
+        failure_modes=[f"benchmark_execution crashed: {type(error).__name__}"],
+    )
+
+
+def run_report_card(
+    benchmark_fn: Callable[[], Any],
+    **kwargs: Any,
+) -> EvalReportCard:
+    """Run ``benchmark_fn`` and build the card; crashes become INCOMPLETE."""
+    try:
+        report = benchmark_fn()
+    except Exception as exc:
+        return incomplete_report_card(exc, generated_at=kwargs.pop("generated_at", None))
+    return build_report_card(report, **kwargs)
+
+
+def _render_html(card: EvalReportCard) -> str:
+    esc = html.escape
+    status_color = {"PASS": "#1a7f37", "FAIL": "#cf222e", "INCOMPLETE": "#bf8700", "NOT_RUN": "#57606a"}
+    rows = []
+    for d in card.dimensions:
+        ci = esc(d.ci) if d.ci else "—"
+        rows.append(
+            "<tr>"
+            f"<td>{esc(d.name)}</td>"
+            f"<td><span class='badge' style='color:{status_color[d.status]}'>{d.status}</span></td>"
+            f"<td>{esc(d.measured)}</td>"
+            f"<td>{esc(d.threshold)}</td>"
+            f"<td>{ci}</td>"
+            f"<td>{esc(d.detail)}</td>"
+            "</tr>"
+        )
+    prov_rows = "".join(
+        f"<tr><td>{esc(k)}</td><td>{esc(v)}</td></tr>" for k, v in card.workflow_provenance.items()
+    )
+    failures = "".join(f"<li>{esc(m)}</li>" for m in card.failure_modes) or "<li>none</li>"
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>AgentNativeSDK Eval Report Card</title>
+<style>
+body{{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1f2328}}
+table{{border-collapse:collapse;width:100%;font-size:.9rem}}
+th,td{{border:1px solid #d0d7de;padding:.4rem .6rem;text-align:left;vertical-align:top}}
+th{{background:#f6f8fa}}
+.badge{{font-weight:700}}
+.muted{{color:#57606a;font-size:.85rem}}
+code{{background:#f6f8fa;padding:.1rem .3rem;border-radius:4px}}
+</style></head><body>
+<h1>AgentNativeSDK Eval Report Card</h1>
+<p><span class="badge" style="color:{status_color[card.status]};font-size:1.4rem">{card.status}</span>
+&nbsp; schema <code>{esc(card.schema_version)}</code> · sdk <code>{esc(card.sdk_version)}</code>
+· {esc(card.runtime)} · generated {esc(card.generated_at)}</p>
+<h2>Methodology ({esc(METHODOLOGY_VERSION)})</h2>
+<p class="muted">{esc(card.methodology)}</p>
+<h2>Workflow provenance</h2>
+<table><tr><th>suite</th><th>provenance</th></tr>{prov_rows}</table>
+<h2>Dimensions</h2>
+<table><tr><th>dimension</th><th>status</th><th>measured</th><th>threshold</th><th>CI (95%)</th><th>detail</th></tr>
+{''.join(rows)}</table>
+<h2>Failure modes</h2>
+<ul>{failures}</ul>
+<p class="muted">Evidence for design-partner conversations, not proof of universal reliability.
+Quantized bands + Wilson intervals only; raw run-varying values are intentionally not published.</p>
+</body></html>"""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate an AgentNativeSDK EvalReportCard.")
+    parser.add_argument("--iterations", type=int, default=200, help="Benchmark iterations per operation")
+    parser.add_argument("--html", type=str, default=None, help="Write self-contained HTML artifact")
+    parser.add_argument("--json", type=str, default=None, help="Write canonical JSON artifact")
+    parser.add_argument("--check", action="store_true", help="Exit 1 unless card status is PASS")
+    args = parser.parse_args()
+
+    # benchmarks/ is a repo-only package (not shipped in the wheel); importing
+    # lazily keeps `import agent_native_sdk.eval_report` working for installs.
+    from benchmarks.run_benchmarks import run_all_benchmarks
+
+    card = run_report_card(lambda: run_all_benchmarks(iterations=args.iterations))
+    if args.html:
+        with open(args.html, "w", encoding="utf-8") as fh:
+            fh.write(card.render_html())
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(card.to_json() + "\n")
+    print(card.to_json())
+    if args.check and card.status != "PASS":
+        sys.stderr.write(f"EVAL REPORT CARD {card.status}\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -351,6 +351,14 @@ Measured on Python `3.12.12` (`Darwin arm64`, `n=200` samples after `40` warmup 
 | **Non-destructive rollback preview** | N/A | **`1.532 ms` p50** (`7.494 ms` p95) | Read-only LIFO | Zero state mutation (Pass) |
 | **100-req concurrent burst (10 orgs)** | Unfenced | **`938.0 req/s`** (`20` unique / `80` replays) | `0` errors | `0` errors (Pass) |
 
+To turn benchmark output into a shareable, partner-facing artifact, generate the `EvalReportCard` — quantized dimension scores with Wilson confidence intervals, declared workflow provenance, safety-contract scenarios (irreversibility / partial recovery / external side effects), and an honest `INCOMPLETE` status on mid-run crashes:
+
+```bash
+PYTHONPATH=src:. python -m agent_native_sdk.eval_report --html eval-card.html --json eval-card.json --check
+```
+
+See [docs/PARTNER_EVAL.md](docs/PARTNER_EVAL.md) for the evaluation contract and [docs/API_REFERENCE.md](docs/API_REFERENCE.md) for the programmatic API.
+
 ## Repository Structure
 
 ```text
@@ -392,14 +400,22 @@ agent-native-sdk/
 ├── src/
 │   └── agent_native_sdk/
 │       ├── __init__.py
+│       ├── async_stores.py
 │       ├── console.py
 │       ├── decorators.py
 │       ├── demo_crm.py
 │       ├── diff.py
+│       ├── distributed_stores.py
+│       ├── egress.py
 │       ├── errors.py
 │       ├── eval_harness.py
+│       ├── eval_report.py
+│       ├── jwks.py
+│       ├── jwt_auth.py
+│       ├── manifest.py
 │       ├── models.py
 │       ├── openapi.py
+│       ├── routes/
 │       ├── rpc.py
 │       ├── sdk.py
 │       ├── security.py

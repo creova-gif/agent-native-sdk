@@ -24,6 +24,15 @@ from agent_native_sdk.errors import (
     build_example_payload_from_schema,
     build_validation_error_response,
 )
+from agent_native_sdk.eval_report import (
+    EvalDimension,
+    EvalReportCard,
+    WorkflowSuite,
+    build_report_card,
+    incomplete_report_card,
+    run_report_card,
+    run_safety_scenarios,
+)
 from agent_native_sdk.jwks import JWKSFetchMetrics, RemoteJWKSFetcher
 from agent_native_sdk.jwt_auth import JWTVerifier
 from agent_native_sdk.manifest import (
@@ -99,6 +108,8 @@ __all__ = [
     "EgressClient",
     "EgressEvent",
     "EgressQueue",
+    "EvalDimension",
+    "EvalReportCard",
     "ExecutorBackedAsyncStore",
     "FieldErrorHint",
     "FlushResult",
@@ -131,10 +142,12 @@ __all__ = [
     "SQLiteManifestStore",
     "StoredIdempotencyRecord",
     "TenantRateLimiter",
+    "WorkflowSuite",
     "agent_action",
     "authenticate_request_org",
     "build_action_error_response",
     "build_example_payload_from_schema",
+    "build_report_card",
     "build_rollback_preview",
     "build_validation_error_response",
     "compute_payload_diff",
@@ -143,9 +156,12 @@ __all__ = [
     "get_action_spec",
     "healthcheck",
     "import_openapi_routes",
+    "incomplete_report_card",
     "normalize_org_id",
     "redact_sensitive_data",
     "resolve_gateway_mode",
+    "run_report_card",
+    "run_safety_scenarios",
     "verify_export_files",
     "wrap_async_store",
     "write_export_files",
