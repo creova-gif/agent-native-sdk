@@ -12,9 +12,13 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
 - **What:** Multi-cluster browser Control Plane (`control-plane/` — ingestion API
   + Next.js UI + Postgres) and billing. **Demand-gated per gate TD-2a
   (2026-11-30):** T11b build requires a demand signal — design partners, paid
-  LOI, or a narrower MVP slice — before starting. T11a (spec rewrite +
-  competitive matrix + security/ops spec + egress `schema_version` contract)
-  proceeds unconditionally.
+  LOI, or a narrower MVP slice — before starting. **T11a spec gates
+  landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A
+  (Fleet→Cluster→Org→Records IA, connect ceremony, pull-gated affordance
+  registry, D25–D38 contracts, competitive matrix, security/ops spec,
+  `agent-sdk-egress/1` versioning policy); `DESIGN.md` design-system
+  section (9-token palette, D33 font fork, D34 keyboard map, badge
+  vocabulary); THREAT_MODEL operator-authn rows T-16..T-19 + asset A-08.
 - **Revenue wedge per gate TD-3a:** self-host flat license is the primary
   billing track (ships with Helm/container); hosted metered is secondary
   pending demand.

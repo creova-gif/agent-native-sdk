@@ -68,3 +68,81 @@ IdempotencyStore protocol (store.py)
    diffs, logs, console).
 5. **Both runtimes parity:** Python `src/agent_native_sdk` and TS
    `typescript/src` implement the same wire contract; contract tests pin it.
+
+## Design system (EXP-A plane — T11a.2)
+
+Canonical system for the control plane (`control-plane/`, D17/D21). The
+embedded `/mcp/console` keeps its own zero-build constraints (documented
+below) — divergence is intentional, not drift.
+
+### Color tokens (console.py 9-token palette — canonical)
+
+```css
+--bg-canvas: #0F172A;      /* app background */
+--bg-card: #1E293B;        /* cards, panels */
+--bg-elevated: #0B1120;    /* elevated surfaces, modals */
+--border-slate: #334155;   /* all borders */
+--text-primary: #F8FAFC;
+--text-secondary: #CBD5E1;
+--accent-sky: #38BDF8;     /* primary accent, links, info */
+--accent-emerald: #10B981; /* healthy, committed, success */
+--accent-amber: #F59E0B;   /* warning, TTL expiring, degraded */
+--accent-rose: #F43F5E;    /* error, irreversible, breaker-open */
+```
+
+Semantic mapping for the plane: health badges, reversibility classes
+(`reversible` → emerald, `compensatable` → amber, `irreversible` → rose),
+buffer states (`saturated`/`breaker-open` → rose, `draining` → sky,
+`filling` → secondary text), topology badges (push → sky, pull → emerald).
+**Non-color signal is mandatory** on every badge — icon + text, never
+color alone (WCAG 2.1 AA, §5.11 of the UI spec).
+
+### Typography (D33 — named fork)
+
+- **Plane:** IBM Plex Sans (UI) + JetBrains Mono (data/records/seq/
+  trace_ids), base 13px / line-height 1.45.
+- **Embedded console:** `system-ui` stack + `ui-monospace` at 15px —
+  **documented zero-build constraint** (single-file HTML, no font
+  dependencies). The plane's richer stack is a Next.js affordance; the
+  console's system stack is a constraint, not a drift.
+
+### Keyboard map (D34 — plane canonical)
+
+| Shortcut | Plane | Console |
+| :--- | :--- | :--- |
+| `Cmd+K` | command palette | — |
+| `J`/`K` | list navigation | — |
+| `Enter` | open/act | `R` (approve) |
+| `Cmd+Z` | rollback preview (actuate pull-gated) | `/` (filter) |
+| `/` | table filter | — |
+| `Esc` | close modal/drawer | — |
+
+Plane `Enter`/`Cmd+Z` actuate variants render disabled-with-tooltip on
+push clusters and on pull clusters without `control-actuate`. Console's
+`R`/`/` subset is the embedded-console contract — documented divergence.
+
+### Density & targets
+
+- Console: ~15px base, 40px interactive targets.
+- Plane: 13px base, **44px touch targets** where interactive (meets the
+  standard the console misses; Approvals queue + Billing/Settings get the
+  full mobile pass per D35).
+
+### Badge vocabulary
+
+Single badge component with fixed variants: `topology` (push|pull),
+`health` (healthy|degraded|offline|stale), `reversibility`
+(reversible|compensatable|irreversible), `buffer` (filling|draining|
+saturated|breaker-open|recovered), `ttl` (normal|expiring<120s|expired),
+`credential` (active|expiring|revoked|suspended), `license`
+(active|grace|expired|invalid). Every badge: icon + label + semantic
+token; multi-badge allowed on fleet rows per the fixed precedence order
+in the UI spec §4.3.
+
+### Copy voice
+
+Operator-facing copy is terse, honest, and never overclaims: report
+rollback coverage **by reversibility class**, never a flat "self-healed %"
+(invariant 3 applies to UI copy). Typed error states carry a `fix`-style
+action, matching the agent-ready error contract's `fix`/`hint` voice —
+"Expired — this approval's TTL lapsed. Request a new dry-run."
