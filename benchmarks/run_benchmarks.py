@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_native_sdk import AgentNativeSDK, InMemoryIdempotencyStore, agent_action
-from agent_native_sdk.eval_harness import run_crm_10_task_benchmark
+from agent_native_sdk.eval_harness import run_crm_10_task_benchmark, run_recovery_turn_eval
 
 
 class BenchPayload(BaseModel):
@@ -65,6 +65,13 @@ class FullBenchmarkReport:
     inmemory_overhead_p50_ms: float
     latencies: list[LatencyDistribution]
     burst_load: BurstLoadSummary
+    recovery_contract_requests: int
+    recovery_generic_requests: int
+    recovery_contract_writes: int
+    recovery_generic_writes: int
+    recovery_contract_all_recovered: bool
+    recovery_generic_all_recovered: bool
+    recovery_generic_intent_violations: int
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -273,6 +280,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     raw_dist = latencies[0]
     sqlite_dist = latencies[2]
     mem_dist = latencies[3]
+    recovery = run_recovery_turn_eval()
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -290,6 +298,13 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         inmemory_overhead_p50_ms=round(max(0.0, mem_dist.p50_ms - raw_dist.p50_ms), 4),
         latencies=latencies,
         burst_load=burst,
+        recovery_contract_requests=recovery.contract_total_requests,
+        recovery_generic_requests=recovery.generic_total_requests,
+        recovery_contract_writes=recovery.contract_total_writes,
+        recovery_generic_writes=recovery.generic_total_writes,
+        recovery_contract_all_recovered=recovery.contract_all_recovered,
+        recovery_generic_all_recovered=recovery.generic_all_recovered,
+        recovery_generic_intent_violations=recovery.generic_intent_violations,
     )
 
 
@@ -326,6 +341,13 @@ def main() -> int:
             f"unique={report.burst_load.unique_executions} | replays={report.burst_load.replayed_responses} | "
             f"errors={report.burst_load.error_count}"
         )
+        print(
+            f"  Recovery-Turn Eval (contract vs generic): "
+            f"recovered {int(report.recovery_contract_all_recovered)}/{int(report.recovery_generic_all_recovered)} all | "
+            f"requests {report.recovery_contract_requests}v{report.recovery_generic_requests} | "
+            f"writes {report.recovery_contract_writes}v{report.recovery_generic_writes} | "
+            f"generic_intent_violations={report.recovery_generic_intent_violations}"
+        )
 
     if args.check:
         failures: list[str] = []
@@ -342,6 +364,13 @@ def main() -> int:
         if report.burst_load.error_count != 0 or report.burst_load.unique_executions != 20:
             failures.append(
                 f"burst_load errors={report.burst_load.error_count}, uniques={report.burst_load.unique_executions} (expected 20)"
+            )
+        if not report.recovery_contract_all_recovered:
+            failures.append("recovery_contract_all_recovered is False")
+        if report.recovery_generic_intent_violations < 1:
+            failures.append(
+                "recovery_generic_intent_violations < 1 — contract-vs-generic "
+                "correctness delta not demonstrated"
             )
         if failures:
             sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")

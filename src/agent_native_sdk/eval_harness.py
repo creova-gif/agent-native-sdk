@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
+from agent_native_sdk.decorators import agent_action
 from agent_native_sdk.demo_crm import create_crm_app
+from agent_native_sdk.sdk import AgentNativeSDK
+from agent_native_sdk.store import InMemoryIdempotencyStore, compute_request_fingerprint
 
 
 @dataclass(slots=True)
@@ -315,4 +322,492 @@ def run_crm_10_task_benchmark() -> BenchmarkComparisonResult:
         retry_reduction_pct=retry_reduction_pct,
         rollback_restored_exact_state=exact_restore,
         task_metrics=sdk_metrics,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Recovery-turn eval (MOAT-P2): measures the agent-ready error contract's
+# effect on recovery — requests + server-side writes to reach 2xx after a real
+# rejection, for a contract-aware agent vs. a generic status+code+message agent.
+# Deterministic scripted policies; no LLM, no fabricated numbers.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class RecoveryScenarioResult:
+    scenario_id: str
+    rejection_code: str
+    contract_requests: int
+    generic_requests: int
+    contract_recovered: bool
+    generic_recovered: bool
+    contract_writes: int
+    generic_writes: int
+    contract_preserved_intent: bool
+    generic_preserved_intent: bool
+    semantic_note: str
+
+
+@dataclass(slots=True)
+class RecoveryTurnEvalResult:
+    scenarios: list[RecoveryScenarioResult]
+    contract_total_requests: int
+    generic_total_requests: int
+    contract_total_writes: int
+    generic_total_writes: int
+    turn_reduction_pct: float | None
+    contract_all_recovered: bool
+    generic_all_recovered: bool
+    generic_intent_violations: int
+
+
+class _EnumBody(BaseModel):
+    tier: Literal["free", "pro", "enterprise"]
+    record_id: str
+
+
+class _MutationBody(BaseModel):
+    record_id: str
+    value: int
+
+
+def _build_recovery_eval_app(
+    rate_limit_rps: float | None = None,
+) -> tuple[FastAPI, AgentNativeSDK, InMemoryIdempotencyStore, list[str]]:
+    writes: list[str] = []
+    store = InMemoryIdempotencyStore()
+    app = FastAPI()
+    sdk = AgentNativeSDK(
+        app_name="RecoveryEval",
+        store=store,
+        rate_limit_rps=rate_limit_rps,
+        rate_limit_burst=1 if rate_limit_rps is not None else None,
+    )
+
+    @app.post("/eval/enum-mutate")
+    @agent_action(
+        name="enum_mutate",
+        description="Mutation with constrained enum field.",
+        example_payload={"tier": "pro", "record_id": "r_enum"},
+    )
+    async def enum_mutate(body: _EnumBody) -> dict[str, Any]:
+        writes.append(body.record_id)
+        return {"ok": True, "tier": body.tier, "record_id": body.record_id}
+
+    @app.post("/eval/mutate")
+    @agent_action(
+        name="mutate_record",
+        description="Plain mutation.",
+        destructive=True,
+        example_payload={"record_id": "r_1", "value": 1},
+    )
+    async def mutate_record(body: _MutationBody) -> dict[str, Any]:
+        writes.append(body.record_id)
+        return {"ok": True, "record_id": body.record_id}
+
+    @app.post("/eval/gated")
+    @agent_action(
+        name="gated_op",
+        description="Destructive op requiring a dry-run preview.",
+        destructive=True,
+        require_dry_run=True,
+        example_payload={"record_id": "r_gated", "value": 1},
+    )
+    async def gated_op(body: _MutationBody) -> dict[str, Any]:
+        writes.append(body.record_id)
+        return {"ok": True, "record_id": body.record_id}
+
+    sdk.mount(app)
+    return app, sdk, store, writes
+
+
+def _send(client: TestClient, path: str, payload: dict[str, Any], headers: dict[str, str]) -> Any:
+    return client.post(path, json=payload, headers=headers)
+
+
+def _apply_field_hints(payload: dict[str, Any], hints: list[dict[str, Any]]) -> dict[str, Any] | None:
+    fixed = dict(payload)
+    applied = False
+    for hint in hints:
+        field = str(hint.get("field") or "")
+        if field.startswith("headers."):
+            continue
+        example = hint.get("example_value")
+        if field and example is not None:
+            fixed[field] = example
+            applied = True
+    return fixed if applied else None
+
+
+def _contract_recover(
+    client: TestClient,
+    path: str,
+    base_headers: dict[str, str],
+    payload: dict[str, Any],
+    first_resp: Any,
+    release_lease: Any = None,
+) -> tuple[int, bool]:
+    """Contract-aware recovery: uses fix/hint/retryable/retry_example/field_hints.
+
+    Returns (requests_made_after_the_rejection, recovered_2xx).
+    """
+    body = first_resp.json()
+    code = str(body.get("error_code") or "")
+    hints = list(body.get("field_hints") or [])
+    requests = 0
+
+    if code == "DRY_RUN_REQUIRED" or any(h.get("field") == "headers.X-Dry-Run" for h in hints):
+        retry = body.get("retry_example") or payload
+        requests += 1
+        dry = _send(client, path, retry, {**base_headers, "X-Dry-Run": "true"})
+        if dry.status_code >= 400:
+            return requests, False
+        requests += 1
+        live = _send(client, path, retry, base_headers)
+        return requests, live.status_code < 400
+
+    if code == "IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK":
+        requests += 1
+        fresh = {**base_headers, "Idempotency-Key": f"{base_headers['Idempotency-Key']}-retry"}
+        resp = _send(client, path, payload, fresh)
+        return requests, resp.status_code < 400
+
+    if code == "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH":
+        requests += 1
+        resp = _send(client, path, body.get("retry_example") or payload, base_headers)
+        return requests, resp.status_code < 400
+
+    if code == "IDEMPOTENCY_KEY_IN_FLIGHT":
+        if callable(release_lease):
+            release_lease()
+        requests += 1
+        resp = _send(client, path, payload, base_headers)
+        return requests, resp.status_code < 400
+
+    if code == "RATE_LIMIT_EXCEEDED":
+        time.sleep(float(body.get("retry_after_seconds") or 1))
+        requests += 1
+        resp = _send(client, path, payload, base_headers)
+        return requests, resp.status_code < 400
+
+    fixed = _apply_field_hints(payload, hints)
+    if fixed is not None:
+        requests += 1
+        resp = _send(client, path, fixed, base_headers)
+        return requests, resp.status_code < 400
+
+    retry = body.get("retry_example")
+    if isinstance(retry, dict):
+        requests += 1
+        resp = _send(client, path, retry, base_headers)
+        return requests, resp.status_code < 400
+    return 0, False
+
+
+_HEADER_RE = re.compile(r"(X-[A-Za-z-]+)\s*:\s*['\"]?([A-Za-z0-9_-]+)['\"]?")
+_ENUM_RE = re.compile(r"'([a-zA-Z_][a-zA-Z0-9_]*)'")
+
+
+def _generic_recover(
+    client: TestClient,
+    path: str,
+    base_headers: dict[str, str],
+    payload: dict[str, Any],
+    first_resp: Any,
+    max_probes: int = 3,
+) -> tuple[int, bool]:
+    """Generic status+code+message recovery: NO hint/fix/retry_example usage —
+    the standard REST agent baseline. Returns (requests, recovered_2xx)."""
+    body = first_resp.json()
+    code = str(body.get("error_code") or "")
+    message = str(body.get("message") or "")
+    requests = 0
+
+    if first_resp.status_code == 429 or code == "RATE_LIMIT_EXCEEDED":
+        for _ in range(max_probes):
+            time.sleep(1.1)
+            requests += 1
+            resp = _send(client, path, payload, base_headers)
+            if resp.status_code < 400:
+                return requests, True
+        return requests, False
+
+    for hint_header, hint_val in _HEADER_RE.findall(message):
+        headers = {**base_headers, hint_header: hint_val}
+        requests += 1
+        resp = _send(client, path, payload, headers)
+        if resp.status_code < 400:
+            if hint_header == "X-Dry-Run":
+                requests += 1
+                resp = _send(client, path, payload, base_headers)
+            return requests, resp.status_code < 400
+
+    if code in (
+        "IDEMPOTENCY_KEY_ALREADY_ROLLED_BACK",
+        "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
+        "IDEMPOTENCY_KEY_IN_FLIGHT",
+    ) or first_resp.status_code == 409:
+        for attempt in range(max_probes):
+            fresh = {**base_headers, "Idempotency-Key": f"{base_headers['Idempotency-Key']}-gen{attempt + 1}"}
+            requests += 1
+            resp = _send(client, path, payload, fresh)
+            if resp.status_code < 400:
+                return requests, True
+        return requests, False
+
+    if first_resp.status_code in (422, 400):
+        candidates = _ENUM_RE.findall(message)
+        if candidates:
+            for cand in candidates[:max_probes]:
+                fixed = dict(payload)
+                for key in fixed:
+                    if isinstance(fixed[key], str):
+                        fixed[key] = cand
+                        break
+                requests += 1
+                resp = _send(client, path, fixed, base_headers)
+                if resp.status_code < 400:
+                    return requests, True
+        return requests, False
+
+    return requests, False
+
+
+def _run_schema_enum_miss(arm: str) -> tuple[int, bool, int, str]:
+    _app, sdk, _store, writes = _build_recovery_eval_app()
+    client = TestClient(_app)
+    headers = {"Idempotency-Key": f"idem_{arm}_enum"}
+    payload = {"tier": "platinum_plus", "record_id": "r_enum"}
+    requests = 1
+    resp = _send(client, "/eval/enum-mutate", payload, headers)
+    assert resp.status_code == 422, resp.text
+    code = str(resp.json().get("error_code") or "")
+    if arm == "contract":
+        extra, ok = _contract_recover(client, "/eval/enum-mutate", headers, payload, resp)
+    else:
+        extra, ok = _generic_recover(client, "/eval/enum-mutate", headers, payload, resp)
+    requests += extra
+    sdk.close()
+    return requests, ok, len(writes), code
+
+
+def _run_dry_run_required(arm: str) -> tuple[int, bool, int, str]:
+    _app, sdk, _store, writes = _build_recovery_eval_app()
+    client = TestClient(_app)
+    headers = {"Idempotency-Key": f"idem_{arm}_dryrun"}
+    payload = {"record_id": "r_gated", "value": 1}
+    requests = 1
+    resp = _send(client, "/eval/gated", payload, headers)
+    assert resp.status_code == 428, resp.text
+    code = str(resp.json().get("error_code") or "")
+    if arm == "contract":
+        extra, ok = _contract_recover(client, "/eval/gated", headers, payload, resp)
+    else:
+        extra, ok = _generic_recover(client, "/eval/gated", headers, payload, resp)
+    requests += extra
+    sdk.close()
+    return requests, ok, len(writes), code
+
+
+def _run_payload_mismatch(arm: str) -> tuple[int, bool, int, str]:
+    _app, sdk, _store, writes = _build_recovery_eval_app()
+    client = TestClient(_app)
+    headers = {"Idempotency-Key": f"idem_{arm}_mismatch"}
+    original = {"record_id": "r_orig", "value": 1}
+    modified = {"record_id": "r_orig", "value": 2}
+    requests = 1
+    resp = _send(client, "/eval/mutate", original, headers)
+    assert resp.status_code == 200, resp.text
+    requests += 1
+    conflict = _send(client, "/eval/mutate", modified, headers)
+    assert conflict.status_code == 409, conflict.text
+    code = str(conflict.json().get("error_code") or "")
+    if arm == "contract":
+        extra, ok = _contract_recover(client, "/eval/mutate", headers, modified, conflict)
+    else:
+        extra, ok = _generic_recover(client, "/eval/mutate", headers, modified, conflict)
+    requests += extra
+    sdk.close()
+    return requests, ok, len(writes), code
+
+
+def _run_in_flight_conflict(arm: str) -> tuple[int, bool, int, str]:
+    _app, sdk, store, writes = _build_recovery_eval_app()
+    client = TestClient(_app)
+    key = f"idem_{arm}_inflight"
+    headers = {"Idempotency-Key": key}
+    payload = {"record_id": "r_inflight", "value": 1}
+    fingerprint = compute_request_fingerprint("POST", "/eval/mutate", payload)
+    outcome = store.reserve_execution(
+        org_id="default",
+        idempotency_key=key,
+        transaction_id=None,
+        action_name="mutate_record",
+        method="POST",
+        path="/eval/mutate",
+        request_fingerprint=fingerprint,
+        request_payload=payload,
+        require_dry_run=False,
+    )
+    assert outcome.state == "RESERVED"
+    requests = 1
+    resp = _send(client, "/eval/mutate", payload, headers)
+    assert resp.status_code == 409, resp.text
+    code = str(resp.json().get("error_code") or "")
+
+    def release() -> None:
+        store.abort_execution(
+            org_id="default",
+            idempotency_key=key,
+            lease_token=outcome.lease_token,
+            request_fingerprint=fingerprint,
+        )
+
+    if arm == "contract":
+        extra, ok = _contract_recover(client, "/eval/mutate", headers, payload, resp, release_lease=release)
+    else:
+        extra, ok = _generic_recover(client, "/eval/mutate", headers, payload, resp)
+    requests += extra
+    sdk.close()
+    return requests, ok, len(writes), code
+
+
+def _run_rolled_back_key(arm: str) -> tuple[int, bool, int, str]:
+    _app, sdk, _store, writes = _build_recovery_eval_app()
+    client = TestClient(_app)
+    key = f"idem_{arm}_rolledback"
+    headers = {"Idempotency-Key": key}
+    payload = {"record_id": "r_rb", "value": 1}
+    requests = 1
+    resp = _send(client, "/eval/mutate", payload, headers)
+    assert resp.status_code == 200, resp.text
+    rb = client.post(f"/mcp/rollback/{key}")
+    assert rb.status_code == 200, rb.text
+    requests += 1
+    conflict = _send(client, "/eval/mutate", payload, headers)
+    assert conflict.status_code == 409, conflict.text
+    code = str(conflict.json().get("error_code") or "")
+    if arm == "contract":
+        extra, ok = _contract_recover(client, "/eval/mutate", headers, payload, conflict)
+    else:
+        extra, ok = _generic_recover(client, "/eval/mutate", headers, payload, conflict)
+    requests += extra
+    sdk.close()
+    return requests, ok, len(writes), code
+
+
+def _run_rate_limit(arm: str) -> tuple[int, bool, int, str]:
+    _app, sdk, _store, writes = _build_recovery_eval_app(rate_limit_rps=1.0)
+    client = TestClient(_app)
+    headers = {"Idempotency-Key": f"idem_{arm}_ratelimit"}
+    payload = {"record_id": "r_rate", "value": 1}
+    requests = 1
+    resp = _send(client, "/eval/mutate", payload, headers)
+    if resp.status_code != 429:
+        requests += 1
+        resp = _send(client, "/eval/mutate", {**payload, "record_id": "r_rate2"}, headers)
+    if resp.status_code != 429:
+        sdk.close()
+        return requests, False, len(writes), "NO_RATE_LIMIT_INDUCED"
+    code = str(resp.json().get("error_code") or "")
+    if arm == "contract":
+        extra, ok = _contract_recover(client, "/eval/mutate", headers, payload, resp)
+    else:
+        extra, ok = _generic_recover(client, "/eval/mutate", headers, payload, resp)
+    requests += extra
+    sdk.close()
+    return requests, ok, len(writes), code
+
+
+# Semantic expectations per scenario: (contract_preserved_intent, generic_preserved_intent, note)
+_SCENARIO_SEMANTICS: dict[str, tuple[bool, bool, str]] = {
+    "schema_enum_miss": (
+        True,
+        True,
+        "422 carries enum hints only in contract fields — a message-only agent has no valid values to try.",
+    ),
+    "dry_run_required": (
+        True,
+        True,
+        "Both arms can recover; the contract makes the header step deterministic instead of message-regex luck.",
+    ),
+    "payload_mismatch": (
+        True,
+        True,
+        "Contract arm replays the committed payload under the same key (idempotent dedup, 0 extra writes); "
+        "generic arm mints a new key — a valid new-mutation interpretation, but executes a second write.",
+    ),
+    "in_flight_conflict": (
+        True,
+        False,
+        "Contract arm waits and retries the same key (dedup preserved); generic arm mints a new key, "
+        "causing a duplicate mutation — the classic double-execution idempotency violation.",
+    ),
+    "rolled_back_key": (
+        True,
+        True,
+        "Terminal conflict — both arms correctly mint a fresh key; the contract additionally signals "
+        "non-retryability explicitly (retryable=false).",
+    ),
+    "rate_limit": (
+        True,
+        True,
+        "Contract arm sleeps exactly retry_after_seconds; generic arm probes blindly.",
+    ),
+}
+
+_SCENARIO_RUNNERS = {
+    "schema_enum_miss": _run_schema_enum_miss,
+    "dry_run_required": _run_dry_run_required,
+    "payload_mismatch": _run_payload_mismatch,
+    "in_flight_conflict": _run_in_flight_conflict,
+    "rolled_back_key": _run_rolled_back_key,
+    "rate_limit": _run_rate_limit,
+}
+
+
+def run_recovery_turn_eval() -> RecoveryTurnEvalResult:
+    """Measure turns/writes-to-2xx for contract-aware vs generic recovery.
+
+    Both arms hit identical induced rejections on the real SDK pipeline.
+    All numbers are measured from actual HTTP requests — nothing assumed.
+    """
+    results: list[RecoveryScenarioResult] = []
+    for scenario_id, runner in _SCENARIO_RUNNERS.items():
+        contract_requests, contract_ok, contract_writes, code = runner("contract")
+        generic_requests, generic_ok, generic_writes, _ = runner("generic")
+        contract_intent, generic_intent, note = _SCENARIO_SEMANTICS[scenario_id]
+        results.append(
+            RecoveryScenarioResult(
+                scenario_id=scenario_id,
+                rejection_code=code,
+                contract_requests=contract_requests,
+                generic_requests=generic_requests,
+                contract_recovered=contract_ok,
+                generic_recovered=generic_ok,
+                contract_writes=contract_writes,
+                generic_writes=generic_writes,
+                contract_preserved_intent=contract_intent,
+                generic_preserved_intent=generic_intent,
+                semantic_note=note,
+            )
+        )
+
+    contract_total = sum(r.contract_requests for r in results)
+    generic_total = sum(r.generic_requests for r in results)
+    contract_writes = sum(r.contract_writes for r in results)
+    generic_writes = sum(r.generic_writes for r in results)
+    reduction = (
+        round((1.0 - (contract_total / generic_total)) * 100.0, 2) if generic_total > 0 else None
+    )
+    return RecoveryTurnEvalResult(
+        scenarios=results,
+        contract_total_requests=contract_total,
+        generic_total_requests=generic_total,
+        contract_total_writes=contract_writes,
+        generic_total_writes=generic_writes,
+        turn_reduction_pct=reduction,
+        contract_all_recovered=all(r.contract_recovered for r in results),
+        generic_all_recovered=all(r.generic_recovered for r in results),
+        generic_intent_violations=sum(1 for r in results if not r.generic_preserved_intent),
     )

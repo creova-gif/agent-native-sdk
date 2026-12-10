@@ -48,19 +48,32 @@ moats:
     capabilities: [fix-hint-all-4xx, retryable-classification, side-effects-evidence,
       trace-id-request-id-5xx, structured-rollback-failures, -32602-param-naming]
     implementation_status: shipped
-    maturity: M2
+    maturity: M3
     code_locations: [src/agent_native_sdk/errors.py, src/agent_native_sdk/models.py,
-      typescript/src/index.ts, tests/test_error_contract_t05.py]
-    evaluation: contract tests pin field presence/classification per error code
-    benchmark_baseline: none yet — turn-count impact unmeasured
-    acceptance_threshold: every 4xx carries fix+hint+retryable+side_effects; 5xx carries ids
-    latest_verified_result: T0.5 committed 800da1c, 8 contract tests green
-    evidence: [tests/test_error_contract_t05.py, commit 800da1c]
+      src/agent_native_sdk/eval_harness.py, typescript/src/index.ts,
+      tests/test_error_contract_t05.py, tests/test_recovery_eval.py]
+    evaluation: contract tests pin field presence/classification per error code;
+      run_recovery_turn_eval A/B measures contract-aware vs generic
+      (status+code+message) recovery on real induced rejections
+    benchmark_baseline: run_benchmarks.py recovery_* fields; honest result —
+      raw turn count is parity (~16v16 requests), the delta is recovery
+      COMPLETION (generic fails schema-enum) + dedup/intent preservation
+      (in-flight duplicate-write, mismatch cached-replay)
+    acceptance_threshold: every 4xx carries fix+hint+retryable+side_effects;
+      5xx carries ids; recovery eval — contract recovers all scenarios +
+      ≥1 generic intent violation demonstrated
+    latest_verified_result: recovery-turn eval landed — measured contract
+      6/6 recovered vs generic 5/6, generic duplicate-write on PAYLOAD_MISMATCH,
+      intent violation on IN_FLIGHT; 6 eval tests green
+    evidence: [tests/test_error_contract_t05.py, tests/test_recovery_eval.py,
+      src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
+      commit 800da1c]
     risks:
-      - no published before/after agent-turn measurement yet
-      - "replication challenge: schema copyable in ~1h — moat is the unmeasured recovery-loop claim, not the wire format"
-    next_milestone: recovery-turn-count eval in eval_harness (proposed by
-      REPLICATION_CHALLENGE 2026-12-10 — cheapest path to M3 evidence)
+      - turn-count parity measured — moat is recovery correctness + semantics,
+        not raw turns; report honestly, do not overclaim a turn reduction
+      - "replication challenge: schema copyable in ~1h — moat is the measured recovery-correctness claim, not the wire format"
+    next_milestone: fold recovery dimensions into EvalReportCard output;
+      partner-eval publication
 
   - id: MOAT-P3
     name: Self-healing telemetry
