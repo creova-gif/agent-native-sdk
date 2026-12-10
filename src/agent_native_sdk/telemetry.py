@@ -174,7 +174,12 @@ class AgentTelemetry:
     ) -> None:
         """Record action counters, evaluate 4xx->2xx self-healing, and emit structured JSON telemetry."""
         org = normalize_org_id(org_id)
-        corr_key = (org, transaction_id or "", action_name)
+        # Self-heal correlation requires evidence the retry is the same logical
+        # operation: a declared transaction id wins; absent one, fall back to the
+        # W3C trace_id (only matches when the caller propagates traceparent — a
+        # fresh generated id never collides, so untagged traffic cannot
+        # false-positive a heal between unrelated traces).
+        corr_key = (org, transaction_id or trace_id, action_name)
         effective_agent_error = is_agent_error or error_code is not None
         with self._lock:
             counters = self._touch_org_counters(org)

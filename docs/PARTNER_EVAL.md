@@ -54,7 +54,9 @@ The card (`schema_version: agent-sdk-eval-report/1`, methodology
 Wilson 95% CI), token/retry efficiency, rollback fidelity, gateway overhead
 (latency bands), burst reliability, three recovery-turn dimensions from the
 contract-vs-generic A/B (recovery completion with Wilson CI, intent
-preservation, turn cost), and three safety-contract scenarios
+preservation, turn cost), a `heal_signal_fidelity` dimension verifying
+`self_healed_count` precision/recall against scripted ground truth, and
+three safety-contract scenarios
 (irreversibility declaration, partial recovery, external-side-effect
 flagging) — plus a `NOT_RUN` `partner_workflow_coverage` dimension until
 partner-supplied or blind suites are provided via

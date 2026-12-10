@@ -811,3 +811,197 @@ def run_recovery_turn_eval() -> RecoveryTurnEvalResult:
         generic_all_recovered=all(r.generic_recovered for r in results),
         generic_intent_violations=sum(1 for r in results if not r.generic_preserved_intent),
     )
+
+
+# ---------------------------------------------------------------------------
+# MOAT-P3 heal-signal detection eval — measures whether agent_sdk_self_healed
+# actually detects recovery: scripted ground-truth scenarios over the real HTTP
+# pipeline asserting expected self_healed_count deltas per org. Reports
+# precision (no phantom heals) and recall (no missed heals) — honest detection
+# evidence, not assumed counters.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class HealScenarioResult:
+    scenario_id: str
+    expected_heals: int
+    observed_heals: int
+    correct: bool
+
+
+@dataclass(slots=True)
+class HealDetectionEvalResult:
+    scenarios: list[HealScenarioResult]
+    expected_total: int
+    observed_total: int
+    true_positives: int
+    false_positives: int
+    false_negatives: int
+    precision: float
+    recall: float
+    all_correct: bool
+
+
+def _build_heal_eval_app() -> tuple[FastAPI, AgentNativeSDK, TestClient]:
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="HealDetectionEval")
+
+    @app.post("/heal/mutate")
+    @agent_action(
+        name="heal_mutate",
+        description="Enum-constrained mutation for heal detection.",
+        example_payload={"tier": "pro", "record_id": "r_heal"},
+    )
+    async def heal_mutate(body: _EnumBody) -> dict[str, Any]:
+        return {"ok": True, "record_id": body.record_id}
+
+    @app.post("/heal/other")
+    @agent_action(
+        name="heal_other",
+        description="Second action for cross-action correlation checks.",
+        example_payload={"tier": "pro", "record_id": "r_other"},
+    )
+    async def heal_other(body: _EnumBody) -> dict[str, Any]:
+        return {"ok": True, "record_id": body.record_id}
+
+    sdk.mount(app)
+    return app, sdk, TestClient(app)
+
+
+_GOOD_BODY = {"tier": "pro", "record_id": "r_ok"}
+_BAD_BODY = {"tier": "platinum", "record_id": "r_bad"}
+
+_TRACE_A = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+_TRACE_B = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+
+def _heal_post(
+    client: TestClient,
+    path: str,
+    *,
+    org: str,
+    bad: bool = False,
+    tx: str | None = None,
+    trace: str | None = None,
+    dry_run: bool = False,
+) -> Any:
+    headers = {"X-Org-Id": org}
+    if tx is not None:
+        headers["X-Agent-Transaction-Id"] = tx
+    if trace is not None:
+        headers["traceparent"] = trace
+    if dry_run:
+        headers["X-Dry-Run"] = "true"
+    resp = client.post(path, json=_BAD_BODY if bad else _GOOD_BODY, headers=headers)
+    assert resp.status_code == (422 if bad else 200), resp.text
+    return resp
+
+
+def _hs_same_tx_retry(client: TestClient, org: str) -> None:
+    _heal_post(client, "/heal/mutate", org=org, bad=True, tx="t_retry")
+    _heal_post(client, "/heal/mutate", org=org, tx="t_retry")
+
+
+def _hs_same_trace_retry(client: TestClient, org: str) -> None:
+    _heal_post(client, "/heal/mutate", org=org, bad=True, trace=_TRACE_A)
+    _heal_post(client, "/heal/mutate", org=org, trace=_TRACE_A)
+
+
+def _hs_cross_trace_no_tx(client: TestClient, org: str) -> None:
+    # Two unrelated traces, no declared correlation — must NOT count as a heal.
+    _heal_post(client, "/heal/mutate", org=org, bad=True, trace=_TRACE_A)
+    _heal_post(client, "/heal/mutate", org=org, trace=_TRACE_B)
+
+
+def _hs_untagged_no_tx(client: TestClient, org: str) -> None:
+    # No correlation headers at all — fresh trace ids per request; no heal.
+    _heal_post(client, "/heal/mutate", org=org, bad=True)
+    _heal_post(client, "/heal/mutate", org=org)
+
+
+def _hs_clean_2xx(client: TestClient, org: str) -> None:
+    _heal_post(client, "/heal/mutate", org=org, tx="t_clean")
+
+
+def _hs_unretried_4xx(client: TestClient, org: str) -> None:
+    _heal_post(client, "/heal/mutate", org=org, bad=True, tx="t_unretried")
+
+
+def _hs_cross_action(client: TestClient, org: str) -> None:
+    _heal_post(client, "/heal/mutate", org=org, bad=True, tx="t_xaction")
+    _heal_post(client, "/heal/other", org=org, tx="t_xaction")
+
+
+def _hs_cross_org(client: TestClient, org: str) -> None:
+    _heal_post(client, "/heal/mutate", org=org, bad=True, tx="t_xorg")
+    _heal_post(client, "/heal/mutate", org=f"{org}_other", tx="t_xorg")
+
+
+def _hs_dry_run_then_live(client: TestClient, org: str) -> None:
+    # A failed dry-run preview followed by a clean commit IS a prevented
+    # failure — counted as a heal by design.
+    _heal_post(client, "/heal/mutate", org=org, bad=True, tx="t_dry", dry_run=True)
+    _heal_post(client, "/heal/mutate", org=org, tx="t_dry")
+
+
+def _hs_no_double_count(client: TestClient, org: str) -> None:
+    _heal_post(client, "/heal/mutate", org=org, bad=True, tx="t_once")
+    _heal_post(client, "/heal/mutate", org=org, tx="t_once")
+    _heal_post(client, "/heal/mutate", org=org, tx="t_once")
+
+
+_HEAL_SCENARIOS: dict[str, tuple[Any, int]] = {
+    "same_tx_retry": (_hs_same_tx_retry, 1),
+    "same_trace_retry": (_hs_same_trace_retry, 1),
+    "cross_trace_no_tx": (_hs_cross_trace_no_tx, 0),
+    "untagged_no_tx": (_hs_untagged_no_tx, 0),
+    "clean_2xx_only": (_hs_clean_2xx, 0),
+    "unretried_4xx": (_hs_unretried_4xx, 0),
+    "cross_action": (_hs_cross_action, 0),
+    "cross_org": (_hs_cross_org, 0),
+    "dry_run_then_live": (_hs_dry_run_then_live, 1),
+    "no_double_count": (_hs_no_double_count, 1),
+}
+
+
+def run_heal_detection_eval() -> HealDetectionEvalResult:
+    """Measure precision/recall of the self-healed counter against ground truth.
+
+    Each scenario drives real HTTP traffic through the governed SDK path under
+    its own org, then compares the reported ``self_healed_count`` against the
+    declared expected value — true positives, false positives, and false
+    negatives are measured, never assumed.
+    """
+    _app, sdk, client = _build_heal_eval_app()
+    results: list[HealScenarioResult] = []
+    for scenario_id, (runner, expected) in _HEAL_SCENARIOS.items():
+        org = f"healeval_{scenario_id}"
+        runner(client, org)
+        diag = sdk.telemetry.get_diagnostics(org)
+        observed = diag.self_healed_count
+        results.append(
+            HealScenarioResult(
+                scenario_id=scenario_id,
+                expected_heals=expected,
+                observed_heals=observed,
+                correct=observed == expected,
+            )
+        )
+
+    tp = sum(min(r.expected_heals, r.observed_heals) for r in results)
+    fp = sum(max(0, r.observed_heals - r.expected_heals) for r in results)
+    fn = sum(max(0, r.expected_heals - r.observed_heals) for r in results)
+    precision = tp / (tp + fp) if (tp + fp) else 1.0
+    recall = tp / (tp + fn) if (tp + fn) else 1.0
+    return HealDetectionEvalResult(
+        scenarios=results,
+        expected_total=sum(r.expected_heals for r in results),
+        observed_total=sum(r.observed_heals for r in results),
+        true_positives=tp,
+        false_positives=fp,
+        false_negatives=fn,
+        precision=round(precision, 4),
+        recall=round(recall, 4),
+        all_correct=all(r.correct for r in results),
+    )

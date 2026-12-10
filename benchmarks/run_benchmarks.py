@@ -17,7 +17,11 @@ from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_native_sdk import AgentNativeSDK, InMemoryIdempotencyStore, agent_action
-from agent_native_sdk.eval_harness import run_crm_10_task_benchmark, run_recovery_turn_eval
+from agent_native_sdk.eval_harness import (
+    run_crm_10_task_benchmark,
+    run_heal_detection_eval,
+    run_recovery_turn_eval,
+)
 
 
 class BenchPayload(BaseModel):
@@ -77,6 +81,14 @@ class FullBenchmarkReport:
     recovery_generic_recovered: int
     recovery_contract_intent_violations: int
     recovery_turn_reduction_pct: float | None
+    heal_scenario_total: int
+    heal_expected_total: int
+    heal_observed_total: int
+    heal_false_positives: int
+    heal_false_negatives: int
+    heal_precision: float
+    heal_recall: float
+    heal_all_correct: bool
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -286,6 +298,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     sqlite_dist = latencies[2]
     mem_dist = latencies[3]
     recovery = run_recovery_turn_eval()
+    heal = run_heal_detection_eval()
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -317,6 +330,14 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
             1 for s in recovery.scenarios if not s.contract_preserved_intent
         ),
         recovery_turn_reduction_pct=recovery.turn_reduction_pct,
+        heal_scenario_total=len(heal.scenarios),
+        heal_expected_total=heal.expected_total,
+        heal_observed_total=heal.observed_total,
+        heal_false_positives=heal.false_positives,
+        heal_false_negatives=heal.false_negatives,
+        heal_precision=heal.precision,
+        heal_recall=heal.recall,
+        heal_all_correct=heal.all_correct,
     )
 
 
@@ -360,6 +381,12 @@ def main() -> int:
             f"writes {report.recovery_contract_writes}v{report.recovery_generic_writes} | "
             f"generic_intent_violations={report.recovery_generic_intent_violations}"
         )
+        print(
+            f"  Heal-Detection Eval (self_healed signal): "
+            f"heals {report.heal_observed_total}/{report.heal_expected_total} expected | "
+            f"precision={report.heal_precision:.2f} recall={report.heal_recall:.2f} | "
+            f"fp={report.heal_false_positives} fn={report.heal_false_negatives}"
+        )
 
     if args.check:
         failures: list[str] = []
@@ -383,6 +410,11 @@ def main() -> int:
             failures.append(
                 "recovery_generic_intent_violations < 1 — contract-vs-generic "
                 "correctness delta not demonstrated"
+            )
+        if not report.heal_all_correct:
+            failures.append(
+                "heal-detection eval mismatched ground truth — "
+                f"fp={report.heal_false_positives} fn={report.heal_false_negatives}"
             )
         if failures:
             sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")

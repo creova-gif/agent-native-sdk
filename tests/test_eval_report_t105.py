@@ -49,6 +49,14 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "recovery_generic_recovered": 5,
         "recovery_contract_intent_violations": 0,
         "recovery_turn_reduction_pct": 0.0,
+        "heal_scenario_total": 10,
+        "heal_expected_total": 4,
+        "heal_observed_total": 4,
+        "heal_false_positives": 0,
+        "heal_false_negatives": 0,
+        "heal_precision": 1.0,
+        "heal_recall": 1.0,
+        "heal_all_correct": True,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -226,6 +234,36 @@ class TestRecoveryDimensions:
             report, generated_at=_FIXED_TS, include_safety_scenarios=False
         )
         dim = _dim(card, "recovery_turn_eval")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestHealDimensions:
+    def test_heal_fidelity_present_and_pass(self) -> None:
+        card = build_report_card(
+            _fake_report(), generated_at=_FIXED_TS, include_safety_scenarios=False
+        )
+        dim = _dim(card, "heal_signal_fidelity")
+        assert dim.status == "PASS"
+        assert "precision=1.00" in dim.measured
+        assert "4/4 heals" in dim.measured
+
+    def test_heal_fidelity_fails_on_phantom_heal(self) -> None:
+        card = build_report_card(
+            _fake_report(heal_false_positives=1, heal_all_correct=False),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        assert _dim(card, "heal_signal_fidelity").status == "FAIL"
+        assert card.status == "FAIL"
+
+    def test_heal_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(heal_scenario_total=0),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "heal_signal_fidelity")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 

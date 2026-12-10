@@ -54,7 +54,9 @@ _METHODOLOGY = (
     "eval A/Bs a contract-aware scripted agent (fix/hint/retryable/"
     "retry_example/field_hints) against a generic status+code+message agent "
     "across induced rejections on the real pipeline, scoring recovery "
-    "completion, intent preservation, and turn cost. Safety scenarios "
+    "completion, intent preservation, and turn cost. The heal-detection eval "
+    "verifies self_healed_count precision/recall against scripted ground "
+    "truth. Safety scenarios "
     "score irreversibility declaration, partial-recovery reporting, and the "
     "external-side-effect contract on a deterministic in-process app. "
     "Published values are quantized bands plus Wilson 95% score intervals for "
@@ -353,6 +355,49 @@ def _recovery_dimensions(report: Any) -> list[EvalDimension]:
     return dims
 
 
+def _heal_dimensions(report: Any) -> list[EvalDimension]:
+    """Score the self-heal detection eval — precision/recall of the
+    ``self_healed_count`` signal against scripted ground truth."""
+    total = int(_get(report, "heal_scenario_total", 0) or 0)
+    if not total:
+        return [
+            EvalDimension(
+                name="heal_signal_fidelity",
+                status="NOT_RUN",
+                threshold="heal-detection eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no heal-detection fields; "
+                    "run_heal_detection_eval() was not part of this run."
+                ),
+            )
+        ]
+    fp = int(_get(report, "heal_false_positives", 0) or 0)
+    fn = int(_get(report, "heal_false_negatives", 0) or 0)
+    precision = float(_get(report, "heal_precision", 0.0))
+    recall = float(_get(report, "heal_recall", 0.0))
+    expected = int(_get(report, "heal_expected_total", 0) or 0)
+    observed = int(_get(report, "heal_observed_total", 0) or 0)
+    ok = fp == 0 and fn == 0
+    return [
+        EvalDimension(
+            name="heal_signal_fidelity",
+            status="PASS" if ok else "FAIL",
+            threshold="0 false positives, 0 false negatives",
+            measured=(
+                f"precision={precision:.2f} recall={recall:.2f} "
+                f"({observed}/{expected} heals, {total} scenarios)"
+            ),
+            detail=(
+                "self_healed_count verified against scripted ground truth: "
+                "heals only counted on observed 4xx->2xx under a declared "
+                "transaction id or propagated traceparent; unrelated traces "
+                "and untagged traffic cannot phantom-heal."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -545,6 +590,7 @@ def build_report_card(
     """
     dims = _benchmark_dimensions(benchmark)
     dims.extend(_recovery_dimensions(benchmark))
+    dims.extend(_heal_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())
     if extra_dimensions:

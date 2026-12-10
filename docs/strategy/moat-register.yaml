@@ -89,18 +89,30 @@ moats:
     capabilities: [traceparent-extraction, self-heal-counters, prometheus-0.0.4,
       per-org-diagnostics, reversibility-coverage-by-class]
     implementation_status: shipped
-    maturity: M2
-    code_locations: [src/agent_native_sdk/telemetry.py, src/agent_native_sdk/sdk.py]
-    evaluation: tests/test_gateway_v2.py telemetry suite
-    benchmark_baseline: n/a (correctness signal, not perf)
-    acceptance_threshold: self_healed_count increments only on observed 4xx->2xx same-trace
-    latest_verified_result: diagnostics golden updated T0.5/T0.7, suite green;
-      T8 adds agent_egress_* metrics + diagnostics depth
-    evidence: [tests/test_gateway_v2.py, src/agent_native_sdk/telemetry.py,
-      src/agent_native_sdk/routes/endpoints.py]
+    maturity: M3
+    code_locations: [src/agent_native_sdk/telemetry.py, src/agent_native_sdk/sdk.py,
+      src/agent_native_sdk/eval_harness.py]
+    evaluation: tests/test_gateway_v2.py telemetry suite + run_heal_detection_eval
+      — 10-scenario ground-truth matrix measuring precision/recall of the
+      self-heal signal on the real HTTP pipeline
+    benchmark_baseline: run_benchmarks.py heal_* fields — precision=1.00
+      recall=1.00 across 10 scenarios (4 expected heals detected, 6
+      phantom-heal scenarios correctly silent)
+    acceptance_threshold: self_healed_count increments only on observed 4xx->2xx
+      under a declared transaction id or propagated traceparent; corr_key fixed
+      2026-12-10 — untagged traffic previously correlated via empty-string tx
+      and could phantom-heal across unrelated traces
+    latest_verified_result: heal-detection eval landed — precision=1.00,
+      recall=1.00, fp=0 fn=0; corr_key now (org, tx-or-trace, action);
+      heal_signal_fidelity dim on EvalReportCard
+    evidence: [tests/test_gateway_v2.py, tests/test_heal_eval.py,
+      src/agent_native_sdk/telemetry.py, src/agent_native_sdk/eval_harness.py,
+      src/agent_native_sdk/routes/endpoints.py, benchmarks/run_benchmarks.py]
     risks:
       - coverage-by-class is registered-action counts, not per-rollback outcomes yet
       - "replication challenge: thinnest moat — 1-2wk reproduction estimate"
+      - heal detection requires client correlation (tx id or traceparent);
+        untagged retries are honestly invisible to the signal
     next_milestone: T11b plane-side heal analytics consumes egress stream (demand-gated TD-2a)
 
   - id: MOAT-B1
