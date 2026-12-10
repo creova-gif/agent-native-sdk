@@ -49,13 +49,19 @@ PYTHONPATH=src:. python -m agent_native_sdk.eval_report \
     --iterations 200 --html eval-card.html --json eval-card.json --check
 ```
 
-The card (`schema_version: agent-sdk-eval-report/1`) scores quantized
-dimensions — task completion (with Wilson 95% CI), token/retry efficiency,
-rollback fidelity, gateway overhead (latency bands), burst reliability, and
-three safety-contract scenarios (irreversibility declaration, partial
-recovery, external-side-effect flagging) — plus a `NOT_RUN`
-`partner_workflow_coverage` dimension until partner-supplied or blind
-suites are provided via `build_report_card(..., workflow_suites=[...])`.
+The card (`schema_version: agent-sdk-eval-report/1`, methodology
+`partner-eval-v2`) scores quantized dimensions — task completion (with
+Wilson 95% CI), token/retry efficiency, rollback fidelity, gateway overhead
+(latency bands), burst reliability, three recovery-turn dimensions from the
+contract-vs-generic A/B (recovery completion with Wilson CI, intent
+preservation, turn cost), and three safety-contract scenarios
+(irreversibility declaration, partial recovery, external-side-effect
+flagging) — plus a `NOT_RUN` `partner_workflow_coverage` dimension until
+partner-supplied or blind suites are provided via
+`build_report_card(..., workflow_suites=[...])`. The recovery dimensions
+report honest framing: request counts are parity-vs-baseline, never a
+claimed speedup; the measured contract advantage is recovery completion and
+dedup/intent preservation.
 Programmatic use:
 
 ```python

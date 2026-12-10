@@ -64,15 +64,20 @@ moats:
       ≥1 generic intent violation demonstrated
     latest_verified_result: recovery-turn eval landed — measured contract
       6/6 recovered vs generic 5/6, generic duplicate-write on PAYLOAD_MISMATCH,
-      intent violation on IN_FLIGHT; 6 eval tests green
+      intent violation on IN_FLIGHT; 6 eval tests green; recovery dimensions
+      now folded into EvalReportCard (recovery_completion / intent_preservation
+      / turn_cost, methodology partner-eval-v2)
     evidence: [tests/test_error_contract_t05.py, tests/test_recovery_eval.py,
-      src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
+      tests/test_eval_report_t105.py, src/agent_native_sdk/eval_harness.py,
+      src/agent_native_sdk/eval_report.py, benchmarks/run_benchmarks.py,
       commit 800da1c]
     risks:
       - turn-count parity measured — moat is recovery correctness + semantics,
         not raw turns; report honestly, do not overclaim a turn reduction
       - "replication challenge: schema copyable in ~1h — moat is the measured recovery-correctness claim, not the wire format"
-    next_milestone: fold recovery dimensions into EvalReportCard output;
+    next_milestone: partner-run recovery eval on real LLM agents (not scripted
+      policies) when a design partner exists — scripted numbers are honest but
+      not agent-behavioral evidence
       partner-eval publication
 
   - id: MOAT-P3

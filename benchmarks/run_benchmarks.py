@@ -72,6 +72,11 @@ class FullBenchmarkReport:
     recovery_contract_all_recovered: bool
     recovery_generic_all_recovered: bool
     recovery_generic_intent_violations: int
+    recovery_scenario_total: int
+    recovery_contract_recovered: int
+    recovery_generic_recovered: int
+    recovery_contract_intent_violations: int
+    recovery_turn_reduction_pct: float | None
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -305,6 +310,13 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         recovery_contract_all_recovered=recovery.contract_all_recovered,
         recovery_generic_all_recovered=recovery.generic_all_recovered,
         recovery_generic_intent_violations=recovery.generic_intent_violations,
+        recovery_scenario_total=len(recovery.scenarios),
+        recovery_contract_recovered=sum(1 for s in recovery.scenarios if s.contract_recovered),
+        recovery_generic_recovered=sum(1 for s in recovery.scenarios if s.generic_recovered),
+        recovery_contract_intent_violations=sum(
+            1 for s in recovery.scenarios if not s.contract_preserved_intent
+        ),
+        recovery_turn_reduction_pct=recovery.turn_reduction_pct,
     )
 
 
@@ -343,7 +355,7 @@ def main() -> int:
         )
         print(
             f"  Recovery-Turn Eval (contract vs generic): "
-            f"recovered {int(report.recovery_contract_all_recovered)}/{int(report.recovery_generic_all_recovered)} all | "
+            f"recovered {report.recovery_contract_recovered}/{report.recovery_scenario_total}v{report.recovery_generic_recovered} | "
             f"requests {report.recovery_contract_requests}v{report.recovery_generic_requests} | "
             f"writes {report.recovery_contract_writes}v{report.recovery_generic_writes} | "
             f"generic_intent_violations={report.recovery_generic_intent_violations}"

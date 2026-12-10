@@ -37,6 +37,18 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
             unique_executions=20,
             throughput_rps=1234.5,
         ),
+        "recovery_contract_requests": 16,
+        "recovery_generic_requests": 16,
+        "recovery_contract_writes": 7,
+        "recovery_generic_writes": 7,
+        "recovery_contract_all_recovered": True,
+        "recovery_generic_all_recovered": False,
+        "recovery_generic_intent_violations": 1,
+        "recovery_scenario_total": 6,
+        "recovery_contract_recovered": 6,
+        "recovery_generic_recovered": 5,
+        "recovery_contract_intent_violations": 0,
+        "recovery_turn_reduction_pct": 0.0,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -163,6 +175,58 @@ class TestWorkflowProvenance:
         dim = _dim(card, "partner_workflow_coverage")
         assert dim.status == "NOT_RUN"
         # NOT_RUN must not drag the verdict down.
+        assert card.status == "PASS"
+
+
+class TestRecoveryDimensions:
+    def test_recovery_dimensions_present_and_pass(self) -> None:
+        card = build_report_card(
+            _fake_report(), generated_at=_FIXED_TS, include_safety_scenarios=False
+        )
+        names = {d.name for d in card.dimensions}
+        assert {
+            "recovery_completion",
+            "recovery_intent_preservation",
+            "recovery_turn_cost",
+        } <= names
+        for name in ("recovery_completion", "recovery_intent_preservation", "recovery_turn_cost"):
+            assert _dim(card, name).status == "PASS"
+        completion = _dim(card, "recovery_completion")
+        assert completion.measured == "6/6 (generic 5/6)"
+        assert completion.ci is not None and "wilson95" in completion.ci
+
+    def test_recovery_completion_fails_when_contract_misses(self) -> None:
+        card = build_report_card(
+            _fake_report(recovery_contract_recovered=5),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        assert _dim(card, "recovery_completion").status == "FAIL"
+        assert card.status == "FAIL"
+
+    def test_intent_preservation_fails_on_contract_violation(self) -> None:
+        card = build_report_card(
+            _fake_report(recovery_contract_intent_violations=1),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        assert _dim(card, "recovery_intent_preservation").status == "FAIL"
+
+    def test_turn_cost_fails_when_contract_is_slower(self) -> None:
+        card = build_report_card(
+            _fake_report(recovery_contract_requests=20),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        assert _dim(card, "recovery_turn_cost").status == "FAIL"
+
+    def test_recovery_not_run_when_fields_absent(self) -> None:
+        report = _fake_report(recovery_scenario_total=0)
+        card = build_report_card(
+            report, generated_at=_FIXED_TS, include_safety_scenarios=False
+        )
+        dim = _dim(card, "recovery_turn_eval")
+        assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 
 
