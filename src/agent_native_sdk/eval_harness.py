@@ -3,7 +3,10 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -1535,4 +1538,206 @@ def run_redaction_eval(work_dir: Path | None = None) -> RedactionEvalResult:
         clean_surfaces=sum(1 for r in results if not r.leaked_values),
         leaks_total=len(leaks),
         all_clean=all(r.correct for r in results),
+    )
+
+
+# ---------------------------------------------------------------------------
+# MOAT-D1 self-host posture eval — measures the counter-positioning claim:
+# the SDK adds ZERO third-party dependencies beyond what a FastAPI host
+# already runs, opens no network sockets at import (offline-capable), keeps
+# cold-import cost low, and exposes the reversibility wire contract
+# machine-discoverably via GET /mcp/tools.json (not doc-only).
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class SelfHostProbeResult:
+    probe: str
+    observed: str
+    correct: bool
+
+
+@dataclass(slots=True)
+class SelfHostEvalResult:
+    probes: list[SelfHostProbeResult]
+    added_third_party_modules: list[str]
+    socket_connect_attempts: int
+    declared_deps_import_ms: float
+    sdk_incremental_import_ms: float
+    tools_checked: int
+    wire_fields_missing: int
+    all_correct: bool
+
+
+_SELFHOST_PROBE_SCRIPT = r'''
+import json
+import socket
+import sys
+import time
+
+_connect_calls: list[str] = []
+_real_connect = socket.socket.connect
+_real_create_connection = socket.create_connection
+
+
+def _spy_connect(self, address):  # type: ignore[no-untyped-def]
+    _connect_calls.append(str(address))
+    return _real_connect(self, address)
+
+
+def _spy_create_connection(address, *args, **kwargs):  # type: ignore[no-untyped-def]
+    _connect_calls.append(str(address))
+    return _real_create_connection(address, *args, **kwargs)
+
+
+socket.socket.connect = _spy_connect
+socket.create_connection = _spy_create_connection
+
+stdlib = set(sys.stdlib_module_names)
+
+t0 = time.perf_counter()
+import fastapi  # noqa: F401
+import httpx  # noqa: F401
+import pydantic  # noqa: F401
+t1 = time.perf_counter()
+declared_tops = {name.split(".")[0] for name in sys.modules}
+
+t2 = time.perf_counter()
+import agent_native_sdk  # noqa: F401
+t3 = time.perf_counter()
+
+added = []
+for name, mod in sys.modules.items():
+    top = name.split(".")[0]
+    if top in declared_tops or top == "agent_native_sdk" or top in stdlib or top in added:
+        continue
+    file = getattr(mod, "__file__", None) or ""
+    if "site-packages" in file or "dist-packages" in file:
+        added.append(top)
+
+pre_import_calls = len(_connect_calls)
+
+import agent_native_sdk.jwks  # noqa: F401
+import agent_native_sdk.manifest  # noqa: F401
+import agent_native_sdk.sdk  # noqa: F401
+import agent_native_sdk.store  # noqa: F401
+import agent_native_sdk.telemetry  # noqa: F401
+
+print(json.dumps({
+    "declared_import_ms": (t1 - t0) * 1000.0,
+    "sdk_import_ms": (t3 - t2) * 1000.0,
+    "added_modules": sorted(added),
+    "socket_attempts": len(_connect_calls),
+    "pre_import_calls": pre_import_calls,
+}))
+'''
+
+_COLD_IMPORT_MAX_MS = 800.0
+_COLD_IMPORT_RUNS = 3
+_WIRE_FIELDS = ("reversibility", "rollbackConfidence", "externalSideEffect", "annotations")
+
+
+def _run_selfhost_subprocess(src_root: str) -> dict[str, Any]:
+    env = {**os.environ, "PYTHONPATH": src_root}
+    out = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", _SELFHOST_PROBE_SCRIPT],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=True,
+    )
+    result: dict[str, Any] = json.loads(out.stdout.strip().splitlines()[-1])
+    return result
+
+
+def run_selfhost_eval() -> SelfHostEvalResult:
+    """Measure the self-host/zero-added-dependency posture claims.
+
+    A subprocess probe imports the declared host deps (fastapi/httpx/pydantic),
+    snapshots ``sys.modules``, imports ``agent_native_sdk``, and reports the
+    third-party delta, socket-connect attempts, and incremental import cost
+    (median of 3 cold subprocess runs). A second probe verifies the
+    reversibility wire contract is machine-discoverable on
+    ``GET /mcp/tools.json``.
+    """
+    import agent_native_sdk as _sdk_pkg
+
+    src_root = str(Path(_sdk_pkg.__file__).resolve().parent.parent)
+    runs = [_run_selfhost_subprocess(src_root) for _ in range(_COLD_IMPORT_RUNS)]
+    added_modules: list[str] = sorted({m for r in runs for m in r["added_modules"]})
+    socket_attempts = max(r["socket_attempts"] for r in runs)
+    sdk_import_ms = sorted(r["sdk_import_ms"] for r in runs)[_COLD_IMPORT_RUNS // 2]
+    declared_import_ms = sorted(r["declared_import_ms"] for r in runs)[_COLD_IMPORT_RUNS // 2]
+
+    probes: list[SelfHostProbeResult] = []
+    probes.append(
+        SelfHostProbeResult(
+            probe="zero_added_deps",
+            observed=f"added third-party modules: {added_modules}",
+            correct=len(added_modules) == 0,
+        )
+    )
+    probes.append(
+        SelfHostProbeResult(
+            probe="import_socket_silence",
+            observed=f"socket connect attempts during import: {socket_attempts}",
+            correct=socket_attempts == 0,
+        )
+    )
+    probes.append(
+        SelfHostProbeResult(
+            probe="cold_import_cost",
+            observed=(
+                f"sdk +{sdk_import_ms:.1f}ms (median of {_COLD_IMPORT_RUNS}) over "
+                f"declared deps ({declared_import_ms:.1f}ms)"
+            ),
+            correct=sdk_import_ms < _COLD_IMPORT_MAX_MS,
+        )
+    )
+
+    # Wire contract: every advertised tool exposes the reversibility schema.
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="SelfHostEval")
+
+    @app.post("/probe/op")
+    @agent_action(
+        name="probe_op",
+        description="Probe action carrying the reversibility wire contract.",
+        destructive=True,
+        snapshot_fn=lambda p: {"prior": dict(p)},
+        rollback_fn=lambda _p, _s, _r: {"rolled_back": True},
+        example_payload={"record_id": "r"},
+    )
+    async def probe_op(body: _SecretsBody) -> dict[str, Any]:
+        return {"ok": True}
+
+    sdk.mount(app)
+    client = TestClient(app)
+    manifest = client.get("/mcp/tools.json", headers={"X-Org-Id": "probe_org"})
+    sdk.close()
+    assert manifest.status_code == 200, manifest.text
+    tools = manifest.json().get("tools", [])
+    missing = 0
+    for tool in tools:
+        for field_name in _WIRE_FIELDS:
+            if field_name not in tool:
+                missing += 1
+    probes.append(
+        SelfHostProbeResult(
+            probe="reversibility_wire_contract",
+            observed=f"{len(tools)} tools, {missing} missing wire fields",
+            correct=len(tools) > 0 and missing == 0,
+        )
+    )
+
+    return SelfHostEvalResult(
+        probes=probes,
+        added_third_party_modules=added_modules,
+        socket_connect_attempts=socket_attempts,
+        declared_deps_import_ms=declared_import_ms,
+        sdk_incremental_import_ms=sdk_import_ms,
+        tools_checked=len(tools),
+        wire_fields_missing=missing,
+        all_correct=all(p.correct for p in probes),
     )

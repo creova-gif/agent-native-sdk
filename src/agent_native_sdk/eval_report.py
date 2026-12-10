@@ -485,6 +485,55 @@ def _redaction_dimensions(report: Any) -> list[EvalDimension]:
     ]
 
 
+def _selfhost_dimensions(report: Any) -> list[EvalDimension]:
+    """Score the self-host posture eval — zero added third-party modules,
+    zero socket attempts at import, bounded cold-import cost, and the
+    reversibility wire contract machine-discoverable on tools.json."""
+    tools = int(_get(report, "selfhost_tools_checked", -1))
+    if tools < 0:
+        return [
+            EvalDimension(
+                name="selfhost_posture",
+                status="NOT_RUN",
+                threshold="self-host eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no self-host fields; "
+                    "run_selfhost_eval() was not part of this run."
+                ),
+            )
+        ]
+    added = int(_get(report, "selfhost_added_modules", 0) or 0)
+    sockets = int(_get(report, "selfhost_socket_attempts", 0) or 0)
+    cold_ms = float(_get(report, "selfhost_cold_import_ms", 0.0) or 0.0)
+    missing = int(_get(report, "selfhost_wire_fields_missing", 0) or 0)
+    ok = bool(_get(report, "selfhost_all_correct", False))
+    return [
+        EvalDimension(
+            name="selfhost_posture",
+            status="PASS" if ok else "FAIL",
+            threshold=(
+                "0 added third-party modules, 0 import socket attempts, "
+                "cold-import <800ms over declared deps, wire contract complete"
+            ),
+            measured=(
+                f"{added} added modules, {sockets} socket attempts, "
+                f"+{cold_ms:.1f}ms import, {tools} tools w/ wire contract"
+            ),
+            detail=(
+                "Subprocess probe: sys.modules top-level delta after "
+                "importing declared deps (fastapi/httpx/pydantic) vs after "
+                "import agent_native_sdk — the 'zero-added-dependency' claim "
+                "is that nothing beyond the host's existing stack is pulled. "
+                "Socket connects are spied during import (offline posture). "
+                "Cold-import is median-of-3 subprocess runs; the bound is a "
+                "regression guard, not a perf claim. tools.json reversibility "
+                "schema fields are asserted machine-discoverable."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -680,6 +729,7 @@ def build_report_card(
     dims.extend(_heal_dimensions(benchmark))
     dims.extend(_audit_dimensions(benchmark))
     dims.extend(_redaction_dimensions(benchmark))
+    dims.extend(_selfhost_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())
     if extra_dimensions:

@@ -23,6 +23,7 @@ from agent_native_sdk.eval_harness import (
     run_heal_detection_eval,
     run_recovery_turn_eval,
     run_redaction_eval,
+    run_selfhost_eval,
 )
 
 
@@ -103,6 +104,12 @@ class FullBenchmarkReport:
     redact_clean_surfaces: int
     redact_leaks_total: int
     redact_all_clean: bool
+    selfhost_added_modules: int
+    selfhost_socket_attempts: int
+    selfhost_cold_import_ms: float
+    selfhost_tools_checked: int
+    selfhost_wire_fields_missing: int
+    selfhost_all_correct: bool
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -315,6 +322,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     heal = run_heal_detection_eval()
     audit = run_audit_integrity_eval()
     redact = run_redaction_eval()
+    selfhost = run_selfhost_eval()
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -366,6 +374,12 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         redact_clean_surfaces=redact.clean_surfaces,
         redact_leaks_total=redact.leaks_total,
         redact_all_clean=redact.all_clean,
+        selfhost_added_modules=len(selfhost.added_third_party_modules),
+        selfhost_socket_attempts=selfhost.socket_connect_attempts,
+        selfhost_cold_import_ms=selfhost.sdk_incremental_import_ms,
+        selfhost_tools_checked=selfhost.tools_checked,
+        selfhost_wire_fields_missing=selfhost.wire_fields_missing,
+        selfhost_all_correct=selfhost.all_correct,
     )
 
 
@@ -427,6 +441,14 @@ def main() -> int:
             f"clean {report.redact_clean_surfaces}/{report.redact_surfaces_checked} surfaces | "
             f"leaked_values={report.redact_leaks_total}"
         )
+        print(
+            f"  Self-Host Eval (zero-dep posture):      "
+            f"added_modules={report.selfhost_added_modules} | "
+            f"socket_attempts={report.selfhost_socket_attempts} | "
+            f"cold_import=+{report.selfhost_cold_import_ms:.1f}ms | "
+            f"wire_tools={report.selfhost_tools_checked} "
+            f"(missing_fields={report.selfhost_wire_fields_missing})"
+        )
 
     if args.check:
         failures: list[str] = []
@@ -468,6 +490,14 @@ def main() -> int:
                 "redaction eval leaked secrets — "
                 f"leaked_values={report.redact_leaks_total} "
                 f"clean {report.redact_clean_surfaces}/{report.redact_surfaces_checked} surfaces"
+            )
+        if not report.selfhost_all_correct:
+            failures.append(
+                "self-host posture eval failed — "
+                f"added_modules={report.selfhost_added_modules} "
+                f"socket_attempts={report.selfhost_socket_attempts} "
+                f"cold_import={report.selfhost_cold_import_ms:.1f}ms "
+                f"wire_fields_missing={report.selfhost_wire_fields_missing}"
             )
         if failures:
             sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")

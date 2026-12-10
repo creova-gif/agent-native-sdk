@@ -69,6 +69,12 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "redact_clean_surfaces": 13,
         "redact_leaks_total": 0,
         "redact_all_clean": True,
+        "selfhost_added_modules": 0,
+        "selfhost_socket_attempts": 0,
+        "selfhost_cold_import_ms": 120.5,
+        "selfhost_tools_checked": 1,
+        "selfhost_wire_fields_missing": 0,
+        "selfhost_all_correct": True,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -343,6 +349,36 @@ class TestRedactionDimensions:
             include_safety_scenarios=False,
         )
         dim = _dim(card, "secret_redaction_coverage")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestSelfHostDimensions:
+    def test_selfhost_dim_present_and_pass(self) -> None:
+        card = build_report_card(_fake_report(), generated_at=_FIXED_TS)
+        dim = _dim(card, "selfhost_posture")
+        assert dim.status == "PASS"
+        assert "0 added modules" in dim.measured
+
+    def test_selfhost_fails_on_added_deps(self) -> None:
+        card = build_report_card(
+            _fake_report(
+                selfhost_added_modules=1,
+                selfhost_all_correct=False,
+            ),
+            generated_at=_FIXED_TS,
+        )
+        dim = _dim(card, "selfhost_posture")
+        assert dim.status == "FAIL"
+        assert "1 added modules" in dim.measured
+
+    def test_selfhost_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(selfhost_tools_checked=-1),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "selfhost_posture")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 

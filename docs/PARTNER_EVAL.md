@@ -60,7 +60,10 @@ preservation, turn cost), a `heal_signal_fidelity` dimension verifying
 catches tampered/mispaired artifacts and survives store restart, a
 `secret_redaction_coverage` dimension scanning 13 SDK-owned egress surfaces
 (records, previews, error bodies, rollback results, audit export JSONL,
-telemetry, metrics, diagnostics) for leaked secret values, and
+telemetry, metrics, diagnostics) for leaked secret values, a
+`selfhost_posture` dimension verifying zero added third-party modules,
+zero import-time socket attempts, bounded cold-import cost, and
+machine-discoverable reversibility wire fields on `tools.json`, and
 three safety-contract scenarios
 (irreversibility declaration, partial recovery, external-side-effect
 flagging) — plus a `NOT_RUN` `partner_workflow_coverage` dimension until

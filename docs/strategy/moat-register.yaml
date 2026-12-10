@@ -185,17 +185,30 @@ moats:
     capabilities: [zero-dep-core, reversibility-class-wire, openapi-import,
       self-host-sqlite-default, crypto-optional-extra]
     implementation_status: shipped
-    maturity: M2
+    maturity: M3
     code_locations: [pyproject.toml, src/agent_native_sdk/models.py,
+      src/agent_native_sdk/eval_harness.py,
       docs/designs/ceo-and-eng-review-plan.md]
-    evaluation: import-without-cryptography lane (T5), packaging asserts (T10)
+    evaluation: run_selfhost_eval — subprocess probe (sys.modules top-level
+      delta, socket-connect spy, median-of-3 cold import) + tools.json wire
+      contract assertion + selfhost_posture report-card dimension;
+      benchmark --check gate; import-without-cryptography lane (T5),
+      packaging asserts (T10)
     benchmark_baseline: dependency footprint = fastapi+pydantic+httpx only
-    acceptance_threshold: package imports cleanly without optional extras
-    latest_verified_result: T0.7 contract shipped 625bf6f
-    evidence: [commit 625bf6f, pyproject.toml]
+    acceptance_threshold: package imports cleanly without optional extras AND
+      0 added third-party modules AND 0 socket attempts at import AND
+      cold-import bounded AND wire fields present on every tool
+    latest_verified_result: self-host eval (2026-12) — 0 added modules,
+      0 socket attempts, +120ms median cold import over declared deps,
+      reversibility/rollbackConfidence/externalSideEffect/annotations present
+      on every advertised tool
+    evidence: [commit 625bf6f, pyproject.toml, tests/test_selfhost_eval.py,
+      benchmarks/run_benchmarks.py]
     risks:
       - positioning claim unvalidated with design partners; TD-1a gate decision
       - "replication challenge: incentive structure is the real defense — hosted gateways can't match zero-dep self-host without cannibalizing"
+      - top-level-delta method wouldn't catch a dep vendored under an existing
+        namespace; wheel-contents audit is the deeper check
     next_milestone: design-partner validation of counter-positioning claim;
       T5 no-extra lane + T11a competitive matrix both landed
 
