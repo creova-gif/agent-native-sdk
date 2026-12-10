@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agent_native_sdk import AgentNativeSDK, InMemoryIdempotencyStore, agent_action
 from agent_native_sdk.eval_harness import (
+    run_audit_integrity_eval,
     run_crm_10_task_benchmark,
     run_heal_detection_eval,
     run_recovery_turn_eval,
@@ -89,6 +90,14 @@ class FullBenchmarkReport:
     heal_precision: float
     heal_recall: float
     heal_all_correct: bool
+    audit_scenario_total: int
+    audit_tampered_total: int
+    audit_detected_total: int
+    audit_false_accepts: int
+    audit_false_rejects: int
+    audit_detection_rate: float
+    audit_restart_persistence: bool
+    audit_all_correct: bool
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -299,6 +308,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     mem_dist = latencies[3]
     recovery = run_recovery_turn_eval()
     heal = run_heal_detection_eval()
+    audit = run_audit_integrity_eval()
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -338,6 +348,14 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         heal_precision=heal.precision,
         heal_recall=heal.recall,
         heal_all_correct=heal.all_correct,
+        audit_scenario_total=len(audit.scenarios),
+        audit_tampered_total=audit.tampered_total,
+        audit_detected_total=audit.detected_total,
+        audit_false_accepts=audit.false_accepts,
+        audit_false_rejects=audit.false_rejects,
+        audit_detection_rate=audit.detection_rate,
+        audit_restart_persistence=audit.restart_persistence,
+        audit_all_correct=audit.all_correct,
     )
 
 
@@ -387,6 +405,13 @@ def main() -> int:
             f"precision={report.heal_precision:.2f} recall={report.heal_recall:.2f} | "
             f"fp={report.heal_false_positives} fn={report.heal_false_negatives}"
         )
+        print(
+            f"  Audit-Integrity Eval (export checksums):  "
+            f"detected {report.audit_detected_total}/{report.audit_tampered_total} tampered | "
+            f"rate={report.audit_detection_rate:.2f} | "
+            f"false_accepts={report.audit_false_accepts} false_rejects={report.audit_false_rejects} | "
+            f"restart_persistence={report.audit_restart_persistence}"
+        )
 
     if args.check:
         failures: list[str] = []
@@ -415,6 +440,13 @@ def main() -> int:
             failures.append(
                 "heal-detection eval mismatched ground truth — "
                 f"fp={report.heal_false_positives} fn={report.heal_false_negatives}"
+            )
+        if not report.audit_all_correct:
+            failures.append(
+                "audit-integrity eval failed — "
+                f"detected {report.audit_detected_total}/{report.audit_tampered_total} "
+                f"false_rejects={report.audit_false_rejects} "
+                f"restart={report.audit_restart_persistence}"
             )
         if failures:
             sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")

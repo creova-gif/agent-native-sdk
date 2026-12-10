@@ -152,19 +152,25 @@ moats:
     capabilities: [redacted-records-console, approvals-store, diagnostics-history,
       rollback-previews, versioned-tool-manifests, audit-export-jsonl-checksums]
     implementation_status: shipped
-    maturity: M2
+    maturity: M3
     code_locations: [src/agent_native_sdk/console.py, src/agent_native_sdk/store.py,
-      src/agent_native_sdk/manifest.py]
-    evaluation: console/records + manifest/export contract tests
-    benchmark_baseline: n/a
+      src/agent_native_sdk/manifest.py, src/agent_native_sdk/eval_harness.py]
+    evaluation: console/records + manifest/export contract tests +
+      run_audit_integrity_eval — 10-scenario matrix covering 8 adversarial tamper
+      variants (byte-flip, truncation, reorder, forged entry, manifest
+      count/entry/field tamper, stale pairing) + clean verify + restart
+      persistence on file-backed SQLite
+    benchmark_baseline: run_benchmarks.py audit_* fields — detection_rate=1.00,
+      8/8 tampered caught, 0 false accepts/rejects, restart re-export
+      byte-identical + verifies clean
     acceptance_threshold: records/approvals survive restart on durable stores;
-      export verifies offline via SHA-256 manifest recompute
-    latest_verified_result: T7 landed — manifest publish/supersede/rollback/diff +
-      org-scoped streaming export with checksum manifest + verify CLI; 24 tests green.
-      T8 landed — durable egress outbox sidecar with PENDING→COMMIT_CONFIRMED→FLUSHED
-      state machine, fencing-token claims, gap markers, mount-time reconcile
+      export verifies offline via SHA-256 manifest recompute — measured 2026-12-10
+    latest_verified_result: audit-integrity eval landed — detection_rate=1.00
+      across 8 tamper classes, restart persistence verified byte-identical;
+      audit_tamper_detection dim on EvalReportCard
     evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
-      tests/test_egress_t8.py]
+      tests/test_egress_t8.py, tests/test_audit_eval.py,
+      src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
     next_milestone: T11b plane ingestion consumes egress + export streams

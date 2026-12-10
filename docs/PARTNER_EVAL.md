@@ -55,7 +55,9 @@ Wilson 95% CI), token/retry efficiency, rollback fidelity, gateway overhead
 (latency bands), burst reliability, three recovery-turn dimensions from the
 contract-vs-generic A/B (recovery completion with Wilson CI, intent
 preservation, turn cost), a `heal_signal_fidelity` dimension verifying
-`self_healed_count` precision/recall against scripted ground truth, and
+`self_healed_count` precision/recall against scripted ground truth, an
+`audit_tamper_detection` dimension verifying the export checksum manifest
+catches tampered/mispaired artifacts and survives store restart, and
 three safety-contract scenarios
 (irreversibility declaration, partial recovery, external-side-effect
 flagging) — plus a `NOT_RUN` `partner_workflow_coverage` dimension until

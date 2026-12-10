@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI
@@ -12,8 +14,17 @@ from pydantic import BaseModel
 
 from agent_native_sdk.decorators import agent_action
 from agent_native_sdk.demo_crm import create_crm_app
+from agent_native_sdk.manifest import (
+    InMemoryManifestStore,
+    verify_export_files,
+    write_export_files,
+)
 from agent_native_sdk.sdk import AgentNativeSDK
-from agent_native_sdk.store import InMemoryIdempotencyStore, compute_request_fingerprint
+from agent_native_sdk.store import (
+    InMemoryIdempotencyStore,
+    SQLiteIdempotencyStore,
+    compute_request_fingerprint,
+)
 
 
 @dataclass(slots=True)
@@ -1003,5 +1014,234 @@ def run_heal_detection_eval() -> HealDetectionEvalResult:
         false_negatives=fn,
         precision=round(precision, 4),
         recall=round(recall, 4),
+        all_correct=all(r.correct for r in results),
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# MOAT-C1 audit-integrity eval — measures whether the export checksum manifest
+# actually detects tampering and whether durable records survive restart:
+# real HTTP-driven mutations -> write_export_files -> adversarial JSONL /
+# manifest variants -> verify_export_files. Detection is measured, not assumed.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class AuditIntegrityScenarioResult:
+    scenario_id: str
+    expect_detected: bool
+    detected: bool
+    errors: list[str]
+    correct: bool
+
+
+@dataclass(slots=True)
+class AuditIntegrityEvalResult:
+    scenarios: list[AuditIntegrityScenarioResult]
+    tampered_total: int
+    detected_total: int
+    false_accepts: int
+    false_rejects: int
+    detection_rate: float
+    restart_persistence: bool
+    all_correct: bool
+
+
+def _build_audit_eval_app(
+    db_path: str,
+) -> tuple[FastAPI, AgentNativeSDK, TestClient]:
+    store = SQLiteIdempotencyStore(db_path)
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="AuditIntegrityEval", store=store)
+
+    @app.post("/audit/op")
+    @agent_action(
+        name="audit_op",
+        description="Committed mutation producing exportable governance records.",
+        example_payload={"tier": "pro", "record_id": "r_audit"},
+    )
+    async def audit_op(body: _EnumBody) -> dict[str, Any]:
+        return {"ok": True, "record_id": body.record_id}
+
+    sdk.mount(app)
+    return app, sdk, TestClient(app)
+
+
+def _commit_audit_records(client: TestClient, org: str, count: int, *, key_prefix: str = "audit_k") -> None:
+    for i in range(count):
+        resp = client.post(
+            "/audit/op",
+            json={"tier": "pro", "record_id": f"r_{i}"},
+            headers={
+                "X-Org-Id": org,
+                "Idempotency-Key": f"{key_prefix}_{i}",
+                "X-Agent-Transaction-Id": f"audit_tx_{i}",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+
+
+def _split_lines(jsonl_path: Path) -> list[bytes]:
+    return [ln for ln in jsonl_path.read_bytes().splitlines(keepends=True) if ln.strip()]
+
+
+def _write_lines(out: Path, name: str, lines: list[bytes]) -> Path:
+    p = out / name
+    p.write_bytes(b"".join(lines))
+    return p
+
+
+def run_audit_integrity_eval(work_dir: Path | None = None) -> AuditIntegrityEvalResult:
+    """Measure checksum-manifest tamper detection + restart persistence.
+
+    Drives real committed mutations through the governed SDK path onto a
+    file-backed SQLite store, writes a real export, then verifies clean,
+    tampered, and mispaired artifacts against ``verify_export_files``.
+    Detection rate, false accepts, and false rejects are all measured.
+    """
+    tmp_ctx = tempfile.TemporaryDirectory() if work_dir is None else None
+    root = Path(tmp_ctx.name) if tmp_ctx is not None else work_dir
+    assert root is not None
+    org = "auditeval_org"
+    manifests = InMemoryManifestStore()
+
+    db_path = str(root / "audit_eval.db")
+    _app, sdk, client = _build_audit_eval_app(db_path)
+    _commit_audit_records(client, org, 4)
+    jsonl_path, manifest_path = write_export_files(
+        sdk.store, manifests, org_id=org, seq_lo=1, seq_hi=100, out_dir=root, actor="eval"
+    )
+    sdk.close()  # simulated shutdown — durability proven by reopening below
+    lines = _split_lines(jsonl_path)
+    assert len(lines) == 4
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    variants = root / "variants"
+    variants.mkdir()
+
+    def _variant(name: str, mutated_lines: list[bytes]) -> Path:
+        return _write_lines(variants, name, mutated_lines)
+
+    tampered: dict[str, tuple[Path, Path]] = {}
+
+    # Byte-level tamper inside a line.
+    flip = bytearray(lines[0])
+    flip[len(flip) // 3] ^= 0x01
+    tampered["byte_flip"] = (_variant("byte_flip.jsonl", [bytes(flip), *lines[1:]]), manifest_path)
+
+    # Truncation — a missing record must not pass.
+    tampered["truncated"] = (_variant("truncated.jsonl", lines[:-1]), manifest_path)
+
+    # Reordering — chain order is load-bearing.
+    tampered["reordered"] = (_variant("reordered.jsonl", [lines[0], lines[2], lines[1], lines[3]]), manifest_path)
+
+    # Forged appended record — syntactically valid JSON, never committed.
+    tampered["forged_entry"] = (
+        _variant("forged.jsonl", [*lines, b'{"forged":true,"record_id":"r_evil"}\n']),
+        manifest_path,
+    )
+
+    # Manifest tamper: inflated count.
+    bad_count = dict(manifest)
+    bad_count["count"] = 999
+    mc = variants / "bad_count.manifest.json"
+    mc.write_text(json.dumps(bad_count, indent=2, sort_keys=True), encoding="utf-8")
+    tampered["manifest_count_tamper"] = (jsonl_path, mc)
+
+    # Manifest tamper: corrupted entry hash.
+    bad_entry = dict(manifest)
+    bad_entry["entry_sha256"] = ["0" * 64, *manifest["entry_sha256"][1:]]
+    me = variants / "bad_entry.manifest.json"
+    me.write_text(json.dumps(bad_entry, indent=2, sort_keys=True), encoding="utf-8")
+    tampered["manifest_entry_tamper"] = (jsonl_path, me)
+
+    # Manifest tamper: stripped chain field.
+    stripped = dict(manifest)
+    del stripped["chain_sha256"]
+    ms = variants / "stripped.manifest.json"
+    ms.write_text(json.dumps(stripped, indent=2, sort_keys=True), encoding="utf-8")
+    tampered["manifest_field_stripped"] = (jsonl_path, ms)
+
+    results: list[AuditIntegrityScenarioResult] = []
+
+    # Restart persistence first: reopen the same SQLite file in a fresh store,
+    # re-export the same range — bytes must be identical and verify clean.
+    reopened = SQLiteIdempotencyStore(db_path)
+    try:
+        re_jsonl, re_manifest = write_export_files(
+            reopened, manifests, org_id=org, seq_lo=1, seq_hi=100,
+            out_dir=root / "reopened", actor="eval",
+        )
+        same_bytes = re_jsonl.read_bytes() == jsonl_path.read_bytes()
+        re_verify = verify_export_files(re_jsonl, re_manifest)
+        restart_ok = same_bytes and re_verify.ok
+    finally:
+        reopened.close()
+    results.append(
+        AuditIntegrityScenarioResult(
+            scenario_id="restart_persistence",
+            expect_detected=False,
+            detected=not restart_ok,
+            errors=[] if restart_ok else ["restart re-export diverged or failed verify"],
+            correct=restart_ok,
+        )
+    )
+
+    # Stale pairing: grow the log by one record, export again, pair the new
+    # manifest with the original jsonl — count/chain must not match.
+    _app2, sdk2, client2 = _build_audit_eval_app(db_path)
+    _commit_audit_records(client2, org, 1, key_prefix="audit_k_extra")
+    stale_jsonl, stale_manifest_path = write_export_files(
+        sdk2.store, manifests, org_id=org, seq_lo=1, seq_hi=100,
+        out_dir=root / "stale", actor="eval",
+    )
+    sdk2.close()
+    tampered["stale_pairing"] = (jsonl_path, stale_manifest_path)
+    assert len(_split_lines(stale_jsonl)) == 5
+
+    # Clean export must verify.
+    clean = verify_export_files(jsonl_path, manifest_path)
+    results.append(
+        AuditIntegrityScenarioResult(
+            scenario_id="clean_export",
+            expect_detected=False,
+            detected=not clean.ok,
+            errors=list(clean.errors),
+            correct=clean.ok,
+        )
+    )
+
+    for scenario_id, (jl, mp) in tampered.items():
+        res = verify_export_files(jl, mp)
+        detected = not res.ok
+        results.append(
+            AuditIntegrityScenarioResult(
+                scenario_id=scenario_id,
+                expect_detected=True,
+                detected=detected,
+                errors=list(res.errors),
+                correct=detected,
+            )
+        )
+
+    manifests.close()
+    if tmp_ctx is not None:
+        tmp_ctx.cleanup()
+
+    tampered_results = [r for r in results if r.expect_detected]
+    clean_results = [r for r in results if not r.expect_detected]
+    detected_total = sum(1 for r in tampered_results if r.detected)
+    false_accepts = sum(1 for r in tampered_results if not r.detected)
+    false_rejects = sum(1 for r in clean_results if r.detected)
+    tampered_total = len(tampered_results)
+    return AuditIntegrityEvalResult(
+        scenarios=results,
+        tampered_total=tampered_total,
+        detected_total=detected_total,
+        false_accepts=false_accepts,
+        false_rejects=false_rejects,
+        detection_rate=round(detected_total / tampered_total, 4) if tampered_total else 1.0,
+        restart_persistence=restart_ok,
         all_correct=all(r.correct for r in results),
     )

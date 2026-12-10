@@ -57,6 +57,14 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "heal_precision": 1.0,
         "heal_recall": 1.0,
         "heal_all_correct": True,
+        "audit_scenario_total": 10,
+        "audit_tampered_total": 8,
+        "audit_detected_total": 8,
+        "audit_false_accepts": 0,
+        "audit_false_rejects": 0,
+        "audit_detection_rate": 1.0,
+        "audit_restart_persistence": True,
+        "audit_all_correct": True,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -264,6 +272,44 @@ class TestHealDimensions:
             include_safety_scenarios=False,
         )
         dim = _dim(card, "heal_signal_fidelity")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestAuditDimensions:
+    def test_audit_dim_present_and_pass(self) -> None:
+        card = build_report_card(
+            _fake_report(), generated_at=_FIXED_TS, include_safety_scenarios=False
+        )
+        dim = _dim(card, "audit_tamper_detection")
+        assert dim.status == "PASS"
+        assert "8/8 caught" in dim.measured
+
+    def test_audit_fails_on_missed_tamper(self) -> None:
+        card = build_report_card(
+            _fake_report(audit_detected_total=7, audit_false_accepts=1,
+                         audit_detection_rate=0.875, audit_all_correct=False),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        assert _dim(card, "audit_tamper_detection").status == "FAIL"
+        assert card.status == "FAIL"
+
+    def test_audit_fails_on_restart_loss(self) -> None:
+        card = build_report_card(
+            _fake_report(audit_restart_persistence=False, audit_all_correct=False),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        assert _dim(card, "audit_tamper_detection").status == "FAIL"
+
+    def test_audit_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(audit_scenario_total=0),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "audit_tamper_detection")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 

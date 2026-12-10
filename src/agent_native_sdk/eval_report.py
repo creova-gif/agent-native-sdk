@@ -56,7 +56,9 @@ _METHODOLOGY = (
     "across induced rejections on the real pipeline, scoring recovery "
     "completion, intent preservation, and turn cost. The heal-detection eval "
     "verifies self_healed_count precision/recall against scripted ground "
-    "truth. Safety scenarios "
+    "truth. The audit-integrity eval verifies export checksum manifests "
+    "catch tampered/mispaired artifacts and that durable records survive "
+    "store restart. Safety scenarios "
     "score irreversibility declaration, partial-recovery reporting, and the "
     "external-side-effect contract on a deterministic in-process app. "
     "Published values are quantized bands plus Wilson 95% score intervals for "
@@ -398,6 +400,51 @@ def _heal_dimensions(report: Any) -> list[EvalDimension]:
     ]
 
 
+def _audit_dimensions(report: Any) -> list[EvalDimension]:
+    """Score the audit-integrity eval — checksum manifest must catch all
+    tampered/mispaired exports, never flag clean ones, and records must
+    survive store restart."""
+    total = int(_get(report, "audit_scenario_total", 0) or 0)
+    if not total:
+        return [
+            EvalDimension(
+                name="audit_tamper_detection",
+                status="NOT_RUN",
+                threshold="audit-integrity eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no audit-integrity fields; "
+                    "run_audit_integrity_eval() was not part of this run."
+                ),
+            )
+        ]
+    tampered = int(_get(report, "audit_tampered_total", 0) or 0)
+    detected = int(_get(report, "audit_detected_total", 0) or 0)
+    fa = int(_get(report, "audit_false_accepts", 0) or 0)
+    fr = int(_get(report, "audit_false_rejects", 0) or 0)
+    restart = bool(_get(report, "audit_restart_persistence", False))
+    rate = float(_get(report, "audit_detection_rate", 0.0))
+    ok = fa == 0 and fr == 0 and restart and detected == tampered
+    return [
+        EvalDimension(
+            name="audit_tamper_detection",
+            status="PASS" if ok else "FAIL",
+            threshold="all tampered exports caught, 0 false rejects, restart-persistent",
+            measured=(
+                f"{detected}/{tampered} caught (rate={rate:.2f}), "
+                f"restart={'ok' if restart else 'FAILED'}"
+            ),
+            detail=(
+                "SHA-256 export manifest verified against byte-flip, "
+                "truncation, reorder, forged entry, manifest tamper, and "
+                "stale-pairing variants; durable records survive store "
+                "restart byte-identical. Unsigned export per D11 — verifies "
+                "integrity, not authenticity."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -591,6 +638,7 @@ def build_report_card(
     dims = _benchmark_dimensions(benchmark)
     dims.extend(_recovery_dimensions(benchmark))
     dims.extend(_heal_dimensions(benchmark))
+    dims.extend(_audit_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())
     if extra_dimensions:
