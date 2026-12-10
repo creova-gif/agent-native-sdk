@@ -201,7 +201,11 @@ moats:
     latest_verified_result: self-host eval (2026-12) — 0 added modules,
       0 socket attempts, +120ms median cold import over declared deps,
       reversibility/rollbackConfidence/externalSideEffect/annotations present
-      on every advertised tool
+      on every advertised tool. Wheel-contents audit added 2026-12 — built
+      artifact measured 28 entries / 0 foreign, unconditional Requires-Dist
+      exactly {fastapi, httpx, pydantic}; dev/crypto correctly extra-marked
+      (the sys.modules delta could not see a vendored dep — the built wheel
+      is now the deeper check, env-gated on a wheel builder).
     evidence: [commit 625bf6f, pyproject.toml, tests/test_selfhost_eval.py,
       benchmarks/run_benchmarks.py]
     risks:

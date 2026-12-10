@@ -507,17 +507,26 @@ def _selfhost_dimensions(report: Any) -> list[EvalDimension]:
     sockets = int(_get(report, "selfhost_socket_attempts", 0) or 0)
     cold_ms = float(_get(report, "selfhost_cold_import_ms", 0.0) or 0.0)
     ok = bool(_get(report, "selfhost_all_correct", False))
+    wheel_built = bool(_get(report, "selfhost_wheel_built", False))
+    wheel_text = (
+        f", wheel {int(_get(report, 'selfhost_wheel_entries', 0))} entries/"
+        f"{int(_get(report, 'selfhost_wheel_foreign', 0))} foreign"
+        if wheel_built
+        else ""
+    )
     return [
         EvalDimension(
             name="selfhost_posture",
             status="PASS" if ok else "FAIL",
             threshold=(
                 "0 added third-party modules, 0 import socket attempts, "
-                "cold-import <800ms over declared deps, wire contract complete"
+                "cold-import <800ms over declared deps, wire contract complete, "
+                "0 foreign wheel entries"
             ),
             measured=(
                 f"{added} added modules, {sockets} socket attempts, "
                 f"+{cold_ms:.1f}ms import, {tools} tools w/ wire contract"
+                f"{wheel_text}"
             ),
             detail=(
                 "Subprocess probe: sys.modules top-level delta after "

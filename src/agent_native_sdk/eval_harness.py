@@ -6,13 +6,16 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -1580,6 +1583,9 @@ class SelfHostEvalResult:
     sdk_incremental_import_ms: float
     tools_checked: int
     wire_fields_missing: int
+    wheel_built: bool
+    wheel_entries: int
+    wheel_foreign_entries: int
     all_correct: bool
 
 
@@ -1665,6 +1671,127 @@ def _run_selfhost_subprocess(src_root: str) -> dict[str, Any]:
     return result
 
 
+# Wheel-contents audit — the sys.modules delta cannot see a dependency
+# vendored under the package's own namespace; only the built artifact
+# proves what actually ships. Segments flag vendoring layouts and any
+# known third-party top-level/package directory inside the wheel.
+_WHEEL_VENDOR_SEGMENTS = frozenset({"vendor", "_vendor", "vendored", "third_party", "3rdparty"})
+_WHEEL_KNOWN_THIRD_PARTY = frozenset(
+    {
+        "pydantic", "pydantic_core", "fastapi", "starlette", "httpx", "httpcore",
+        "anyio", "sniffio", "idna", "h11", "certifi", "click", "uvicorn",
+        "websockets", "typing_extensions", "annotated_types", "urllib3", "six",
+        "cryptography", "cffi", "pycparser",
+    }
+)
+_WHEEL_DECLARED_REQUIRES = frozenset({"fastapi", "httpx", "pydantic", "cryptography"})
+
+
+def _wheel_requires_names(metadata_text: str) -> tuple[set[str], set[str]]:
+    """Split Requires-Dist into (unconditional, extra-marked) name sets.
+    Only unconditional entries must stay within the declared set — extra
+    deps are opt-in and cannot widen a plain install."""
+    unconditional: set[str] = set()
+    extra: set[str] = set()
+    for line in metadata_text.splitlines():
+        if line.startswith("Requires-Dist:"):
+            spec = line.split(":", 1)[1].strip()
+            name_part, _, marker = spec.partition(";")
+            name = re.split(r"[ <>=!~(\[]", name_part, maxsplit=1)[0].strip()
+            name = name.lower().replace("-", "_")
+            (extra if "extra" in marker else unconditional).add(name)
+    return unconditional, extra
+
+
+def _audit_wheel_entries(names: list[str]) -> list[str]:
+    foreign: list[str] = []
+    for name in names:
+        parts = name.split("/")
+        if parts[0].endswith(".dist-info"):
+            continue
+        if parts[0] != "agent_native_sdk":
+            foreign.append(name)
+            continue
+        for seg in parts[1:]:
+            if seg in _WHEEL_VENDOR_SEGMENTS or seg.removesuffix(".py") in _WHEEL_KNOWN_THIRD_PARTY:
+                foreign.append(name)
+                break
+    return foreign
+
+
+def _run_wheel_contents_probe(package_dir: Path) -> tuple[SelfHostProbeResult, int, int, bool]:
+    """Build the wheel and audit shipped contents + Requires-Dist."""
+    root = package_dir
+    while not (root / "pyproject.toml").is_file() and root != root.parent:
+        root = root.parent
+    if not (root / "pyproject.toml").is_file():
+        return (
+            SelfHostProbeResult(
+                probe="wheel_contents",
+                observed="skipped — no pyproject.toml above package (installed wheel)",
+                correct=True,
+            ),
+            0,
+            0,
+            False,
+        )
+    uv_bin = shutil.which("uv")
+    if uv_bin is None:
+        return (
+            SelfHostProbeResult(
+                probe="wheel_contents",
+                observed="skipped — no wheel builder (uv) on PATH",
+                correct=True,
+            ),
+            0,
+            0,
+            False,
+        )
+    with tempfile.TemporaryDirectory() as td:
+        proc = subprocess.run(
+            [uv_bin, "build", "--wheel", "--out-dir", td, str(root)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        wheels = list(Path(td).glob("*.whl"))
+        if proc.returncode != 0 or not wheels:
+            tail = proc.stderr.strip().splitlines()[-1][:120] if proc.stderr.strip() else "no wheel"
+            return (
+                SelfHostProbeResult(
+                    probe="wheel_contents",
+                    observed=f"wheel build failed: {tail}",
+                    correct=False,
+                ),
+                0,
+                0,
+                False,
+            )
+        with zipfile.ZipFile(wheels[0]) as zf:
+            names = zf.namelist()
+            meta_name = next(n for n in names if n.endswith(".dist-info/METADATA"))
+            metadata = zf.read(meta_name).decode("utf-8")
+    foreign = _audit_wheel_entries(names)
+    requires, extras = _wheel_requires_names(metadata)
+    undeclared = sorted(requires - _WHEEL_DECLARED_REQUIRES)
+    correct = not foreign and not undeclared
+    return (
+        SelfHostProbeResult(
+            probe="wheel_contents",
+            observed=(
+                f"{len(names)} entries, {len(foreign)} foreign, "
+                f"requires={sorted(requires)}, extras={sorted(extras)}, "
+                f"undeclared={undeclared}"
+            ),
+            correct=correct,
+        ),
+        len(names),
+        len(foreign),
+        True,
+    )
+
+
 def run_selfhost_eval() -> SelfHostEvalResult:
     """Measure the self-host/zero-added-dependency posture claims.
 
@@ -1709,6 +1836,11 @@ def run_selfhost_eval() -> SelfHostEvalResult:
         )
     )
 
+    # Wheel-contents audit — what actually ships, not just what imports.
+    package_dir = Path(agent_native_sdk.__file__).resolve().parent
+    wheel_probe, wheel_entries, wheel_foreign, wheel_built = _run_wheel_contents_probe(package_dir)
+    probes.append(wheel_probe)
+
     # Wire contract: every advertised tool exposes the reversibility schema.
     app = FastAPI()
     sdk = AgentNativeSDK(app_name="SelfHostEval")
@@ -1752,6 +1884,9 @@ def run_selfhost_eval() -> SelfHostEvalResult:
         sdk_incremental_import_ms=sdk_import_ms,
         tools_checked=len(tools),
         wire_fields_missing=missing,
+        wheel_built=wheel_built,
+        wheel_entries=wheel_entries,
+        wheel_foreign_entries=wheel_foreign,
         all_correct=all(p.correct for p in probes),
     )
 
@@ -1935,10 +2070,9 @@ def run_contention_eval(work_dir: Path | None = None) -> ContentionEvalResult:
                 except Exception:  # noqa: BLE001 — cleanup must not mask failures
                     pass
             for conn in conns:
-                try:
+                # cleanup must not mask failures
+                with suppress(Exception):
                     conn.close()
-                except Exception:  # noqa: BLE001 — cleanup must not mask failures
-                    pass
 
     # Redis — independent clients ≈ pods (env-gated).
     redis_url = os.environ.get("AGENT_SDK_TEST_REDIS_URL")
@@ -1960,10 +2094,9 @@ def run_contention_eval(work_dir: Path | None = None) -> ContentionEvalResult:
                 except Exception:  # noqa: BLE001 — cleanup must not mask failures
                     pass
             for client in clients:
-                try:
+                # cleanup must not mask failures
+                with suppress(Exception):
                     client.close()
-                except Exception:  # noqa: BLE001 — cleanup must not mask failures
-                    pass
 
     if tmp_ctx is not None:
         tmp_ctx.cleanup()

@@ -30,6 +30,7 @@ def test_probe_matrix_complete(eval_result: object) -> None:
         "zero_added_deps",
         "import_socket_silence",
         "cold_import_cost",
+        "wheel_contents",
         "reversibility_wire_contract",
     ):
         assert name in probes, f"missing probe {name}"
@@ -54,3 +55,9 @@ def test_cold_import_bounded(eval_result: object) -> None:
 def test_wire_contract_discoverable(eval_result: object) -> None:
     assert eval_result.tools_checked >= 1  # type: ignore[attr-defined]
     assert eval_result.wire_fields_missing == 0  # type: ignore[attr-defined]
+
+
+def test_wheel_contents_zero_foreign(eval_result: object) -> None:
+    assert eval_result.wheel_built is True  # type: ignore[attr-defined]
+    assert eval_result.wheel_entries > 0  # type: ignore[attr-defined]
+    assert eval_result.wheel_foreign_entries == 0  # type: ignore[attr-defined]

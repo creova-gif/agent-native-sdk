@@ -110,6 +110,9 @@ class FullBenchmarkReport:
     selfhost_cold_import_ms: float
     selfhost_tools_checked: int
     selfhost_wire_fields_missing: int
+    selfhost_wheel_built: bool
+    selfhost_wheel_entries: int
+    selfhost_wheel_foreign: int
     selfhost_all_correct: bool
     contention_backends_exercised: int
     contention_pods_per_backend: int
@@ -387,6 +390,9 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         selfhost_cold_import_ms=selfhost.sdk_incremental_import_ms,
         selfhost_tools_checked=selfhost.tools_checked,
         selfhost_wire_fields_missing=selfhost.wire_fields_missing,
+        selfhost_wheel_built=selfhost.wheel_built,
+        selfhost_wheel_entries=selfhost.wheel_entries,
+        selfhost_wheel_foreign=selfhost.wheel_foreign_entries,
         selfhost_all_correct=selfhost.all_correct,
         contention_backends_exercised=contention.backends_exercised,
         contention_pods_per_backend=contention.pods_per_backend,
@@ -461,7 +467,8 @@ def main() -> int:
             f"socket_attempts={report.selfhost_socket_attempts} | "
             f"cold_import=+{report.selfhost_cold_import_ms:.1f}ms | "
             f"wire_tools={report.selfhost_tools_checked} "
-            f"(missing_fields={report.selfhost_wire_fields_missing})"
+            f"(missing_fields={report.selfhost_wire_fields_missing}) | "
+            f"wheel={report.selfhost_wheel_entries} entries/{report.selfhost_wheel_foreign} foreign"
         )
         print(
             f"  Contention Eval (multi-pod exactly-once): "
