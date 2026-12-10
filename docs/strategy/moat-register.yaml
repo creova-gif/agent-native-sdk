@@ -3,8 +3,9 @@
 # M4 commercial · M5 compounding · M6 durable.
 # Rule: never mark a documented capability above its evidence. Update on meaningful dev.
 
-register_version: "2026-11-30"
+register_version: "2026-12-10"
 product: agent-native-sdk
+last_audit: docs/strategy/REPLICATION_CHALLENGE.md (2026-12-10)
 
 moats:
   - id: MOAT-P1
@@ -26,13 +27,17 @@ moats:
     evaluation: benchmarks/run_benchmarks.py --check (10-task CRM suite, 100-req burst)
     benchmark_baseline: README "Reproducible Benchmark Results" table (v0.3.0 measurements)
     acceptance_threshold: rollback restores 100% of fixture state; 0 errors at 100-req burst
-    latest_verified_result: 167 pytest + node suites green; T3 fencing, T4 record_seq, T6 async face, T7 manifests+export, T8 egress outbox landed
+    latest_verified_result: 179 pytest + TS suites green; T3 fencing, T4 record_seq,
+      T6 async face, T7 manifests+export, T8 egress outbox, T10.5 EvalReportCard,
+      T11a plane spec landed
     evidence: [README.md#reproducible-benchmark-results, tests/test_gateway_v2.py,
       tests/test_record_seq_t4.py, tests/test_async_stores_t6.py, tests/test_delegation_t3.py,
       tests/test_manifest_t7.py, tests/test_egress_t8.py, docs/adr/007-egress-outbox-sidecar.md]
-    risks: [external side effects only compensatable not reversible;
-      egress is best-effort — plane loss bounded by gap markers, not zero-loss]
-    next_milestone: T10.5 EvalReportCard; T11a plane spec consumes egress schema
+    risks:
+      - external side effects only compensatable not reversible
+      - egress is best-effort — plane loss bounded by gap markers, not zero-loss
+      - "replication challenge: ~4-8wk to parity for funded team — durability requires contract adoption, not more code"
+    next_milestone: T11b plane ingestion (demand-gated TD-2a)
 
   - id: MOAT-P2
     name: Agent-ready error contract
@@ -51,8 +56,11 @@ moats:
     acceptance_threshold: every 4xx carries fix+hint+retryable+side_effects; 5xx carries ids
     latest_verified_result: T0.5 committed 800da1c, 8 contract tests green
     evidence: [tests/test_error_contract_t05.py, commit 800da1c]
-    risks: [no published before/after agent-turn measurement yet]
-    next_milestone: T10.5 EvalReportCard measures recovery-turn delta
+    risks:
+      - no published before/after agent-turn measurement yet
+      - "replication challenge: schema copyable in ~1h — moat is the unmeasured recovery-loop claim, not the wire format"
+    next_milestone: recovery-turn-count eval in eval_harness (proposed by
+      REPLICATION_CHALLENGE 2026-12-10 — cheapest path to M3 evidence)
 
   - id: MOAT-P3
     name: Self-healing telemetry
@@ -72,8 +80,10 @@ moats:
       T8 adds agent_egress_* metrics + diagnostics depth
     evidence: [tests/test_gateway_v2.py, src/agent_native_sdk/telemetry.py,
       src/agent_native_sdk/routes/endpoints.py]
-    risks: [coverage-by-class is registered-action counts, not per-rollback outcomes yet]
-    next_milestone: T11a plane-side heal analytics consumes egress stream
+    risks:
+      - coverage-by-class is registered-action counts, not per-rollback outcomes yet
+      - "replication challenge: thinnest moat — 1-2wk reproduction estimate"
+    next_milestone: T11b plane-side heal analytics consumes egress stream (demand-gated TD-2a)
 
   - id: MOAT-B1
     name: Reproducible evaluation harness
@@ -99,10 +109,9 @@ moats:
     evidence: [benchmarks/, README.md#reproducible-benchmark-results,
       tests/test_eval_report_t105.py, docs/PARTNER_EVAL.md]
     risks: [single-workload CRM domain; partner-supplied + blind suites still
-      NOT_RUN until design partners supply workflows; HTML format provisional
-      pending T11a spec]
+      NOT_RUN until design partners supply workflows]
     next_milestone: partner-supplied workflow suites feed build_report_card;
-      T11a finalizes artifact format spec
+      artifact format confirmed self-contained HTML by T11a spec §9
 
   - id: MOAT-C1
     name: Accumulated governance history
@@ -128,7 +137,8 @@ moats:
       tests/test_egress_t8.py]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: T11a plane ingestion consumes egress + export streams
+    next_milestone: T11b plane ingestion consumes egress + export streams
+      (demand-gated TD-2a); T11a spec landed 2026-12-01
 
   - id: MOAT-D1
     name: Open reversibility contract + zero-dep self-host posture
@@ -147,8 +157,11 @@ moats:
     acceptance_threshold: package imports cleanly without optional extras
     latest_verified_result: T0.7 contract shipped 625bf6f
     evidence: [commit 625bf6f, pyproject.toml]
-    risks: [positioning claim unvalidated with design partners; TD-1a gate decision]
-    next_milestone: T5 no-extra env lane; T11a competitive matrix validates claim
+    risks:
+      - positioning claim unvalidated with design partners; TD-1a gate decision
+      - "replication challenge: incentive structure is the real defense — hosted gateways can't match zero-dep self-host without cannibalizing"
+    next_milestone: design-partner validation of counter-positioning claim;
+      T5 no-extra lane + T11a competitive matrix both landed
 
   - id: MOAT-E1
     name: Honest-verification brand
@@ -167,7 +180,9 @@ moats:
     latest_verified_result: moat claim corrected by CEO review (autoplan 2026-11-30)
     evidence: [docs/designs/ceo-and-eng-review-plan.md review record]
     risks: [trust is slow to compound; requires continued discipline]
-    next_milestone: T11a spec enforces claim-evidence pairing
+    next_milestone: T11a spec landed — claim-evidence pairing now enforced
+      in control-plane-ui-spec.md (reversibility-class rendering, honest
+      unknowns); replication challenge 2026-12-10 confirms audit cadence
 
   - id: MOAT-F1
     name: Ecosystem network effects
@@ -206,5 +221,8 @@ moats:
     latest_verified_result: stores shipped; T4 record_seq + T6 async face landed;
       live PG/Redis contract lane still pending
     evidence: [src/agent_native_sdk/distributed_stores.py]
-    risks: [live PG/Redis contract lane not yet run (T5 sequencing)]
-    next_milestone: T5 live-store lane verification
+    risks: [live PG/Redis verification is ops-gated — lane landed in T5
+      (3bf2fc5, tests/env/test_live_stores.py + docker-compose) but runs
+      only when services are up; the 2 suite skips are env-gated lanes]
+    next_milestone: run live-store lane against docker-compose services
+      when convenient; otherwise contract suite covers semantics
