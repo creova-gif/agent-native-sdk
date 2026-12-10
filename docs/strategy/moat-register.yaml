@@ -261,16 +261,20 @@ moats:
     capabilities: [sqlite-wal, inmemory-fifo, postgres, redis, lease-fencing,
       record-seq-watermark-planned]
     implementation_status: shipped
-    maturity: M2
+    maturity: M3
     code_locations: [src/agent_native_sdk/store.py, src/agent_native_sdk/distributed_stores.py]
-    evaluation: parametrized store contract suite (tests/stores/)
+    evaluation: parametrized store contract suite (tests/stores/) +
+      live PG/Redis lane (tests/env/test_live_stores.py)
     benchmark_baseline: README store-overhead table
     acceptance_threshold: contract suite green across all impls
-    latest_verified_result: stores shipped; T4 record_seq + T6 async face landed;
-      live PG/Redis contract lane still pending
-    evidence: [src/agent_native_sdk/distributed_stores.py]
-    risks: [live PG/Redis verification is ops-gated — lane landed in T5
-      (3bf2fc5, tests/env/test_live_stores.py + docker-compose) but runs
-      only when services are up; the 2 suite skips are env-gated lanes]
-    next_milestone: run live-store lane against docker-compose services
+    latest_verified_result: live lane green 2026-12 — Postgres 18.4 + Redis
+      8.12 both pass the full contract (reserve/lease fencing, commit,
+      record_seq range paging, LIFO, tx records, rollback claim fencing,
+      release, mark_rolled_back)
+    evidence: [src/agent_native_sdk/distributed_stores.py,
+      tests/env/test_live_stores.py]
+    risks: [live lane is env-gated — reruns require PG/Redis services up;
+      CI does not yet run it (docker-compose recipe exists for that)]
+    next_milestone: multi-pod contention lane — concurrent workers competing
+      for the same idempotency key across store backends
       when convenient; otherwise contract suite covers semantics
