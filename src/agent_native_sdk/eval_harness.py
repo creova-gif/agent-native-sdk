@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import logging
@@ -8,7 +9,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -17,8 +21,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
+import agent_native_sdk
 from agent_native_sdk.decorators import agent_action
 from agent_native_sdk.demo_crm import create_crm_app
+from agent_native_sdk.distributed_stores import (
+    PostgresIdempotencyStore,
+    RedisIdempotencyStore,
+)
 from agent_native_sdk.manifest import (
     InMemoryManifestStore,
     verify_export_files,
@@ -30,6 +39,11 @@ from agent_native_sdk.store import (
     SQLiteIdempotencyStore,
     compute_request_fingerprint,
 )
+
+# Optional live-store clients — only importable when the env-gated lane deps
+# are installed (AGENT_SDK_TEST_PG_DSN / AGENT_SDK_TEST_REDIS_URL lanes).
+_HAS_PSYCOPG = importlib.util.find_spec("psycopg") is not None
+_HAS_REDIS = importlib.util.find_spec("redis") is not None
 
 
 @dataclass(slots=True)
@@ -1661,9 +1675,8 @@ def run_selfhost_eval() -> SelfHostEvalResult:
     reversibility wire contract is machine-discoverable on
     ``GET /mcp/tools.json``.
     """
-    import agent_native_sdk as _sdk_pkg
 
-    src_root = str(Path(_sdk_pkg.__file__).resolve().parent.parent)
+    src_root = str(Path(agent_native_sdk.__file__).resolve().parent.parent)
     runs = [_run_selfhost_subprocess(src_root) for _ in range(_COLD_IMPORT_RUNS)]
     added_modules: list[str] = sorted({m for r in runs for m in r["added_modules"]})
     socket_attempts = max(r["socket_attempts"] for r in runs)
@@ -1740,4 +1753,224 @@ def run_selfhost_eval() -> SelfHostEvalResult:
         tools_checked=len(tools),
         wire_fields_missing=missing,
         all_correct=all(p.correct for p in probes),
+    )
+
+
+# ---------------------------------------------------------------------------
+# MOAT-G1 multi-pod contention lane — the claim "one IdempotencyStore
+# protocol spans edge to multi-pod" must hold under concurrent workers
+# racing the same (org, key) on INDEPENDENT connections (pods). InMemory +
+# file SQLite always run; Postgres/Redis join when env-gated live services
+# are configured. Wave 1 — exactly one RESERVED, rest CONFLICT_IN_FLIGHT.
+# Wave 2 — all pods observe the same COMMITTED record_seq. Wave 3 — every
+# repeat reserve returns REPLAY (no double execution).
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ContentionBackendResult:
+    backend: str
+    pods: int
+    reserved_winners: int
+    conflict_in_flight: int
+    replay_states: int
+    unexpected: list[str]
+    committed_seqs: list[int]
+    commits_total: int
+    correct: bool
+
+
+@dataclass(slots=True)
+class ContentionEvalResult:
+    backends: list[ContentionBackendResult]
+    backends_exercised: int
+    pods_per_backend: int
+    all_correct: bool
+
+
+_CONTENTION_PODS = 8
+
+
+def _contention_reserve(
+    store: Any,
+    barrier: Any,
+    org: str,
+    key: str,
+    fp: str,
+) -> tuple[str, Any]:
+    """One pod's racing reservation — barrier-synced so all fire together."""
+    barrier.wait()
+    try:
+        outcome = store.reserve_execution(
+            org_id=org,
+            idempotency_key=key,
+            transaction_id="contention_tx",
+            action_name="contention_action",
+            method="POST",
+            path="/contention",
+            request_fingerprint=fp,
+            request_payload={"n": 7},
+            require_dry_run=False,
+        )
+        return outcome.state, outcome
+    except Exception as exc:  # noqa: BLE001 — counted as an unexpected outcome
+        return f"EXCEPTION:{type(exc).__name__}", None
+
+
+def _exercise_contention_backend(backend: str, pods: list[Any]) -> ContentionBackendResult:
+    org = f"contention-{uuid.uuid4().hex[:8]}"
+    key = f"key-{uuid.uuid4().hex[:8]}"
+    fp = f"fp-{uuid.uuid4().hex[:8]}"
+    n = len(pods)
+
+    barrier = threading.Barrier(n)
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        outcomes = list(
+            pool.map(lambda s: _contention_reserve(s, barrier, org, key, fp), pods)
+        )
+
+    states = [st for st, _ in outcomes]
+    winners = [(st, oc) for st, oc in outcomes if st == "RESERVED"]
+    conflicts = sum(1 for st in states if st == "CONFLICT_IN_FLIGHT")
+    unexpected = [st for st in states if st not in ("RESERVED", "CONFLICT_IN_FLIGHT")]
+
+    # Winner commits; losers carry no lease and cannot.
+    commits = 0
+    if len(winners) == 1:
+        winner_store = pods[states.index("RESERVED")]
+        lease = winners[0][1].lease_token
+        commits += 1 if winner_store.commit_execution(
+            org_id=org,
+            idempotency_key=key,
+            lease_token=lease,
+            pre_state_snapshot={"prior": None},
+            status_code=200,
+            response_body={"ok": True, "n": 7},
+            response_headers=[("content-type", "application/json")],
+            actor_sub="contention-agent",
+            actor_act=None,
+        ) else 0
+
+    seqs: set[int] = set()
+    for store in pods:
+        try:
+            record = store.get(key, org_id=org)
+        except Exception as exc:  # noqa: BLE001 — counted as an unexpected outcome
+            unexpected.append(f"GET_EXCEPTION:{type(exc).__name__}")
+            continue
+        if record is not None and record.status == "COMMITTED":
+            seqs.add(record.record_seq)
+
+    replay_states = 0
+    for store in pods:
+        st, _ = _contention_reserve(store, _NullBarrier(), org, key, fp)
+        if st == "REPLAY":
+            replay_states += 1
+
+    correct = (
+        len(winners) == 1
+        and conflicts == n - 1
+        and not unexpected
+        and commits == 1
+        and len(seqs) == 1
+        and replay_states == n
+    )
+    return ContentionBackendResult(
+        backend=backend,
+        pods=n,
+        reserved_winners=len(winners),
+        conflict_in_flight=conflicts,
+        replay_states=replay_states,
+        unexpected=unexpected,
+        committed_seqs=sorted(seqs),
+        commits_total=commits,
+        correct=correct,
+    )
+
+
+class _NullBarrier:
+    """Single-threaded stand-in for threading.Barrier on non-racing calls."""
+
+    def wait(self) -> None:
+        return None
+
+
+def run_contention_eval(work_dir: Path | None = None) -> ContentionEvalResult:
+    """Race N independent store instances (pods) on one idempotency key per
+    backend and verify exactly-once semantics plus REPLAY-on-repeat."""
+    tmp_ctx = tempfile.TemporaryDirectory() if work_dir is None else None
+    root = Path(tmp_ctx.name) if tmp_ctx is not None else work_dir
+    assert root is not None
+
+    results: list[ContentionBackendResult] = []
+
+    # In-memory — one shared instance (its deployment model is single-process;
+    # the contention guarantee measured here is thread safety).
+    inmem = InMemoryIdempotencyStore()
+    pods = [inmem for _ in range(_CONTENTION_PODS)]
+    results.append(_exercise_contention_backend("inmemory_shared", pods))
+
+    # File-backed SQLite — independent connections on one file ≈ pods.
+    db_path = str(root / "contention.db")
+    sql_pods = [SQLiteIdempotencyStore(db_path) for _ in range(_CONTENTION_PODS)]
+    try:
+        results.append(_exercise_contention_backend("sqlite_file_multi", sql_pods))
+    finally:
+        for store in sql_pods:
+            store.close()
+
+    # Postgres — independent psycopg connections ≈ pods (env-gated).
+    pg_dsn = os.environ.get("AGENT_SDK_TEST_PG_DSN")
+    if pg_dsn and _HAS_PSYCOPG:
+        psycopg_mod: Any = importlib.import_module("psycopg")
+        conns = [psycopg_mod.connect(pg_dsn) for _ in range(_CONTENTION_PODS)]
+        pg_pods = [PostgresIdempotencyStore(c) for c in conns]
+        try:
+            results.append(_exercise_contention_backend("postgres_multi", pg_pods))
+        finally:
+            for pg_store in pg_pods:
+                try:
+                    pg_store.clear()
+                    pg_store.close()
+                except Exception:  # noqa: BLE001 — cleanup must not mask failures
+                    pass
+            for conn in conns:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001 — cleanup must not mask failures
+                    pass
+
+    # Redis — independent clients ≈ pods (env-gated).
+    redis_url = os.environ.get("AGENT_SDK_TEST_REDIS_URL")
+    if redis_url and _HAS_REDIS:
+        redis_mod: Any = importlib.import_module("redis")
+        prefix = f"contention:{uuid.uuid4().hex[:6]}"
+        clients = [
+            redis_mod.Redis.from_url(redis_url, decode_responses=True)
+            for _ in range(_CONTENTION_PODS)
+        ]
+        rd_pods = [RedisIdempotencyStore(c, key_prefix=prefix) for c in clients]
+        try:
+            results.append(_exercise_contention_backend("redis_multi", rd_pods))
+        finally:
+            for rd_store in rd_pods:
+                try:
+                    rd_store.clear()
+                    rd_store.close()
+                except Exception:  # noqa: BLE001 — cleanup must not mask failures
+                    pass
+            for client in clients:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001 — cleanup must not mask failures
+                    pass
+
+    if tmp_ctx is not None:
+        tmp_ctx.cleanup()
+
+    return ContentionEvalResult(
+        backends=results,
+        backends_exercised=len(results),
+        pods_per_backend=_CONTENTION_PODS,
+        all_correct=all(r.correct for r in results),
     )

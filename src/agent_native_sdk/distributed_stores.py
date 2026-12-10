@@ -760,7 +760,13 @@ class PostgresIdempotencyStore:
         request_fingerprint: str,
         request_payload: dict[str, Any],
         now: float,
-    ) -> str:
+    ) -> str | None:
+        # Atomic exactly-once gate: the conflict update only reclaims an
+        # EXPIRED IN_FLIGHT row. Any other existing row (active lease,
+        # COMMITTED, rolled_back) makes the statement a no-op so the caller
+        # can re-evaluate and return the right CONFLICT/REPLAY outcome —
+        # an unconditional DO UPDATE would let a racing pod clobber the
+        # winner's lease.
         token = uuid.uuid4().hex
         expires_at = now + self._in_flight_ttl
         payload_json = json.dumps(request_payload, sort_keys=True, default=str)
@@ -791,6 +797,9 @@ class PostgresIdempotencyStore:
                     expires_at = EXCLUDED.expires_at,
                     lease_token = EXCLUDED.lease_token,
                     created_at = EXCLUDED.created_at
+                WHERE agent_idempotency_records.status = 'IN_FLIGHT'
+                    AND agent_idempotency_records.expires_at <= %s
+                RETURNING seq
                 """,
                 (
                     org,
@@ -804,9 +813,11 @@ class PostgresIdempotencyStore:
                     expires_at,
                     token,
                     now,
+                    now,
                 ),
             )
-        return token
+            row = cur.fetchone()
+        return token if row is not None else None
 
     def reserve_execution(
         self,
@@ -870,7 +881,29 @@ class PostgresIdempotencyStore:
             request_payload,
             now,
         )
-        return ReservationOutcome(state="RESERVED", lease_token=token, claimed_dry_run_expiry=claimed_exp)
+        if token is not None:
+            return ReservationOutcome(state="RESERVED", lease_token=token, claimed_dry_run_expiry=claimed_exp)
+        return self._resolve_lost_reserve(
+            conn, org, idempotency_key, request_fingerprint, claimed_exp, now
+        )
+
+    def _resolve_lost_reserve(
+        self,
+        conn: DBAPIConnection,
+        org: str,
+        idempotency_key: str,
+        request_fingerprint: str,
+        claimed_exp: float | None,
+        now: float,
+    ) -> ReservationOutcome:
+        # Lost the reserve race — a non-reclaimable row now exists. Refund the
+        # consumed dry-run approval, then re-read and evaluate it.
+        if claimed_exp is not None:
+            self._restore_approval_unlocked(conn, org, request_fingerprint, claimed_exp, now)
+        existing = self._check_existing_for_reserve(conn, org, idempotency_key, request_fingerprint, now)
+        if existing is not None:
+            return existing
+        return ReservationOutcome(state="CONFLICT_IN_FLIGHT")
 
     def commit_execution(
         self,

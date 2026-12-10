@@ -62,6 +62,8 @@ catches tampered/mispaired artifacts and survives store restart, a
 (records, previews, error bodies, rollback results, audit export JSONL,
 telemetry, metrics, diagnostics) for leaked secret values, a
 `selfhost_posture` dimension verifying zero added third-party modules,
+  plus `multiworker_exactly_once` covering the multi-pod contention lane
+  (exactly-one RESERVED winner per backend under an 8-pod barrier race),
 zero import-time socket attempts, bounded cold-import cost, and
 machine-discoverable reversibility wire fields on `tools.json`, and
 three safety-contract scenarios

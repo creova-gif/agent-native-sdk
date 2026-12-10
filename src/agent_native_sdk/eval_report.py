@@ -506,7 +506,6 @@ def _selfhost_dimensions(report: Any) -> list[EvalDimension]:
     added = int(_get(report, "selfhost_added_modules", 0) or 0)
     sockets = int(_get(report, "selfhost_socket_attempts", 0) or 0)
     cold_ms = float(_get(report, "selfhost_cold_import_ms", 0.0) or 0.0)
-    missing = int(_get(report, "selfhost_wire_fields_missing", 0) or 0)
     ok = bool(_get(report, "selfhost_all_correct", False))
     return [
         EvalDimension(
@@ -529,6 +528,56 @@ def _selfhost_dimensions(report: Any) -> list[EvalDimension]:
                 "Cold-import is median-of-3 subprocess runs; the bound is a "
                 "regression guard, not a perf claim. tools.json reversibility "
                 "schema fields are asserted machine-discoverable."
+            ),
+        )
+    ]
+
+
+def _contention_dimensions(report: Any) -> list[EvalDimension]:
+    """Score the multi-pod contention lane — N independent store
+    instances racing one idempotency key must yield exactly one
+    RESERVED winner, all others CONFLICT_IN_FLIGHT, single committed
+    record_seq, and REPLAY on every repeat reserve."""
+    exercised = int(_get(report, "contention_backends_exercised", -1))
+    if exercised < 0:
+        return [
+            EvalDimension(
+                name="multiworker_exactly_once",
+                status="NOT_RUN",
+                threshold="contention eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no contention fields; "
+                    "run_contention_eval() was not part of this run."
+                ),
+            )
+        ]
+    pods = int(_get(report, "contention_pods_per_backend", 0) or 0)
+    winners = int(_get(report, "contention_winners_total", 0) or 0)
+    conflicts = int(_get(report, "contention_conflicts_total", 0) or 0)
+    unexpected = int(_get(report, "contention_unexpected_total", 0) or 0)
+    ok = bool(_get(report, "contention_all_correct", False)) and exercised >= 2
+    return [
+        EvalDimension(
+            name="multiworker_exactly_once",
+            status="PASS" if ok else "FAIL",
+            threshold=(
+                "exactly 1 RESERVED winner per backend, N-1 "
+                "CONFLICT_IN_FLIGHT, single committed seq, all-REPLAY retry"
+            ),
+            measured=(
+                f"{exercised} backends x{pods} pods — "
+                f"{winners} winners, {conflicts} conflicts, "
+                f"{unexpected} unexpected"
+            ),
+            detail=(
+                "Each backend runs N independent store instances (pods) "
+                "barrier-racing reserve_execution on one (org, key): "
+                "inmemory (shared instance), SQLite (multi-connection file), "
+                "plus Postgres/Redis when the env-gated live lane is "
+                "configured. Exactly-once requires atomic reserve — this is "
+                "the probe that caught the Postgres blind-upsert race. "
+                "Backend count varies with environment; >=2 is the floor."
             ),
         )
     ]
@@ -730,6 +779,7 @@ def build_report_card(
     dims.extend(_audit_dimensions(benchmark))
     dims.extend(_redaction_dimensions(benchmark))
     dims.extend(_selfhost_dimensions(benchmark))
+    dims.extend(_contention_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())
     if extra_dimensions:

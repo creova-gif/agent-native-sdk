@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent_native_sdk import AgentNativeSDK, InMemoryIdempotencyStore, agent_action
 from agent_native_sdk.eval_harness import (
     run_audit_integrity_eval,
+    run_contention_eval,
     run_crm_10_task_benchmark,
     run_heal_detection_eval,
     run_recovery_turn_eval,
@@ -110,6 +111,12 @@ class FullBenchmarkReport:
     selfhost_tools_checked: int
     selfhost_wire_fields_missing: int
     selfhost_all_correct: bool
+    contention_backends_exercised: int
+    contention_pods_per_backend: int
+    contention_winners_total: int
+    contention_conflicts_total: int
+    contention_unexpected_total: int
+    contention_all_correct: bool
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -323,6 +330,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     audit = run_audit_integrity_eval()
     redact = run_redaction_eval()
     selfhost = run_selfhost_eval()
+    contention = run_contention_eval()
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -380,6 +388,12 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         selfhost_tools_checked=selfhost.tools_checked,
         selfhost_wire_fields_missing=selfhost.wire_fields_missing,
         selfhost_all_correct=selfhost.all_correct,
+        contention_backends_exercised=contention.backends_exercised,
+        contention_pods_per_backend=contention.pods_per_backend,
+        contention_winners_total=sum(b.reserved_winners for b in contention.backends),
+        contention_conflicts_total=sum(b.conflict_in_flight for b in contention.backends),
+        contention_unexpected_total=sum(len(b.unexpected) for b in contention.backends),
+        contention_all_correct=contention.all_correct,
     )
 
 
@@ -449,6 +463,13 @@ def main() -> int:
             f"wire_tools={report.selfhost_tools_checked} "
             f"(missing_fields={report.selfhost_wire_fields_missing})"
         )
+        print(
+            f"  Contention Eval (multi-pod exactly-once): "
+            f"backends={report.contention_backends_exercised} x{report.contention_pods_per_backend} pods | "
+            f"winners={report.contention_winners_total} "
+            f"conflicts={report.contention_conflicts_total} "
+            f"unexpected={report.contention_unexpected_total}"
+        )
 
     if args.check:
         failures: list[str] = []
@@ -498,6 +519,13 @@ def main() -> int:
                 f"socket_attempts={report.selfhost_socket_attempts} "
                 f"cold_import={report.selfhost_cold_import_ms:.1f}ms "
                 f"wire_fields_missing={report.selfhost_wire_fields_missing}"
+            )
+        if not report.contention_all_correct or report.contention_backends_exercised < 2:
+            failures.append(
+                "contention eval failed — "
+                f"backends={report.contention_backends_exercised} "
+                f"winners={report.contention_winners_total} "
+                f"unexpected={report.contention_unexpected_total}"
             )
         if failures:
             sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")
