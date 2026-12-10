@@ -127,6 +127,7 @@ from agent_native_sdk.security import (
     authenticate_request_claims,
     authenticate_request_org,
     redact_sensitive_data,
+    redact_sensitive_text,
     resolve_gateway_mode,
 )
 from agent_native_sdk.store import (
@@ -541,7 +542,9 @@ class AgentNativeSDK:
     async def _handle_agent_action_error(self, request: AnyRequest, exc: Exception) -> Response:
         spec = self._lookup_request_spec(request)
         assert isinstance(exc, AgentActionError)
-        err_resp = build_action_error_response(exc, spec=spec)
+        err_resp = build_action_error_response(
+            exc, spec=spec, payload=getattr(request.state, "agent_raw_body", None)
+        )
         request.state.agent_error_code = err_resp.error_code
         request.state.is_agent_error = True
         trace_id = getattr(request.state, "trace_id", None)
@@ -862,12 +865,27 @@ class AgentNativeSDK:
         try:
             preview = await self._execute_dry_run(ctx.spec, validated_payload)
         except AgentActionError as exc:
-            return self._finalize_error_model(ctx, exc.status_code, build_action_error_response(exc, spec=ctx.spec))
+            return self._finalize_error_model(
+                ctx,
+                exc.status_code,
+                build_action_error_response(exc, spec=ctx.spec, payload=validated_payload),
+            )
         except Exception as exc:
-            err = _build_internal_error("DRY_RUN_FAILED", f"Dry-run failed for '{ctx.spec.name}': {exc}", ctx.spec)
+            err = _build_internal_error(
+                "DRY_RUN_FAILED",
+                f"Dry-run failed for '{ctx.spec.name}': {redact_sensitive_text(str(exc), validated_payload)}",
+                ctx.spec,
+            )
             return self._finalize_error_model(ctx, 500, err)
         await self._store_await("record_dry_run_approval", fingerprint, org_id=ctx.org_id)
         preview.state_diff = redact_sensitive_data(preview.state_diff)
+        preview.summary = redact_sensitive_text(preview.summary, validated_payload)
+        preview.planned_changes = [
+            redact_sensitive_text(change, validated_payload) for change in preview.planned_changes
+        ]
+        preview.warnings = [
+            redact_sensitive_text(warning, validated_payload) for warning in preview.warnings
+        ]
         resp = JSONResponse(status_code=200, content=preview.model_dump())
         return self._finalize_action_response(ctx, resp)
 
@@ -889,15 +907,18 @@ class AgentNativeSDK:
         try:
             return await self._call_next_with_timeout(request, call_next)
         except AgentActionError as exc:
-            err = build_action_error_response(exc, spec=ctx.spec)
+            raw_body = getattr(request.state, "agent_raw_body", None)
+            err = build_action_error_response(exc, spec=ctx.spec, payload=raw_body)
             request.state.agent_error_code = err.error_code
             request.state.is_agent_error = True
             apply_error_contract(err, exc.status_code, trace_id=ctx.trace_id)
             return JSONResponse(status_code=exc.status_code, content=err.model_dump())
         except Exception as exc:
+            raw_body = getattr(request.state, "agent_raw_body", None)
             err = _build_internal_error(
                 "INTERNAL_ACTION_ERROR",
-                f"Unhandled exception in action '{ctx.spec.name}': {exc}",
+                f"Unhandled exception in action '{ctx.spec.name}': "
+                f"{redact_sensitive_text(str(exc), raw_body)}",
                 ctx.spec,
             )
             request.state.agent_error_code = err.error_code
@@ -920,11 +941,18 @@ class AgentNativeSDK:
                 ctx, 504, _build_action_timeout_error(ctx.spec, self.action_timeout_seconds)
             )
         except AgentActionError as exc:
-            return self._finalize_error_model(ctx, exc.status_code, build_action_error_response(exc, spec=ctx.spec))
+            return self._finalize_error_model(
+                ctx,
+                exc.status_code,
+                build_action_error_response(
+                    exc, spec=ctx.spec, payload=getattr(request.state, "agent_raw_body", None)
+                ),
+            )
         except Exception as exc:
             err = _build_internal_error(
                 "INTERNAL_ACTION_ERROR",
-                f"Unhandled exception in action '{ctx.spec.name}': {exc}",
+                f"Unhandled exception in action '{ctx.spec.name}': "
+                f"{redact_sensitive_text(str(exc), getattr(request.state, 'agent_raw_body', None))}",
                 ctx.spec,
             )
             return self._finalize_error_model(ctx, 500, err)
@@ -955,11 +983,15 @@ class AgentNativeSDK:
         try:
             return await self._capture_snapshot_dict(ctx.spec, validated_payload), None
         except AgentActionError as exc:
-            return None, (exc.status_code, build_action_error_response(exc, spec=ctx.spec))
+            return None, (
+                exc.status_code,
+                build_action_error_response(exc, spec=ctx.spec, payload=validated_payload),
+            )
         except Exception as exc:
             err = _build_internal_error(
                 "SNAPSHOT_FAILED",
-                f"Pre-execution snapshot failed for '{ctx.spec.name}': {exc}",
+                f"Pre-execution snapshot failed for '{ctx.spec.name}': "
+                f"{redact_sensitive_text(str(exc), validated_payload)}",
                 ctx.spec,
             )
             return None, (500, err)
@@ -1030,17 +1062,24 @@ class AgentNativeSDK:
             return self._finalize_error_model(ctx, 504, err)
         except Exception as exc:
             await self._abort_reserved_execution(ctx, outcome, fingerprint)
-            return self._finalize_downstream_exception(ctx, exc)
+            return self._finalize_downstream_exception(ctx, exc, validated_payload)
         return await self._finalize_mutation_response(
             ctx, request, outcome, fingerprint, validated_payload, pre_snapshot, response
         )
 
-    def _finalize_downstream_exception(self, ctx: _ActionContext, exc: Exception) -> Response:
+    def _finalize_downstream_exception(
+        self, ctx: _ActionContext, exc: Exception, validated_payload: dict[str, Any]
+    ) -> Response:
         if isinstance(exc, AgentActionError):
-            return self._finalize_error_model(ctx, exc.status_code, build_action_error_response(exc, spec=ctx.spec))
+            return self._finalize_error_model(
+                ctx,
+                exc.status_code,
+                build_action_error_response(exc, spec=ctx.spec, payload=validated_payload),
+            )
         err = _build_internal_error(
             "INTERNAL_ACTION_ERROR",
-            f"Unhandled exception in action '{ctx.spec.name}': {exc}",
+            f"Unhandled exception in action '{ctx.spec.name}': "
+            f"{redact_sensitive_text(str(exc), validated_payload)}",
             ctx.spec,
         )
         return self._finalize_error_model(ctx, 500, err)
@@ -1234,7 +1273,10 @@ class AgentNativeSDK:
                 )
             )
         except Exception as exc:
-            return None, f"{record.action_name}: {exc}"
+            return None, (
+                f"{record.action_name}: "
+                f"{redact_sensitive_text(str(exc), record.request_payload)}"
+            )
         return (res if isinstance(res, dict) else restored_info), None
 
     async def _release_unfinished_claims(

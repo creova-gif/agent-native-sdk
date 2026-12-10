@@ -445,6 +445,46 @@ def _audit_dimensions(report: Any) -> list[EvalDimension]:
     ]
 
 
+def _redaction_dimensions(report: Any) -> list[EvalDimension]:
+    """Score the redaction/leakage eval — no raw secret value may appear on any
+    SDK-owned egress surface (records, previews, error bodies, export, logs)."""
+    total = int(_get(report, "redact_surfaces_checked", 0) or 0)
+    if not total:
+        return [
+            EvalDimension(
+                name="secret_redaction_coverage",
+                status="NOT_RUN",
+                threshold="redaction eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no redaction fields; "
+                    "run_redaction_eval() was not part of this run."
+                ),
+            )
+        ]
+    clean = int(_get(report, "redact_clean_surfaces", 0) or 0)
+    leaks = int(_get(report, "redact_leaks_total", 0) or 0)
+    all_clean = bool(_get(report, "redact_all_clean", False))
+    return [
+        EvalDimension(
+            name="secret_redaction_coverage",
+            status="PASS" if all_clean else "FAIL",
+            threshold="0 leaked secret values across all egress surfaces",
+            measured=(
+                f"{clean}/{total} surfaces leak-free, {leaks} leaked value(s)"
+            ),
+            detail=(
+                "Secret-shaped payloads (api_key, password, token, nested + "
+                "beyond-cap depth) driven through records, dry-run preview, "
+                "422/428/409 error bodies, rollback preview/result, audit "
+                "export JSONL, telemetry logs, metrics and diagnostics. "
+                "[REDACTED] markers and a non-sensitive canary prove masking "
+                "is field-level, not wholesale suppression."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -639,6 +679,7 @@ def build_report_card(
     dims.extend(_recovery_dimensions(benchmark))
     dims.extend(_heal_dimensions(benchmark))
     dims.extend(_audit_dimensions(benchmark))
+    dims.extend(_redaction_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())
     if extra_dimensions:

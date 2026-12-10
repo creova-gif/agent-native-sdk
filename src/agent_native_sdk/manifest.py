@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from agent_native_sdk.security import redact_sensitive_data
 from agent_native_sdk.store import IdempotencyStore, StoredIdempotencyRecord
 
 MANIFEST_SCHEMA_VERSION = "agent-sdk-manifest/1"
@@ -695,6 +696,9 @@ def _record_to_entry(record: StoredIdempotencyRecord) -> dict[str, Any]:
     stays compact while remaining integrity-bound to the stored bytes.
     """
     entry = asdict(record)
+    for field_name in ("request_payload", "pre_state_snapshot", "response_body"):
+        if field_name in entry:
+            entry[field_name] = redact_sensitive_data(entry[field_name])
     raw = entry.pop("response_raw_bytes", None)
     if raw is not None:
         entry["response_raw_bytes_sha256"] = hashlib.sha256(raw).hexdigest()

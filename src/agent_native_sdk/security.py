@@ -7,7 +7,7 @@ import math
 import os
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn
 
@@ -288,10 +288,81 @@ def _redact_list(items: list[Any], depth: int) -> list[Any]:
     return [redact_sensitive_data(item, _depth=depth + 1) for item in items]
 
 
+_MAX_REDACTION_DEPTH: Final = 16
+
+
+def _leaf_children(value: Any) -> list[Any] | None:
+    if isinstance(value, Mapping):
+        return list(value.values())
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return None
+
+
+_MAX_LEAF_DEPTH: Final = 256
+
+
+def _iter_sensitive_leaf_strings(value: Any, *, _depth: int) -> Iterator[str]:
+    """Yield every leaf string inside ``value`` (used for subtrees under a sensitive key)."""
+    if _depth > _MAX_LEAF_DEPTH:
+        return
+    children = _leaf_children(value)
+    if children is None:
+        if isinstance(value, str) and value:
+            yield value
+        return
+    for child in children:
+        yield from _iter_sensitive_leaf_strings(child, _depth=_depth + 1)
+
+
+def _keyed_items(payload: Any) -> Iterator[tuple[Any, Any]] | None:
+    if isinstance(payload, Mapping):
+        return iter(payload.items())
+    if isinstance(payload, (list, tuple)):
+        return enumerate(payload)
+    return None
+
+
+def iter_sensitive_values(payload: Any, *, _depth: int = 0) -> Iterator[str]:
+    """Yield raw string values nested under sensitive keys within ``payload``.
+
+    Subtrees beyond the structured-redaction depth cap are treated as fully
+    sensitive — ``redact_sensitive_data`` replaces them wholesale, so any leaf
+    string they contain must be masked in free text too.
+    """
+    if _depth > _MAX_REDACTION_DEPTH:
+        yield from _iter_sensitive_leaf_strings(payload, _depth=0)
+        return
+    items = _keyed_items(payload)
+    if items is None:
+        return
+    for key, val in items:
+        if _is_sensitive_key(key):
+            yield from _iter_sensitive_leaf_strings(val, _depth=0)
+        else:
+            yield from iter_sensitive_values(val, _depth=_depth + 1)
+
+
+def redact_sensitive_text(text: str, payload: Any) -> str:
+    """Mask sensitive payload values embedded inside free-text ``text``.
+
+    Used for strings the SDK composes from payloads (planned_changes,
+    exception messages) where key-aware redaction cannot apply.
+    """
+    for secret in sorted(set(iter_sensitive_values(payload)), key=len, reverse=True):
+        if len(secret) >= 4:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
 def redact_sensitive_data(value: Any, *, _depth: int = 0) -> Any:
-    """Recursively redact sensitive dictionary fields up to depth 6 without mutating input."""
-    if _depth > 6:
-        return value
+    """Recursively redact sensitive dictionary fields to depth 16 without mutating input.
+
+    Beyond the depth cap the value is replaced with ``"[REDACTED]"`` outright —
+    a pathologically nested structure can never emit raw secrets.
+    """
+    if _depth > _MAX_REDACTION_DEPTH:
+        return "[REDACTED]"
     if isinstance(value, dict):
         return _redact_dict(value, _depth)
     if isinstance(value, list):

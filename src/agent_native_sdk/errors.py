@@ -8,6 +8,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from agent_native_sdk.models import ActionSpec, AgentActionError, AgentErrorResponse, FieldErrorHint
+from agent_native_sdk.security import redact_sensitive_data, redact_sensitive_text
 
 _IGNORED_LOC_PREFIXES: Final[frozenset[str]] = frozenset({"body", "query", "path"})
 _CONSTRAINT_KEYS: Final[tuple[str, ...]] = (
@@ -275,19 +276,39 @@ def build_example_payload_from_schema(
     return example
 
 
+def _scrub_field_hint(hint: FieldErrorHint, payload: Any) -> FieldErrorHint:
+    return hint.model_copy(
+        update={
+            "issue": redact_sensitive_text(hint.issue, payload),
+            "suggested_fix": redact_sensitive_text(hint.suggested_fix, payload),
+            "example_value": redact_sensitive_data(hint.example_value),
+        }
+    )
+
+
 def build_action_error_response(
     exc: AgentActionError,
     spec: ActionSpec | None = None,
+    payload: dict[str, Any] | None = None,
 ) -> AgentErrorResponse:
-    """Convert an AgentActionError into a structured AgentErrorResponse."""
+    """Convert an AgentActionError into a structured AgentErrorResponse.
+
+    ``payload`` is the request's submitted body; app-authored error text and
+    examples are scrubbed against its sensitive values so echoed payloads can
+    never carry secrets into an error response body.
+    """
     fallback_example = spec.example_payload if spec else None
     return AgentErrorResponse(
         error_code=exc.error_code,
-        message=exc.message,
+        message=redact_sensitive_text(exc.message, payload),
         action_name=spec.name if spec else None,
-        field_hints=exc.field_hints,
-        retry_example=exc.retry_example or fallback_example,
-        recovery_suggestion=exc.recovery_suggestion,
+        field_hints=[_scrub_field_hint(h, payload) for h in exc.field_hints],
+        retry_example=redact_sensitive_data(exc.retry_example or fallback_example),
+        recovery_suggestion=(
+            redact_sensitive_text(exc.recovery_suggestion, payload)
+            if exc.recovery_suggestion is not None
+            else None
+        ),
     )
 
 
@@ -550,6 +571,9 @@ def build_validation_error_response(
     retry_example = copy.deepcopy(base_example)
     if isinstance(raw_body, dict):
         _merge_raw_into_example(retry_example, raw_body)
+    # The merged caller payload is echoed back to the same caller, but error
+    # bodies flow into agent traces/logs — sensitive keys must not echo raw.
+    retry_example = redact_sensitive_data(retry_example)
     field_hints = [_build_single_field_hint(err, input_schema, base_example, retry_example) for err in errors]
     action_name = spec.name if spec else None
     return AgentErrorResponse(

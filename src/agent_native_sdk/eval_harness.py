@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import json
+import logging
 import re
 import tempfile
 import time
@@ -10,7 +12,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from agent_native_sdk.decorators import agent_action
 from agent_native_sdk.demo_crm import create_crm_app
@@ -1244,4 +1246,293 @@ def run_audit_integrity_eval(work_dir: Path | None = None) -> AuditIntegrityEval
         detection_rate=round(detected_total / tampered_total, 4) if tampered_total else 1.0,
         restart_persistence=restart_ok,
         all_correct=all(r.correct for r in results),
+    )
+
+
+# ---------------------------------------------------------------------------
+# MOAT-E1 redaction/leakage eval — proves "redaction-by-default" across every
+# SDK-owned egress surface: records, previews, error bodies, rollback results,
+# audit export, telemetry logs, metrics. Secret VALUES are scanned for, never
+# assumed absent; a non-sensitive canary proves masking is field-level.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class RedactionSurfaceResult:
+    surface: str
+    expect_marker: bool
+    expect_canary: bool
+    leaked_values: list[str]
+    marker_observed: bool
+    canary_visible: bool
+    correct: bool
+
+
+@dataclass(slots=True)
+class RedactionEvalResult:
+    surfaces: list[RedactionSurfaceResult]
+    surfaces_checked: int
+    clean_surfaces: int
+    leaks_total: int
+    all_clean: bool
+
+
+class _SecretsBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    record_id: str
+    tier: Literal["free", "pro", "enterprise"]
+
+
+_SECRET_VALUES = [
+    "sk-live-9f3aXq",
+    "hunter2-pw",
+    "tok-abc123",
+    "deep-pw-7",
+    "deep-token-18",
+]
+_CANARY = "safe-text-99"
+
+
+def _wrap_secret(key: str, value: str, depth: int) -> dict[str, Any]:
+    """Nest ``{key: value}`` under ``depth`` wrapper keys (a, b, c, ...).
+
+    ``depth=16`` places the secret-bearing dict one level beyond the redaction
+    recursion cap so it must be redacted wholesale, not passed through raw.
+    """
+    node: dict[str, Any] = {key: value}
+    for idx in range(depth - 1, -1, -1):
+        node = {chr(ord("a") + idx % 26): node}
+    return node
+
+_SECRETS_PAYLOAD: dict[str, Any] = {
+    "record_id": "r_sec",
+    "tier": "pro",
+    "api_key": "sk-live-9f3aXq",
+    "profile": {"password": "hunter2-pw", "note": "ordinary"},
+    "contacts": [{"auth_token": "tok-abc123", "name": "agent"}],
+    "deep": {"l1": {"l2": {"l3": {"l4": {"l5": {"secret": "deep-pw-7"}}}}}},
+    "deeper": _wrap_secret("token", "deep-token-18", 16),
+    "visible": _CANARY,
+}
+
+
+def _build_redaction_eval_app() -> tuple[FastAPI, AgentNativeSDK, TestClient]:
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="RedactionEval")
+
+    @app.post("/secrets/op")
+    @agent_action(
+        name="secret_op",
+        description="Mutation whose payload carries sensitive keys at several depths.",
+        snapshot_fn=lambda p: {"prior": dict(p)},
+        rollback_fn=lambda _p, _s, _r: {"rolled_back": True},
+        example_payload={"record_id": "r", "tier": "pro"},
+    )
+    async def secret_op(body: _SecretsBody) -> dict[str, Any]:
+        return {"ok": True, "record_id": body.record_id}
+
+    @app.post("/secrets/gated")
+    @agent_action(
+        name="secret_gated",
+        description="Destructive op requiring a dry-run preview first.",
+        destructive=True,
+        require_dry_run=True,
+        snapshot_fn=lambda p: {"prior": dict(p)},
+        rollback_fn=lambda _p, _s, _r: {"rolled_back": True},
+        example_payload={"record_id": "r", "tier": "pro"},
+    )
+    async def secret_gated(body: _SecretsBody) -> dict[str, Any]:
+        return {"ok": True, "record_id": body.record_id}
+
+    def _boom(payload: dict[str, Any]) -> Any:
+        raise ValueError(f"rejecting payload {payload}")
+
+    @app.post("/secrets/boom")
+    @agent_action(
+        name="boom_op",
+        description="Handler that raises with the payload embedded in the exception message.",
+        snapshot_fn=lambda p: {"prior": dict(p)},
+        rollback_fn=lambda _p, _s, _r: {"rolled_back": True},
+        example_payload={"record_id": "r", "tier": "pro"},
+    )
+    async def boom_op(body: _SecretsBody) -> dict[str, Any]:
+        _boom(body.model_dump())
+        return {"ok": True}
+
+    @app.post("/secrets/boom_dry")
+    @agent_action(
+        name="boom_dry_op",
+        description="Dry-run fn that raises with the payload embedded in the exception message.",
+        dry_run_fn=_boom,
+        example_payload={"record_id": "r", "tier": "pro"},
+    )
+    async def boom_dry(body: _SecretsBody) -> dict[str, Any]:
+        return {"ok": True, "record_id": body.record_id}
+
+    sdk.mount(app)
+    return app, sdk, TestClient(app)
+
+
+def _red_post(
+    client: TestClient,
+    path: str,
+    payload: dict[str, Any],
+    *,
+    key: str | None = None,
+    tx: str | None = None,
+    dry_run: bool = False,
+) -> Any:
+    headers = {"X-Org-Id": "redeval_org"}
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    if tx is not None:
+        headers["X-Agent-Transaction-Id"] = tx
+    if dry_run:
+        headers["X-Dry-Run"] = "true"
+    return client.post(path, json=payload, headers=headers)
+
+
+def _surface_text(resp: Any) -> str:
+    text: str = resp.text
+    return text
+
+
+def run_redaction_eval(work_dir: Path | None = None) -> RedactionEvalResult:
+    """Scan every SDK-owned surface for secret-value leakage.
+
+    Commits records whose payloads carry sensitive keys at several depths
+    (top-level, nested, inside lists, within and beyond the recursion cap),
+    then serializes each egress surface and scans the emitted text for the
+    raw secret values. ``[REDACTED]`` markers and the non-sensitive canary
+    prove masking is field-level, not wholesale suppression.
+    """
+    tmp_ctx = tempfile.TemporaryDirectory() if work_dir is None else None
+    root = Path(tmp_ctx.name) if tmp_ctx is not None else work_dir
+    assert root is not None
+
+    _app, sdk, client = _build_redaction_eval_app()
+
+    # Capture the agent_native_sdk telemetry log stream for the whole run.
+    log_buf = io.StringIO()
+    handler = logging.StreamHandler(log_buf)
+    sdk_logger = logging.getLogger("agent_native_sdk")
+    prev_level = sdk_logger.level
+    sdk_logger.setLevel(logging.INFO)
+    sdk_logger.addHandler(handler)
+
+    texts: dict[str, tuple[str, bool, bool]] = {}  # surface -> (text, expect_marker, expect_canary)
+
+    try:
+        # 1) Commit k1 — record now holds the raw payload in the store.
+        r1 = _red_post(client, "/secrets/op", _SECRETS_PAYLOAD, key="red_k1", tx="red_tx1")
+        assert r1.status_code == 200, r1.text
+
+        # 2) 409 payload-mismatch — retry_example + diff surface.
+        drifted = dict(_SECRETS_PAYLOAD)
+        drifted["record_id"] = "r_sec_drift"
+        r409 = _red_post(client, "/secrets/op", drifted, key="red_k1", tx="red_tx1")
+        assert r409.status_code == 409, r409.text
+        texts["payload_mismatch_409"] = (_surface_text(r409), True, True)
+
+        # 3) 422 validation failure with secrets elsewhere in the body —
+        # retry_example merges the raw payload.
+        bad = dict(_SECRETS_PAYLOAD)
+        bad["tier"] = "platinum"
+        r422 = _red_post(client, "/secrets/op", bad, key="red_k_422", tx="red_tx2")
+        assert r422.status_code == 422, r422.text
+        # retry_example only carries schema-declared fields — no payload round-trip.
+        texts["validation_422"] = (_surface_text(r422), False, False)
+
+        # 4) Dry-run preview — state_diff carries the snapshot.
+        r_dry = _red_post(client, "/secrets/op", _SECRETS_PAYLOAD, key="red_k2", tx="red_tx3", dry_run=True)
+        assert r_dry.status_code == 200, r_dry.text
+        texts["dry_run_preview"] = (_surface_text(r_dry), True, True)
+
+        # 5) 428 DRY_RUN_REQUIRED — retry_example echoes the payload.
+        r428 = _red_post(client, "/secrets/gated", _SECRETS_PAYLOAD, key="red_k3", tx="red_tx4")
+        assert r428.status_code == 428, r428.text
+        texts["dry_run_required_428"] = (_surface_text(r428), True, True)
+
+        # 6) Non-destructive rollback preview over committed k1.
+        r_prev = client.get("/mcp/rollback/red_k1/preview", headers={"X-Org-Id": "redeval_org"})
+        assert r_prev.status_code == 200, r_prev.text
+        texts["rollback_preview"] = (_surface_text(r_prev), True, True)
+
+        # 7) Commit k4 then execute rollback — result carries restored snapshots.
+        r4 = _red_post(client, "/secrets/op", _SECRETS_PAYLOAD, key="red_k4", tx="red_tx5")
+        assert r4.status_code == 200, r4.text
+        r_rb = client.post("/mcp/rollback/red_k4", headers={"X-Org-Id": "redeval_org"})
+        assert r_rb.status_code == 200, r_rb.text
+        # rollback_fn output only — carries no payload fields.
+        texts["rollback_result"] = (_surface_text(r_rb), False, False)
+
+        # 8) Records inspection endpoint.
+        r_rec = client.get("/mcp/records", headers={"X-Org-Id": "redeval_org"})
+        assert r_rec.status_code == 200, r_rec.text
+        texts["records_endpoint"] = (_surface_text(r_rec), True, True)
+
+        # 9) Metrics + diagnostics — metadata only.
+        r_met = client.get("/mcp/metrics", headers={"X-Org-Id": "redeval_org"})
+        assert r_met.status_code == 200, r_met.text
+        texts["metrics_endpoint"] = (_surface_text(r_met), False, False)
+        r_diag = client.get("/mcp/diagnostics", headers={"X-Org-Id": "redeval_org"})
+        assert r_diag.status_code == 200, r_diag.text
+        texts["diagnostics_endpoint"] = (_surface_text(r_diag), False, False)
+
+        # 10) Exception paths — handler/dry_run_fn raise with payload embedded
+        # in the exception message; the error body must be scrubbed.
+        r500 = _red_post(client, "/secrets/boom", _SECRETS_PAYLOAD, key="red_k5", tx="red_tx6")
+        assert r500.status_code == 500, r500.text
+        texts["internal_error_500"] = (_surface_text(r500), True, True)
+        r500d = _red_post(
+            client, "/secrets/boom_dry", _SECRETS_PAYLOAD, key="red_k6", tx="red_tx7", dry_run=True
+        )
+        assert r500d.status_code == 500, r500d.text
+        texts["dry_run_failed_500"] = (_surface_text(r500d), True, True)
+
+        # 11) Audit export — operator artifact; must not carry raw secrets.
+        jsonl_path, _mp = write_export_files(
+            sdk.store, sdk.manifest_store, org_id="redeval_org",
+            seq_lo=1, seq_hi=100, out_dir=root, actor="eval",
+        )
+        texts["audit_export_jsonl"] = (jsonl_path.read_bytes().decode("utf-8"), True, True)
+    finally:
+        sdk_logger.removeHandler(handler)
+        sdk_logger.setLevel(prev_level)
+        sdk.close()
+
+    texts["telemetry_logs"] = (log_buf.getvalue(), False, False)
+
+    results: list[RedactionSurfaceResult] = []
+    for surface, (text, expect_marker, expect_canary) in texts.items():
+        leaked = [v for v in _SECRET_VALUES if v in text]
+        marker = "[REDACTED]" in text
+        canary = _CANARY in text
+        results.append(
+            RedactionSurfaceResult(
+                surface=surface,
+                expect_marker=expect_marker,
+                expect_canary=expect_canary,
+                leaked_values=leaked,
+                marker_observed=marker,
+                canary_visible=canary,
+                correct=(
+                    not leaked
+                    and (marker or not expect_marker)
+                    and (canary or not expect_canary)
+                ),
+            )
+        )
+
+    if tmp_ctx is not None:
+        tmp_ctx.cleanup()
+
+    leaks = sorted({v for r in results for v in r.leaked_values})
+    return RedactionEvalResult(
+        surfaces=results,
+        surfaces_checked=len(results),
+        clean_surfaces=sum(1 for r in results if not r.leaked_values),
+        leaks_total=len(leaks),
+        all_clean=all(r.correct for r in results),
     )

@@ -65,6 +65,10 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "audit_detection_rate": 1.0,
         "audit_restart_persistence": True,
         "audit_all_correct": True,
+        "redact_surfaces_checked": 13,
+        "redact_clean_surfaces": 13,
+        "redact_leaks_total": 0,
+        "redact_all_clean": True,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -310,6 +314,35 @@ class TestAuditDimensions:
             include_safety_scenarios=False,
         )
         dim = _dim(card, "audit_tamper_detection")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestRedactionDimensions:
+    def test_redaction_dim_present_and_pass(self) -> None:
+        card = build_report_card(_fake_report(), generated_at=_FIXED_TS)
+        dim = _dim(card, "secret_redaction_coverage")
+        assert dim.status == "PASS"
+        assert "13/13" in dim.measured
+
+    def test_redaction_fails_on_leak(self) -> None:
+        card = build_report_card(
+            _fake_report(
+                redact_clean_surfaces=12, redact_leaks_total=1, redact_all_clean=False
+            ),
+            generated_at=_FIXED_TS,
+        )
+        dim = _dim(card, "secret_redaction_coverage")
+        assert dim.status == "FAIL"
+        assert "1 leaked" in dim.measured
+
+    def test_redaction_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(redact_surfaces_checked=0),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "secret_redaction_coverage")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 

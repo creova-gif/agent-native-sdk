@@ -208,17 +208,29 @@ moats:
     capabilities: [published-benchmark-table, honest-unknown-semantics,
       redaction-by-default, threat-model-doc]
     implementation_status: shipped
-    maturity: M2
-    code_locations: [README.md, benchmarks/, docs/THREAT_MODEL.md]
-    evaluation: docs-vs-code drift checks in review; benchmark --check
+    maturity: M3
+    code_locations: [README.md, benchmarks/, docs/THREAT_MODEL.md,
+      src/agent_native_sdk/security.py, src/agent_native_sdk/eval_harness.py]
+    evaluation: run_redaction_eval — 13-surface secret-leakage scan on the
+      real HTTP pipeline (records, dry-run preview, 422/428/409 error bodies,
+      rollback preview/result, audit export JSONL, telemetry logs, metrics,
+      diagnostics, 500 exception paths) + secret_redaction_coverage report-card
+      dimension; benchmark --check gate
     benchmark_baseline: n/a
-    acceptance_threshold: no unverifiable superlatives in README/docs
-    latest_verified_result: moat claim corrected by CEO review (autoplan 2026-11-30)
-    evidence: [docs/designs/ceo-and-eng-review-plan.md review record]
-    risks: [trust is slow to compound; requires continued discipline]
-    next_milestone: T11a spec landed — claim-evidence pairing now enforced
-      in control-plane-ui-spec.md (reversibility-class rendering, honest
-      unknowns); replication challenge 2026-12-10 confirms audit cadence
+    acceptance_threshold: no unverifiable superlatives in README/docs AND zero
+      leaked secret values across all egress surfaces
+    latest_verified_result: redaction eval (2026-12) — 13/13 surfaces clean,
+      0 leaked values; eval found + fixed 4 real leaks — audit export, 428
+      retry_example, dry-run planned_changes, {exc} interpolations
+    evidence: [run_redaction_eval, tests/test_redaction_eval.py,
+      benchmarks/run_benchmarks.py, docs/designs/ceo-and-eng-review-plan.md
+      review record]
+    risks: [trust is slow to compound; requires continued discipline;
+      app-authored dry_run_fn free text scrubbed by value but novel key
+      shapes not in _SENSITIVE_KEY_PARTS could still pass through]
+    next_milestone: real-world redaction incident record + external
+      security review; honest-unknowns semantics remain demand-gated M4
+      evidence
 
   - id: MOAT-F1
     name: Ecosystem network effects

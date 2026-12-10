@@ -57,7 +57,10 @@ contract-vs-generic A/B (recovery completion with Wilson CI, intent
 preservation, turn cost), a `heal_signal_fidelity` dimension verifying
 `self_healed_count` precision/recall against scripted ground truth, an
 `audit_tamper_detection` dimension verifying the export checksum manifest
-catches tampered/mispaired artifacts and survives store restart, and
+catches tampered/mispaired artifacts and survives store restart, a
+`secret_redaction_coverage` dimension scanning 13 SDK-owned egress surfaces
+(records, previews, error bodies, rollback results, audit export JSONL,
+telemetry, metrics, diagnostics) for leaked secret values, and
 three safety-contract scenarios
 (irreversibility declaration, partial recovery, external-side-effect
 flagging) — plus a `NOT_RUN` `partner_workflow_coverage` dimension until

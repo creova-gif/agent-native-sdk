@@ -574,7 +574,7 @@ def _build_dry_run_required_error(spec: ActionSpec, validated_payload: dict[str,
                 example_value="true",
             )
         ],
-        retry_example=validated_payload,
+        retry_example=redact_sensitive_data(validated_payload),
         recovery_suggestion=(
             "Send the identical request with header 'X-Dry-Run: true' first, "
             "verify planned_changes, and then re-send without X-Dry-Run."
@@ -806,8 +806,13 @@ def _build_default_preview(
         summary=(
             f"Dry-run validated for '{spec.name}' ({spec.method} {spec.path}). No database mutations were committed."
         ),
-        planned_changes=[f"{spec.method} {spec.path} with parameters {validated_payload}"],
-        state_diff={"before": pre_snapshot, "proposed_input": validated_payload},
+        planned_changes=[
+            f"{spec.method} {spec.path} with parameters {redact_sensitive_data(validated_payload)}"
+        ],
+        state_diff={
+            "before": redact_sensitive_data(pre_snapshot),
+            "proposed_input": redact_sensitive_data(validated_payload),
+        },
         side_effects=list(spec.side_effects),
         reversible=spec.rollback_fn is not None or spec.read_only,
         reversibility=spec.reversibility,

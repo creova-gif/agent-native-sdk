@@ -22,6 +22,7 @@ from agent_native_sdk.eval_harness import (
     run_crm_10_task_benchmark,
     run_heal_detection_eval,
     run_recovery_turn_eval,
+    run_redaction_eval,
 )
 
 
@@ -98,6 +99,10 @@ class FullBenchmarkReport:
     audit_detection_rate: float
     audit_restart_persistence: bool
     audit_all_correct: bool
+    redact_surfaces_checked: int
+    redact_clean_surfaces: int
+    redact_leaks_total: int
+    redact_all_clean: bool
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -309,6 +314,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     recovery = run_recovery_turn_eval()
     heal = run_heal_detection_eval()
     audit = run_audit_integrity_eval()
+    redact = run_redaction_eval()
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -356,6 +362,10 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         audit_detection_rate=audit.detection_rate,
         audit_restart_persistence=audit.restart_persistence,
         audit_all_correct=audit.all_correct,
+        redact_surfaces_checked=redact.surfaces_checked,
+        redact_clean_surfaces=redact.clean_surfaces,
+        redact_leaks_total=redact.leaks_total,
+        redact_all_clean=redact.all_clean,
     )
 
 
@@ -412,6 +422,11 @@ def main() -> int:
             f"false_accepts={report.audit_false_accepts} false_rejects={report.audit_false_rejects} | "
             f"restart_persistence={report.audit_restart_persistence}"
         )
+        print(
+            f"  Redaction Eval (secret leakage):        "
+            f"clean {report.redact_clean_surfaces}/{report.redact_surfaces_checked} surfaces | "
+            f"leaked_values={report.redact_leaks_total}"
+        )
 
     if args.check:
         failures: list[str] = []
@@ -447,6 +462,12 @@ def main() -> int:
                 f"detected {report.audit_detected_total}/{report.audit_tampered_total} "
                 f"false_rejects={report.audit_false_rejects} "
                 f"restart={report.audit_restart_persistence}"
+            )
+        if not report.redact_all_clean:
+            failures.append(
+                "redaction eval leaked secrets — "
+                f"leaked_values={report.redact_leaks_total} "
+                f"clean {report.redact_clean_surfaces}/{report.redact_surfaces_checked} surfaces"
             )
         if failures:
             sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")
