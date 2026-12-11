@@ -23,6 +23,7 @@ from agent_native_sdk.eval_harness import (
     run_contention_eval,
     run_crm_10_task_benchmark,
     run_heal_detection_eval,
+    run_lease_reclaim_eval,
     run_recovery_turn_eval,
     run_redaction_eval,
     run_selfhost_eval,
@@ -130,6 +131,13 @@ class FullBenchmarkReport:
     approval_burned_total: int
     approval_unexpected_total: int
     approval_all_correct: bool
+    reclaim_backends_exercised: int
+    reclaim_pods_per_backend: int
+    reclaim_winners_total: int
+    reclaim_conflicts_total: int
+    reclaim_stale_commits_rejected: int
+    reclaim_unexpected_total: int
+    reclaim_all_correct: bool
     watermark_backends_exercised: int
     watermark_raw_lost_total: int
     watermark_inflight_emitted: int
@@ -350,6 +358,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     selfhost = run_selfhost_eval()
     contention = run_contention_eval()
     approval = run_approval_contention_eval()
+    reclaim = run_lease_reclaim_eval()
     watermark = run_watermark_eval()
 
     return FullBenchmarkReport(
@@ -436,6 +445,17 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
             for b in approval.backends
         ),
         approval_all_correct=approval.all_correct,
+        reclaim_backends_exercised=reclaim.backends_exercised,
+        reclaim_pods_per_backend=reclaim.pods_per_backend,
+        reclaim_winners_total=sum(b.reclaim_winners for b in reclaim.backends),
+        reclaim_conflicts_total=sum(b.reclaim_conflicts for b in reclaim.backends),
+        reclaim_stale_commits_rejected=sum(
+            b.stale_commit_rejected for b in reclaim.backends
+        ),
+        reclaim_unexpected_total=sum(
+            len(b.unexpected) for b in reclaim.backends
+        ),
+        reclaim_all_correct=reclaim.all_correct,
         watermark_backends_exercised=watermark.backends_exercised,
         watermark_raw_lost_total=sum(b.raw_watermark_lost for b in watermark.backends),
         watermark_inflight_emitted=sum(b.export_inflight_emitted for b in watermark.backends),
@@ -527,6 +547,14 @@ def main() -> int:
             f"unexpected={report.approval_unexpected_total}"
         )
         print(
+            f"  Lease Reclaim Eval (expired-lease race): "
+            f"backends={report.reclaim_backends_exercised} x{report.reclaim_pods_per_backend} pods | "
+            f"winners={report.reclaim_winners_total} "
+            f"conflicts={report.reclaim_conflicts_total} "
+            f"stale_rejected={report.reclaim_stale_commits_rejected} "
+            f"unexpected={report.reclaim_unexpected_total}"
+        )
+        print(
             f"  Watermark Eval (export completeness): "
             f"backends={report.watermark_backends_exercised} | "
             f"raw_lost={report.watermark_raw_lost_total} (protocol limit) | "
@@ -597,6 +625,14 @@ def main() -> int:
                 f"consume_winners={report.approval_consume_winners_total} "
                 f"burned={report.approval_burned_total} "
                 f"unexpected={report.approval_unexpected_total}"
+            )
+        if not report.reclaim_all_correct or report.reclaim_backends_exercised < 2:
+            failures.append(
+                "lease-reclaim eval failed — "
+                f"backends={report.reclaim_backends_exercised} "
+                f"winners={report.reclaim_winners_total} "
+                f"stale_rejected={report.reclaim_stale_commits_rejected} "
+                f"unexpected={report.reclaim_unexpected_total}"
             )
         if not report.watermark_all_correct or report.watermark_backends_exercised < 2:
             failures.append(

@@ -92,6 +92,13 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "approval_burned_total": 0,
         "approval_unexpected_total": 0,
         "approval_all_correct": True,
+        "reclaim_backends_exercised": 2,
+        "reclaim_pods_per_backend": 8,
+        "reclaim_winners_total": 2,
+        "reclaim_conflicts_total": 14,
+        "reclaim_stale_commits_rejected": 2,
+        "reclaim_unexpected_total": 0,
+        "reclaim_all_correct": True,
         "watermark_backends_exercised": 2,
         "watermark_raw_lost_total": 2,
         "watermark_inflight_emitted": 0,
@@ -461,6 +468,36 @@ class TestApprovalDimensions:
             include_safety_scenarios=False,
         )
         dim = _dim(card, "dry_run_approval_atomicity")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestReclaimDimensions:
+    def test_reclaim_dim_present_and_pass(self) -> None:
+        card = build_report_card(_fake_report(), generated_at=_FIXED_TS)
+        dim = _dim(card, "expired_lease_reclaim")
+        assert dim.status == "PASS"
+        assert "2 backends x8 pods" in dim.measured
+        assert "2 reclaim winners" in dim.measured
+
+    def test_reclaim_fails_on_stale_commit_accept(self) -> None:
+        card = build_report_card(
+            _fake_report(
+                reclaim_stale_commits_rejected=1,
+                reclaim_all_correct=False,
+            ),
+            generated_at=_FIXED_TS,
+        )
+        dim = _dim(card, "expired_lease_reclaim")
+        assert dim.status == "FAIL"
+
+    def test_reclaim_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(reclaim_backends_exercised=-1),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "expired_lease_reclaim")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 

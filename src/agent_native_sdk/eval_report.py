@@ -698,6 +698,57 @@ def _approval_dimensions(report: Any) -> list[EvalDimension]:
     ]
 
 
+def _reclaim_dimensions(report: Any) -> list[EvalDimension]:
+    """Score the expired-lease reclaim lane — the conditional-upsert
+    reclaim arm of the ADR-008 fix. N pods racing an expired IN_FLIGHT
+    row must yield exactly one new lease; the stale lease must be
+    fenced out of commit; one committed seq, all-REPLAY afterwards."""
+    exercised = int(_get(report, "reclaim_backends_exercised", -1))
+    if exercised < 0:
+        return [
+            EvalDimension(
+                name="expired_lease_reclaim",
+                status="NOT_RUN",
+                threshold="lease-reclaim eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no reclaim fields; "
+                    "run_lease_reclaim_eval() was not part of this run."
+                ),
+            )
+        ]
+    pods = int(_get(report, "reclaim_pods_per_backend", 0) or 0)
+    winners = int(_get(report, "reclaim_winners_total", 0) or 0)
+    stale = int(_get(report, "reclaim_stale_commits_rejected", 0) or 0)
+    unexpected = int(_get(report, "reclaim_unexpected_total", 0) or 0)
+    ok = bool(_get(report, "reclaim_all_correct", False)) and exercised >= 2
+    return [
+        EvalDimension(
+            name="expired_lease_reclaim",
+            status="PASS" if ok else "FAIL",
+            threshold=(
+                "exactly 1 reclaim winner per backend, stale lease "
+                "commit rejected, single committed seq, all-REPLAY"
+            ),
+            measured=(
+                f"{exercised} backends x{pods} pods — "
+                f"{winners} reclaim winners, {stale} stale commits "
+                f"rejected, {unexpected} unexpected"
+            ),
+            detail=(
+                "Seeds an expired IN_FLIGHT row (short lease TTL), then "
+                "races N pods on reserve_execution: the conditional "
+                "upsert must reclaim exactly once (the ADR-008 arm), "
+                "the pre-reclaim lease must fail commit_execution, and "
+                "the winner's commit leaves a single record_seq with "
+                "all-REPLAY retries. A second reclaim winner would be a "
+                "double-execution path after pod failure. Backend count "
+                "varies with env-gated live lanes."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -896,6 +947,7 @@ def build_report_card(
     dims.extend(_selfhost_dimensions(benchmark))
     dims.extend(_contention_dimensions(benchmark))
     dims.extend(_approval_dimensions(benchmark))
+    dims.extend(_reclaim_dimensions(benchmark))
     dims.extend(_watermark_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())

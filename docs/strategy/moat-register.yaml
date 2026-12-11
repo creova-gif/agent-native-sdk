@@ -302,12 +302,18 @@ moats:
       keys (7 DRY_RUN_MISSING), exactly 1 RESERVED on the shared-key race,
       and 0 burned approvals on all 4 backends — the safety gate's
       consume atomicity holds end-to-end, including the claim-then-refund
-      path a losing reservation must take.
+      path a losing reservation must take. Expired-lease reclaim eval
+      2026-12 — 8 pods racing an expired IN_FLIGHT row per backend
+      measured exactly 1 reclaim winner, the pre-reclaim stale lease
+      fenced out of commit, a single committed seq, and all-REPLAY
+      retries on all 4 backends — the ADR-008 conditional-upsert reclaim
+      arm verified under real contention.
     evidence: [src/agent_native_sdk/distributed_stores.py,
       src/agent_native_sdk/eval_harness.py,
       src/agent_native_sdk/manifest.py,
       tests/env/test_live_stores.py, tests/test_contention_eval.py,
-      tests/test_approval_contention_eval.py, tests/test_watermark_eval.py,
+      tests/test_approval_contention_eval.py, tests/test_lease_reclaim_eval.py,
+      tests/test_watermark_eval.py,
       docs/adr/008-postgres-reserve-atomicity.md]
     risks: [live lane is env-gated — reruns require PG/Redis services up;
       CI does not yet run it (docker-compose recipe exists for that);

@@ -2032,7 +2032,7 @@ class _NullBarrier:
 
 
 def _open_backend_pods(
-    root: Path, count: int
+    root: Path, count: int, in_flight_ttl_seconds: float | None = None
 ) -> tuple[list[tuple[str, list[Any]]], list[Any]]:
     """Open `count` independent store instances per backend ("pods").
 
@@ -2044,10 +2044,16 @@ def _open_backend_pods(
     backends: list[tuple[str, list[Any]]] = []
     cleanups: list[Any] = []
 
-    inmem = InMemoryIdempotencyStore()
+    ttl_kwargs: dict[str, Any] = (
+        {} if in_flight_ttl_seconds is None else {"in_flight_ttl_seconds": in_flight_ttl_seconds}
+    )
+
+    inmem = InMemoryIdempotencyStore(**ttl_kwargs)
     backends.append(("inmemory_shared", [inmem] * count))
 
-    sql_pods = [SQLiteIdempotencyStore(str(root / "pods.db")) for _ in range(count)]
+    sql_pods = [
+        SQLiteIdempotencyStore(str(root / "pods.db"), **ttl_kwargs) for _ in range(count)
+    ]
     backends.append(("sqlite_file_multi", sql_pods))
 
     def _sql_cleanup() -> None:
@@ -2060,7 +2066,7 @@ def _open_backend_pods(
     if pg_dsn and _HAS_PSYCOPG:
         psycopg_mod: Any = importlib.import_module("psycopg")
         conns = [psycopg_mod.connect(pg_dsn) for _ in range(count)]
-        pg_pods = [PostgresIdempotencyStore(c) for c in conns]
+        pg_pods = [PostgresIdempotencyStore(c, **ttl_kwargs) for c in conns]
         backends.append(("postgres_multi", pg_pods))
 
         def _pg_cleanup() -> None:
@@ -2082,7 +2088,9 @@ def _open_backend_pods(
             redis_mod.Redis.from_url(redis_url, decode_responses=True)
             for _ in range(count)
         ]
-        rd_pods = [RedisIdempotencyStore(c, key_prefix=prefix) for c in clients]
+        rd_pods = [
+            RedisIdempotencyStore(c, key_prefix=prefix, **ttl_kwargs) for c in clients
+        ]
         backends.append(("redis_multi", rd_pods))
 
         def _rd_cleanup() -> None:
@@ -2191,7 +2199,7 @@ def _approval_reserve_call(
         return f"EXCEPTION:{type(exc).__name__}"
 
 
-def _race_pods(pods: list[Any], call: Any) -> list[str]:
+def _race_pods(pods: list[Any], call: Any) -> list[Any]:
     n = len(pods)
     barrier = threading.Barrier(n)
     with ThreadPoolExecutor(max_workers=n) as pool:
@@ -2312,6 +2320,156 @@ def run_approval_contention_eval(
         tmp_ctx.cleanup()
 
     return ApprovalContentionEvalResult(
+        backends=results,
+        backends_exercised=len(results),
+        pods_per_backend=_CONTENTION_PODS,
+        all_correct=all(r.correct for r in results),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Expired-lease reclaim eval — exercises the conditional-upsert reclaim arm
+# added in ADR-008: once an IN_FLIGHT row's lease expires, N pods race to
+# reclaim it; exactly one may win, the stale lease must be fenced out of
+# commit, and the winner's commit yields a single record with all-REPLAY
+# retries afterwards.
+# ---------------------------------------------------------------------------
+
+_RECLAIM_TTL_SECONDS = 0.5
+
+
+@dataclass(slots=True)
+class LeaseReclaimBackendResult:
+    backend: str
+    reclaim_winners: int
+    reclaim_conflicts: int
+    unexpected: list[str]
+    stale_commit_rejected: bool
+    winner_committed: bool
+    replay_states: int
+    committed_seqs: list[int]
+    correct: bool
+
+
+@dataclass(slots=True)
+class LeaseReclaimEvalResult:
+    backends: list[LeaseReclaimBackendResult]
+    backends_exercised: int
+    pods_per_backend: int
+    all_correct: bool
+
+
+def _exercise_reclaim_backend(pods: list[Any]) -> LeaseReclaimBackendResult:
+    n = len(pods)
+    org = f"reclaim-{uuid.uuid4().hex[:8]}"
+    key = f"key-{uuid.uuid4().hex[:8]}"
+    fp = f"fp-{uuid.uuid4().hex[:8]}"
+
+    first_state, first_outcome = _contention_reserve(pods[0], _NullBarrier(), org, key, fp)
+    assert first_state == "RESERVED" and first_outcome is not None
+    stale_lease = first_outcome.lease_token
+    time.sleep(_RECLAIM_TTL_SECONDS + 0.4)
+
+    outcomes = _race_pods(
+        pods, lambda s, b, _i: _contention_reserve(s, b, org, key, fp)
+    )
+    states = [st for st, _ in outcomes]
+    winners = [(st, oc) for st, oc in outcomes if st == "RESERVED"]
+    conflicts = states.count("CONFLICT_IN_FLIGHT")
+    unexpected = [st for st in states if st not in ("RESERVED", "CONFLICT_IN_FLIGHT")]
+
+    stale_commit = pods[0].commit_execution(
+        org_id=org,
+        idempotency_key=key,
+        lease_token=stale_lease,
+        pre_state_snapshot={"prior": None},
+        status_code=200,
+        response_body={"winner": "stale"},
+        response_headers=[("content-type", "application/json")],
+        actor_sub="reclaim-agent",
+        actor_act=None,
+    )
+
+    winner_committed = False
+    if len(winners) == 1:
+        winner_store = pods[states.index("RESERVED")]
+        winner_committed = winner_store.commit_execution(
+            org_id=org,
+            idempotency_key=key,
+            lease_token=winners[0][1].lease_token,
+            pre_state_snapshot={"prior": None},
+            status_code=200,
+            response_body={"winner": "reclaimed"},
+            response_headers=[("content-type", "application/json")],
+            actor_sub="reclaim-agent",
+            actor_act=None,
+        )
+
+    seqs: set[int] = set()
+    for store in pods:
+        try:
+            record = store.get(key, org_id=org)
+        except Exception as exc:  # noqa: BLE001 — counted as an unexpected outcome
+            unexpected.append(f"GET_EXCEPTION:{type(exc).__name__}")
+            continue
+        if record is not None and record.status == "COMMITTED":
+            seqs.add(record.record_seq)
+
+    replay_states = sum(
+        1
+        for st, _ in (
+            _contention_reserve(store, _NullBarrier(), org, key, fp) for store in pods
+        )
+        if st == "REPLAY"
+    )
+
+    correct = (
+        len(winners) == 1
+        and conflicts == n - 1
+        and not unexpected
+        and stale_commit is False
+        and winner_committed
+        and len(seqs) == 1
+        and replay_states == n
+    )
+    return LeaseReclaimBackendResult(
+        backend="",
+        reclaim_winners=len(winners),
+        reclaim_conflicts=conflicts,
+        unexpected=unexpected,
+        stale_commit_rejected=stale_commit is False,
+        winner_committed=winner_committed,
+        replay_states=replay_states,
+        committed_seqs=sorted(seqs),
+        correct=correct,
+    )
+
+
+def run_lease_reclaim_eval(work_dir: Path | None = None) -> LeaseReclaimEvalResult:
+    """Seed an expired IN_FLIGHT row, then race N pods to reclaim it:
+    exactly one new lease, the stale lease fenced out of commit, one
+    committed seq, and REPLAY for every subsequent reserve."""
+    tmp_ctx = tempfile.TemporaryDirectory() if work_dir is None else None
+    root = Path(tmp_ctx.name) if tmp_ctx is not None else work_dir
+    assert root is not None
+
+    results: list[LeaseReclaimBackendResult] = []
+    backends, cleanups = _open_backend_pods(
+        root, _CONTENTION_PODS, in_flight_ttl_seconds=_RECLAIM_TTL_SECONDS
+    )
+    try:
+        for name, pods in backends:
+            result = _exercise_reclaim_backend(pods)
+            result.backend = name
+            results.append(result)
+    finally:
+        for cleanup in cleanups:
+            cleanup()
+
+    if tmp_ctx is not None:
+        tmp_ctx.cleanup()
+
+    return LeaseReclaimEvalResult(
         backends=results,
         backends_exercised=len(results),
         pods_per_backend=_CONTENTION_PODS,
