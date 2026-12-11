@@ -84,6 +84,14 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "contention_conflicts_total": 14,
         "contention_unexpected_total": 0,
         "contention_all_correct": True,
+        "approval_backends_exercised": 2,
+        "approval_pods_per_backend": 8,
+        "approval_consume_winners_total": 2,
+        "approval_gate_reserved_total": 2,
+        "approval_same_key_reserved_total": 2,
+        "approval_burned_total": 0,
+        "approval_unexpected_total": 0,
+        "approval_all_correct": True,
         "watermark_backends_exercised": 2,
         "watermark_raw_lost_total": 2,
         "watermark_inflight_emitted": 0,
@@ -423,6 +431,36 @@ class TestContentionDimensions:
             include_safety_scenarios=False,
         )
         dim = _dim(card, "multiworker_exactly_once")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestApprovalDimensions:
+    def test_approval_dim_present_and_pass(self) -> None:
+        card = build_report_card(_fake_report(), generated_at=_FIXED_TS)
+        dim = _dim(card, "dry_run_approval_atomicity")
+        assert dim.status == "PASS"
+        assert "2 backends x8 pods" in dim.measured
+        assert "2 consume winners" in dim.measured
+
+    def test_approval_fails_on_burned(self) -> None:
+        card = build_report_card(
+            _fake_report(
+                approval_burned_total=1,
+                approval_all_correct=False,
+            ),
+            generated_at=_FIXED_TS,
+        )
+        dim = _dim(card, "dry_run_approval_atomicity")
+        assert dim.status == "FAIL"
+
+    def test_approval_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(approval_backends_exercised=-1),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "dry_run_approval_atomicity")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 

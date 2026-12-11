@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agent_native_sdk import AgentNativeSDK, InMemoryIdempotencyStore, agent_action
 from agent_native_sdk.eval_harness import (
+    run_approval_contention_eval,
     run_audit_integrity_eval,
     run_contention_eval,
     run_crm_10_task_benchmark,
@@ -121,6 +122,14 @@ class FullBenchmarkReport:
     contention_conflicts_total: int
     contention_unexpected_total: int
     contention_all_correct: bool
+    approval_backends_exercised: int
+    approval_pods_per_backend: int
+    approval_consume_winners_total: int
+    approval_gate_reserved_total: int
+    approval_same_key_reserved_total: int
+    approval_burned_total: int
+    approval_unexpected_total: int
+    approval_all_correct: bool
     watermark_backends_exercised: int
     watermark_raw_lost_total: int
     watermark_inflight_emitted: int
@@ -340,6 +349,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     redact = run_redaction_eval()
     selfhost = run_selfhost_eval()
     contention = run_contention_eval()
+    approval = run_approval_contention_eval()
     watermark = run_watermark_eval()
 
     return FullBenchmarkReport(
@@ -407,6 +417,25 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         contention_conflicts_total=sum(b.conflict_in_flight for b in contention.backends),
         contention_unexpected_total=sum(len(b.unexpected) for b in contention.backends),
         contention_all_correct=contention.all_correct,
+        approval_backends_exercised=approval.backends_exercised,
+        approval_pods_per_backend=approval.pods_per_backend,
+        approval_consume_winners_total=sum(
+            b.consume_winners for b in approval.backends
+        ),
+        approval_gate_reserved_total=sum(
+            b.gate_reserved for b in approval.backends
+        ),
+        approval_same_key_reserved_total=sum(
+            b.same_key_reserved for b in approval.backends
+        ),
+        approval_burned_total=sum(b.burned_approval for b in approval.backends),
+        approval_unexpected_total=sum(
+            len(b.consume_unexpected)
+            + len(b.gate_unexpected)
+            + len(b.same_key_unexpected)
+            for b in approval.backends
+        ),
+        approval_all_correct=approval.all_correct,
         watermark_backends_exercised=watermark.backends_exercised,
         watermark_raw_lost_total=sum(b.raw_watermark_lost for b in watermark.backends),
         watermark_inflight_emitted=sum(b.export_inflight_emitted for b in watermark.backends),
@@ -490,6 +519,14 @@ def main() -> int:
             f"unexpected={report.contention_unexpected_total}"
         )
         print(
+            f"  Approval Contention Eval (dry-run gate): "
+            f"backends={report.approval_backends_exercised} x{report.approval_pods_per_backend} pods | "
+            f"consume_winners={report.approval_consume_winners_total} "
+            f"gate_reserved={report.approval_gate_reserved_total} "
+            f"burned={report.approval_burned_total} "
+            f"unexpected={report.approval_unexpected_total}"
+        )
+        print(
             f"  Watermark Eval (export completeness): "
             f"backends={report.watermark_backends_exercised} | "
             f"raw_lost={report.watermark_raw_lost_total} (protocol limit) | "
@@ -552,6 +589,14 @@ def main() -> int:
                 f"backends={report.contention_backends_exercised} "
                 f"winners={report.contention_winners_total} "
                 f"unexpected={report.contention_unexpected_total}"
+            )
+        if not report.approval_all_correct or report.approval_backends_exercised < 2:
+            failures.append(
+                "approval-contention eval failed — "
+                f"backends={report.approval_backends_exercised} "
+                f"consume_winners={report.approval_consume_winners_total} "
+                f"burned={report.approval_burned_total} "
+                f"unexpected={report.approval_unexpected_total}"
             )
         if not report.watermark_all_correct or report.watermark_backends_exercised < 2:
             failures.append(

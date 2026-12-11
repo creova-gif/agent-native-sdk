@@ -2031,6 +2031,74 @@ class _NullBarrier:
         return None
 
 
+def _open_backend_pods(
+    root: Path, count: int
+) -> tuple[list[tuple[str, list[Any]]], list[Any]]:
+    """Open `count` independent store instances per backend ("pods").
+
+    inmemory shares one instance (its deployment model is single-process —
+    what is measured there is thread safety); sqlite_file uses separate
+    connections on one file; postgres/redis join when the env-gated live
+    lanes are configured. Returns (backends, cleanup callbacks).
+    """
+    backends: list[tuple[str, list[Any]]] = []
+    cleanups: list[Any] = []
+
+    inmem = InMemoryIdempotencyStore()
+    backends.append(("inmemory_shared", [inmem] * count))
+
+    sql_pods = [SQLiteIdempotencyStore(str(root / "pods.db")) for _ in range(count)]
+    backends.append(("sqlite_file_multi", sql_pods))
+
+    def _sql_cleanup() -> None:
+        for sql_store in sql_pods:
+            sql_store.close()
+
+    cleanups.append(_sql_cleanup)
+
+    pg_dsn = os.environ.get("AGENT_SDK_TEST_PG_DSN")
+    if pg_dsn and _HAS_PSYCOPG:
+        psycopg_mod: Any = importlib.import_module("psycopg")
+        conns = [psycopg_mod.connect(pg_dsn) for _ in range(count)]
+        pg_pods = [PostgresIdempotencyStore(c) for c in conns]
+        backends.append(("postgres_multi", pg_pods))
+
+        def _pg_cleanup() -> None:
+            for pg_store in pg_pods:
+                with suppress(Exception):
+                    pg_store.clear()
+                    pg_store.close()
+            for conn in conns:
+                with suppress(Exception):
+                    conn.close()
+
+        cleanups.append(_pg_cleanup)
+
+    redis_url = os.environ.get("AGENT_SDK_TEST_REDIS_URL")
+    if redis_url and _HAS_REDIS:
+        redis_mod: Any = importlib.import_module("redis")
+        prefix = f"pods:{uuid.uuid4().hex[:6]}"
+        clients = [
+            redis_mod.Redis.from_url(redis_url, decode_responses=True)
+            for _ in range(count)
+        ]
+        rd_pods = [RedisIdempotencyStore(c, key_prefix=prefix) for c in clients]
+        backends.append(("redis_multi", rd_pods))
+
+        def _rd_cleanup() -> None:
+            for rd_store in rd_pods:
+                with suppress(Exception):
+                    rd_store.clear()
+                    rd_store.close()
+            for client in clients:
+                with suppress(Exception):
+                    client.close()
+
+        cleanups.append(_rd_cleanup)
+
+    return backends, cleanups
+
+
 def run_contention_eval(work_dir: Path | None = None) -> ContentionEvalResult:
     """Race N independent store instances (pods) on one idempotency key per
     backend and verify exactly-once semantics plus REPLAY-on-repeat."""
@@ -2039,70 +2107,211 @@ def run_contention_eval(work_dir: Path | None = None) -> ContentionEvalResult:
     assert root is not None
 
     results: list[ContentionBackendResult] = []
-
-    # In-memory — one shared instance (its deployment model is single-process;
-    # the contention guarantee measured here is thread safety).
-    inmem = InMemoryIdempotencyStore()
-    pods = [inmem for _ in range(_CONTENTION_PODS)]
-    results.append(_exercise_contention_backend("inmemory_shared", pods))
-
-    # File-backed SQLite — independent connections on one file ≈ pods.
-    db_path = str(root / "contention.db")
-    sql_pods = [SQLiteIdempotencyStore(db_path) for _ in range(_CONTENTION_PODS)]
+    backends, cleanups = _open_backend_pods(root, _CONTENTION_PODS)
     try:
-        results.append(_exercise_contention_backend("sqlite_file_multi", sql_pods))
+        for name, pods in backends:
+            results.append(_exercise_contention_backend(name, pods))
     finally:
-        for store in sql_pods:
-            store.close()
-
-    # Postgres — independent psycopg connections ≈ pods (env-gated).
-    pg_dsn = os.environ.get("AGENT_SDK_TEST_PG_DSN")
-    if pg_dsn and _HAS_PSYCOPG:
-        psycopg_mod: Any = importlib.import_module("psycopg")
-        conns = [psycopg_mod.connect(pg_dsn) for _ in range(_CONTENTION_PODS)]
-        pg_pods = [PostgresIdempotencyStore(c) for c in conns]
-        try:
-            results.append(_exercise_contention_backend("postgres_multi", pg_pods))
-        finally:
-            for pg_store in pg_pods:
-                try:
-                    pg_store.clear()
-                    pg_store.close()
-                except Exception:  # noqa: BLE001 — cleanup must not mask failures
-                    pass
-            for conn in conns:
-                # cleanup must not mask failures
-                with suppress(Exception):
-                    conn.close()
-
-    # Redis — independent clients ≈ pods (env-gated).
-    redis_url = os.environ.get("AGENT_SDK_TEST_REDIS_URL")
-    if redis_url and _HAS_REDIS:
-        redis_mod: Any = importlib.import_module("redis")
-        prefix = f"contention:{uuid.uuid4().hex[:6]}"
-        clients = [
-            redis_mod.Redis.from_url(redis_url, decode_responses=True)
-            for _ in range(_CONTENTION_PODS)
-        ]
-        rd_pods = [RedisIdempotencyStore(c, key_prefix=prefix) for c in clients]
-        try:
-            results.append(_exercise_contention_backend("redis_multi", rd_pods))
-        finally:
-            for rd_store in rd_pods:
-                try:
-                    rd_store.clear()
-                    rd_store.close()
-                except Exception:  # noqa: BLE001 — cleanup must not mask failures
-                    pass
-            for client in clients:
-                # cleanup must not mask failures
-                with suppress(Exception):
-                    client.close()
+        for cleanup in cleanups:
+            cleanup()
 
     if tmp_ctx is not None:
         tmp_ctx.cleanup()
 
     return ContentionEvalResult(
+        backends=results,
+        backends_exercised=len(results),
+        pods_per_backend=_CONTENTION_PODS,
+        all_correct=all(r.correct for r in results),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Dry-run approval consume contention eval — the require_dry_run safety
+# gate hinges on approval consumption being atomic: N pods racing one
+# approval must yield exactly one consumer. Two winners means two
+# RESERVED reservations around the gate — a double-mutation path.
+# Three phases: raw consume race, gate race on distinct keys (isolates
+# the approval gate), same-key race (exercises the claim-then-refund
+# path a losing reservation must take so the approval is not burned).
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ApprovalContentionBackendResult:
+    backend: str
+    consume_winners: int  # Phase A — non-None consume_dry_run_approval results
+    consume_misses: int
+    consume_unexpected: list[str]
+    gate_reserved: int  # Phase B — RESERVED through the gate, distinct keys
+    gate_missing: int  # DRY_RUN_MISSING
+    gate_unexpected: list[str]
+    same_key_reserved: int  # Phase C — RESERVED, shared key
+    same_key_blocked: int  # CONFLICT_IN_FLIGHT + DRY_RUN_MISSING
+    same_key_unexpected: list[str]
+    approval_survives: bool  # refund path kept the approval consumable
+    burned_approval: bool  # consumed with zero RESERVED reservations
+    correct: bool
+
+
+@dataclass(slots=True)
+class ApprovalContentionEvalResult:
+    backends: list[ApprovalContentionBackendResult]
+    backends_exercised: int
+    pods_per_backend: int
+    all_correct: bool
+
+
+def _approval_consume_call(store: Any, barrier: Any, org: str, fp: str) -> str:
+    barrier.wait()
+    try:
+        return "CONSUMED" if store.consume_dry_run_approval(fp, org) is not None else "MISS"
+    except Exception as exc:  # noqa: BLE001 — counted as an unexpected outcome
+        return f"EXCEPTION:{type(exc).__name__}"
+
+
+def _approval_reserve_call(
+    store: Any, barrier: Any, org: str, key: str, fp: str
+) -> str:
+    barrier.wait()
+    try:
+        outcome = store.reserve_execution(
+            org_id=org,
+            idempotency_key=key,
+            transaction_id=None,
+            action_name="approval_action",
+            method="POST",
+            path="/approval",
+            request_fingerprint=fp,
+            request_payload={"n": 1},
+            require_dry_run=True,
+        )
+        return str(outcome.state)
+    except Exception as exc:  # noqa: BLE001 — counted as an unexpected outcome
+        return f"EXCEPTION:{type(exc).__name__}"
+
+
+def _race_pods(pods: list[Any], call: Any) -> list[str]:
+    n = len(pods)
+    barrier = threading.Barrier(n)
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        return list(pool.map(call, pods, [barrier] * n, range(n)))
+
+
+def _exercise_approval_backend(pods: list[Any]) -> ApprovalContentionBackendResult:
+    n = len(pods)
+    probe = pods[0]
+
+    # Phase A — raw consume race on one approval.
+    org_a = f"apr-a-{uuid.uuid4().hex[:8]}"
+    fp_a = f"fp-{uuid.uuid4().hex[:8]}"
+    probe.record_dry_run_approval(fp_a, org_a)
+    consume_states = _race_pods(
+        pods, lambda s, b, _i: _approval_consume_call(s, b, org_a, fp_a)
+    )
+    consume_winners = consume_states.count("CONSUMED")
+    consume_unexpected = [
+        st for st in consume_states if st not in ("CONSUMED", "MISS")
+    ]
+
+    # Phase B — approval-gate race, distinct keys: isolates the gate;
+    # exactly one RESERVED, the rest DRY_RUN_MISSING.
+    org_b = f"apr-b-{uuid.uuid4().hex[:8]}"
+    fp_b = f"fp-{uuid.uuid4().hex[:8]}"
+    keys_b = [f"gate-{uuid.uuid4().hex[:6]}-{i}" for i in range(n)]
+    probe.record_dry_run_approval(fp_b, org_b)
+    gate_states = _race_pods(
+        pods,
+        lambda s, b, i: _approval_reserve_call(s, b, org_b, keys_b[i], fp_b),
+    )
+    gate_reserved = gate_states.count("RESERVED")
+    gate_missing = gate_states.count("DRY_RUN_MISSING")
+    gate_unexpected = [
+        st
+        for st in gate_states
+        if st not in ("RESERVED", "DRY_RUN_MISSING", "CONFLICT_IN_FLIGHT")
+    ]
+    burned_b = gate_reserved == 0 and not probe.has_dry_run_approval(fp_b, org_b)
+
+    # Phase C — same-key race under require_dry_run: the winner reserves;
+    # losers either miss the approval or conflict; a loser that claimed
+    # the approval must refund it, so the approval either lands with the
+    # winner or remains consumable — never disappears unexecuted.
+    org_c = f"apr-c-{uuid.uuid4().hex[:8]}"
+    fp_c = f"fp-{uuid.uuid4().hex[:8]}"
+    key_c = f"same-{uuid.uuid4().hex[:8]}"
+    probe.record_dry_run_approval(fp_c, org_c)
+    same_states = _race_pods(
+        pods,
+        lambda s, b, _i: _approval_reserve_call(s, b, org_c, key_c, fp_c),
+    )
+    same_reserved = same_states.count("RESERVED")
+    same_blocked = sum(
+        1 for st in same_states if st in ("CONFLICT_IN_FLIGHT", "DRY_RUN_MISSING")
+    )
+    same_unexpected = [
+        st
+        for st in same_states
+        if st not in ("RESERVED", "CONFLICT_IN_FLIGHT", "DRY_RUN_MISSING")
+    ]
+    survives_c = probe.has_dry_run_approval(fp_c, org_c)
+    burned_c = same_reserved == 0 and not survives_c
+
+    correct = (
+        consume_winners == 1
+        and consume_unexpected == []
+        and gate_reserved == 1
+        and gate_missing == n - 1
+        and gate_unexpected == []
+        and same_reserved == 1
+        and same_blocked == n - 1
+        and same_unexpected == []
+        and not burned_b
+        and not burned_c
+    )
+    return ApprovalContentionBackendResult(
+        backend="",
+        consume_winners=consume_winners,
+        consume_misses=consume_states.count("MISS"),
+        consume_unexpected=consume_unexpected,
+        gate_reserved=gate_reserved,
+        gate_missing=gate_missing,
+        gate_unexpected=gate_unexpected,
+        same_key_reserved=same_reserved,
+        same_key_blocked=same_blocked,
+        same_key_unexpected=same_unexpected,
+        approval_survives=survives_c,
+        burned_approval=burned_b or burned_c,
+        correct=correct,
+    )
+
+
+def run_approval_contention_eval(
+    work_dir: Path | None = None,
+) -> ApprovalContentionEvalResult:
+    """Race N pods on a single dry-run approval per backend and verify
+    consume atomicity: exactly one consumer wins; the require_dry_run
+    gate never double-admits; a losing reservation never burns the
+    approval it claimed."""
+    tmp_ctx = tempfile.TemporaryDirectory() if work_dir is None else None
+    root = Path(tmp_ctx.name) if tmp_ctx is not None else work_dir
+    assert root is not None
+
+    results: list[ApprovalContentionBackendResult] = []
+    backends, cleanups = _open_backend_pods(root, _CONTENTION_PODS)
+    try:
+        for name, pods in backends:
+            result = _exercise_approval_backend(pods)
+            result.backend = name
+            results.append(result)
+    finally:
+        for cleanup in cleanups:
+            cleanup()
+
+    if tmp_ctx is not None:
+        tmp_ctx.cleanup()
+
+    return ApprovalContentionEvalResult(
         backends=results,
         backends_exercised=len(results),
         pods_per_backend=_CONTENTION_PODS,

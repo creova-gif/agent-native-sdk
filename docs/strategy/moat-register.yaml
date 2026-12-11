@@ -287,17 +287,6 @@ moats:
     latest_verified_result: multi-pod contention lane 2026-12 — 8 barrier-synced
       pods per backend racing one (org, key) — inmemory/shared, sqlite
       multi-conn, postgres, redis all measured 1 winner / 7 CONFLICT_IN_FLIGHT /
-      8 REPLAY / single committed seq. Lane caught a real exactly-once violation
-      — Postgres blind ON CONFLICT DO UPDATE overwrote the winner's lease
-      (8 winners on one key); fixed via conditional upsert reclaiming only
-      expired IN_FLIGHT rows (ADR-008).
-    evidence: [src/agent_native_sdk/distributed_stores.py,
-      src/agent_native_sdk/eval_harness.py,
-      tests/env/test_live_stores.py, tests/test_contention_eval.py,
-      docs/adr/008-postgres-reserve-atomicity.md]
-    latest_verified_result: multi-pod contention lane 2026-12 — 8 barrier-synced
-      pods per backend racing one (org, key) — inmemory/shared, sqlite
-      multi-conn, postgres, redis all measured 1 winner / 7 CONFLICT_IN_FLIGHT /
       8 REPLAY / single committed seq; lane caught a real exactly-once violation
       (Postgres blind upsert clobbered the winner's lease — fixed via
       conditional upsert, ADR-008). Watermark eval 2026-12 — seqs are assigned
@@ -307,11 +296,18 @@ moats:
       emitting IN_FLIGHT reservations as audit records — fixed in
       _iter_range_pages (COMMITTED-only + pending-seq rescan recovers
       mid-export commits; all 4 backends export 52/52 committed, 0 IN_FLIGHT).
+      Approval-consume contention eval 2026-12 — 8 pods racing a single
+      dry-run approval per backend measured exactly 1 consume winner,
+      exactly 1 RESERVED through the require_dry_run gate on distinct
+      keys (7 DRY_RUN_MISSING), exactly 1 RESERVED on the shared-key race,
+      and 0 burned approvals on all 4 backends — the safety gate's
+      consume atomicity holds end-to-end, including the claim-then-refund
+      path a losing reservation must take.
     evidence: [src/agent_native_sdk/distributed_stores.py,
       src/agent_native_sdk/eval_harness.py,
       src/agent_native_sdk/manifest.py,
       tests/env/test_live_stores.py, tests/test_contention_eval.py,
-      tests/test_watermark_eval.py,
+      tests/test_approval_contention_eval.py, tests/test_watermark_eval.py,
       docs/adr/008-postgres-reserve-atomicity.md]
     risks: [live lane is env-gated — reruns require PG/Redis services up;
       CI does not yet run it (docker-compose recipe exists for that);

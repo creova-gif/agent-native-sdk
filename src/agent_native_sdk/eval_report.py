@@ -642,6 +642,62 @@ def _watermark_dimensions(report: Any) -> list[EvalDimension]:
     ]
 
 
+def _approval_dimensions(report: Any) -> list[EvalDimension]:
+    """Score dry-run approval consume atomicity — the require_dry_run
+    safety gate hinges on one approval admitting exactly one
+    reservation. N pods racing a single approval must yield exactly
+    one consumer, exactly one RESERVED through the gate, and no
+    approval burned by a losing reservation."""
+    exercised = int(_get(report, "approval_backends_exercised", -1))
+    if exercised < 0:
+        return [
+            EvalDimension(
+                name="dry_run_approval_atomicity",
+                status="NOT_RUN",
+                threshold="approval-contention eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no approval-contention "
+                    "fields; run_approval_contention_eval() was not part "
+                    "of this run."
+                ),
+            )
+        ]
+    pods = int(_get(report, "approval_pods_per_backend", 0) or 0)
+    winners = int(_get(report, "approval_consume_winners_total", 0) or 0)
+    gate = int(_get(report, "approval_gate_reserved_total", 0) or 0)
+    burned = int(_get(report, "approval_burned_total", 0) or 0)
+    unexpected = int(_get(report, "approval_unexpected_total", 0) or 0)
+    ok = bool(_get(report, "approval_all_correct", False)) and exercised >= 2
+    return [
+        EvalDimension(
+            name="dry_run_approval_atomicity",
+            status="PASS" if ok else "FAIL",
+            threshold=(
+                "exactly 1 consume winner, exactly 1 RESERVED through "
+                "the gate, 0 burned approvals per backend"
+            ),
+            measured=(
+                f"{exercised} backends x{pods} pods — "
+                f"{winners} consume winners, {gate} gate reservations, "
+                f"{burned} burned, {unexpected} unexpected"
+            ),
+            detail=(
+                "Three races per backend: N pods racing "
+                "consume_dry_run_approval on one approval (exactly one "
+                "winner); N pods racing reserve_execution with "
+                "require_dry_run on distinct keys (isolates the gate — "
+                "exactly one RESERVED, rest DRY_RUN_MISSING); N pods on "
+                "the same key (losers that claimed the approval must "
+                "refund it — never burned unexecuted). A second consume "
+                "winner would be a double-mutation path around the "
+                "safety gate. Backend count varies with env-gated live "
+                "lanes."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -839,6 +895,7 @@ def build_report_card(
     dims.extend(_redaction_dimensions(benchmark))
     dims.extend(_selfhost_dimensions(benchmark))
     dims.extend(_contention_dimensions(benchmark))
+    dims.extend(_approval_dimensions(benchmark))
     dims.extend(_watermark_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())
