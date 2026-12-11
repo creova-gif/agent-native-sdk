@@ -33,6 +33,7 @@ from agent_native_sdk.distributed_stores import (
 )
 from agent_native_sdk.manifest import (
     InMemoryManifestStore,
+    iter_export_lines,
     verify_export_files,
     write_export_files,
 )
@@ -2105,5 +2106,211 @@ def run_contention_eval(work_dir: Path | None = None) -> ContentionEvalResult:
         backends=results,
         backends_exercised=len(results),
         pods_per_backend=_CONTENTION_PODS,
+        all_correct=all(r.correct for r in results),
+    )
+
+
+# ---------------------------------------------------------------------------
+# record_seq watermark paging eval — the export/pull-sync consumer
+# (manifest._iter_range_pages) follows next_since_seq. Since every backend
+# assigns seq at RESERVE time, out-of-order commits land below an already
+# advanced watermark and are permanently invisible to followers; pages
+# also include IN_FLIGHT rows, which must not be exported as audit
+# records. Measures the raw protocol loss + export-level completeness.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class WatermarkBackendResult:
+    backend: str
+    raw_watermark_lost: int
+    inflight_rows_seen: int
+    export_committed_emitted: int
+    export_inflight_emitted: int
+    export_expected: int
+    concurrent_commits: int
+    quiesced_complete: bool
+    correct: bool
+
+
+@dataclass(slots=True)
+class WatermarkEvalResult:
+    backends: list[WatermarkBackendResult]
+    backends_exercised: int
+    all_correct: bool
+
+
+def _reserve_key(store: Any, org: str, key: str, fp: str) -> Any:
+    return store.reserve_execution(
+        org_id=org,
+        idempotency_key=key,
+        transaction_id=f"tx-{key}",
+        action_name="wm_action",
+        method="POST",
+        path="/wm",
+        request_fingerprint=f"{fp}-{key}",
+        request_payload={"k": key},
+        require_dry_run=False,
+    )
+
+
+def _commit_key(store: Any, org: str, key: str, outcome: Any) -> bool:
+    return bool(store.commit_execution(
+        org_id=org,
+        idempotency_key=key,
+        lease_token=outcome.lease_token,
+        pre_state_snapshot={"prior": None},
+        status_code=200,
+        response_body={"ok": True, "k": key},
+        response_headers=[("content-type", "application/json")],
+        actor_sub="wm-agent",
+        actor_act=None,
+    ))
+
+
+def _export_entries(store: Any, org: str, seq_hi: int) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in iter_export_lines(store, org, 1, seq_hi)]
+
+
+def _exercise_watermark_backend(backend: str, store: Any) -> WatermarkBackendResult:
+    org = f"wm-{uuid.uuid4().hex[:8]}"
+    fp = f"fp-{uuid.uuid4().hex[:8]}"
+
+    # Phase 1 — mid-export commit recovery: keyA reserved, keyB committed.
+    # The lazy export must emit keyB, never emit the IN_FLIGHT reservation,
+    # and recover keyA's commit (which lands below the advanced watermark)
+    # via the pending-seq rescan inside the same export.
+    out_a = _reserve_key(store, org, "keyA", fp)
+    out_b = _reserve_key(store, org, "keyB", fp)
+    assert out_a.state == "RESERVED" and out_b.state == "RESERVED"
+    assert _commit_key(store, org, "keyB", out_b)
+
+    mid_entries: list[dict[str, Any]] = []
+    line_iter = iter_export_lines(store, org, 1, 10_000)
+    first = next(line_iter, None)
+    assert _commit_key(store, org, "keyA", out_a)  # commits below the watermark, mid-export
+    if first is not None:
+        mid_entries.append(json.loads(first))
+    for line in line_iter:
+        mid_entries.append(json.loads(line))
+    exported_inflight = sum(1 for e in mid_entries if e.get("status") == "IN_FLIGHT")
+    mid_committed_keys = {
+        str(e.get("idempotency_key")) for e in mid_entries if e.get("status") == "COMMITTED"
+    }
+
+    # Phase 2 — raw protocol probe on fresh keys: reserve C, reserve D,
+    # commit D; watermark passes C's seq; commit C; re-page — the store-level
+    # view cannot re-emit below-watermark seqs (documented limitation).
+    out_c = _reserve_key(store, org, "keyC", fp)
+    out_d = _reserve_key(store, org, "keyD", fp)
+    assert out_c.state == "RESERVED" and out_d.state == "RESERVED"
+    assert _commit_key(store, org, "keyD", out_d)
+    page1 = store.iter_records_range(org, 1, 10_000, limit=100)
+    inflight_seen = sum(1 for r in page1.records if r.status == "IN_FLIGHT")
+    assert _commit_key(store, org, "keyC", out_c)
+    page2 = store.iter_records_range(org, page1.next_since_seq, 10_000, limit=100)
+    raw_lost = 0 if any(
+        r.idempotency_key == "keyC" and r.status == "COMMITTED" for r in page2.records
+    ) else 1
+
+    # Phase 3 — concurrent-write completeness: 4 writer pods x 12 commits,
+    # then a full export sweep must cover every committed record.
+    pods = 4
+    commits_per_pod = 12
+    committed_keys: set[str] = set()
+    barrier = threading.Barrier(pods)
+
+    def _writer(idx: int) -> list[str]:
+        keys: list[str] = []
+        barrier.wait()
+        for i in range(commits_per_pod):
+            key = f"w{idx}-k{i}"
+            oc = _reserve_key(store, org, key, fp)
+            if oc.state != "RESERVED":
+                continue
+            if _commit_key(store, org, key, oc):
+                keys.append(key)
+        return keys
+
+    with ThreadPoolExecutor(max_workers=pods) as pool:
+        for keys in pool.map(_writer, range(pods)):
+            committed_keys.update(keys)
+
+    post_export = _export_entries(store, org, 10_000)
+    exported_keys = {str(e.get("idempotency_key", "")) for e in post_export}
+    exported_committed = sum(1 for e in post_export if e.get("status") == "COMMITTED")
+    quiesced_complete = (committed_keys | {"keyA", "keyB", "keyC", "keyD"}) <= exported_keys
+
+    correct = (
+        exported_inflight == 0
+        and mid_committed_keys == {"keyA", "keyB"}
+        and quiesced_complete
+        and exported_committed == 4 + len(committed_keys)
+    )
+    return WatermarkBackendResult(
+        backend=backend,
+        raw_watermark_lost=raw_lost,
+        inflight_rows_seen=inflight_seen,
+        export_committed_emitted=exported_committed,
+        export_inflight_emitted=exported_inflight,
+        export_expected=4 + len(committed_keys),
+        concurrent_commits=len(committed_keys),
+        quiesced_complete=quiesced_complete,
+        correct=correct,
+    )
+
+
+def run_watermark_eval(work_dir: Path | None = None) -> WatermarkEvalResult:
+    """Measure watermark-paging completeness: out-of-order commit loss,
+    IN_FLIGHT leakage into pages, and quiesced export coverage."""
+    tmp_ctx = tempfile.TemporaryDirectory() if work_dir is None else None
+    root = Path(tmp_ctx.name) if tmp_ctx is not None else work_dir
+    assert root is not None
+    results: list[WatermarkBackendResult] = []
+
+    inmem = InMemoryIdempotencyStore()
+    results.append(_exercise_watermark_backend("inmemory", inmem))
+
+    sql_store = SQLiteIdempotencyStore(str(root / "wm.db"))
+    try:
+        results.append(_exercise_watermark_backend("sqlite_file", sql_store))
+    finally:
+        sql_store.close()
+
+    pg_dsn = os.environ.get("AGENT_SDK_TEST_PG_DSN")
+    if pg_dsn and _HAS_PSYCOPG:
+        psycopg_mod: Any = importlib.import_module("psycopg")
+        conn = psycopg_mod.connect(pg_dsn)
+        pg_store = PostgresIdempotencyStore(conn)
+        try:
+            results.append(_exercise_watermark_backend("postgres", pg_store))
+        finally:
+            with suppress(Exception):
+                pg_store.clear()
+                pg_store.close()
+            with suppress(Exception):
+                conn.close()
+
+    redis_url = os.environ.get("AGENT_SDK_TEST_REDIS_URL")
+    if redis_url and _HAS_REDIS:
+        redis_mod: Any = importlib.import_module("redis")
+        prefix = f"wm:{uuid.uuid4().hex[:6]}"
+        client = redis_mod.Redis.from_url(redis_url, decode_responses=True)
+        rd_store = RedisIdempotencyStore(client, key_prefix=prefix)
+        try:
+            results.append(_exercise_watermark_backend("redis", rd_store))
+        finally:
+            with suppress(Exception):
+                rd_store.clear()
+                rd_store.close()
+            with suppress(Exception):
+                client.close()
+
+    if tmp_ctx is not None:
+        tmp_ctx.cleanup()
+
+    return WatermarkEvalResult(
+        backends=results,
+        backends_exercised=len(results),
         all_correct=all(r.correct for r in results),
     )

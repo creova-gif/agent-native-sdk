@@ -592,6 +592,56 @@ def _contention_dimensions(report: Any) -> list[EvalDimension]:
     ]
 
 
+def _watermark_dimensions(report: Any) -> list[EvalDimension]:
+    """Score export completeness under watermark paging — IN_FLIGHT
+    reservations must never be emitted as audit records, commits landing
+    below the advanced watermark mid-export must be recovered via the
+    pending-seq rescan, and a quiesced sweep must cover all commits."""
+    exercised = int(_get(report, "watermark_backends_exercised", -1))
+    if exercised < 0:
+        return [
+            EvalDimension(
+                name="watermark_export_completeness",
+                status="NOT_RUN",
+                threshold="watermark eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no watermark fields; "
+                    "run_watermark_eval() was not part of this run."
+                ),
+            )
+        ]
+    inflight = int(_get(report, "watermark_inflight_emitted", 0) or 0)
+    raw_lost = int(_get(report, "watermark_raw_lost_total", 0) or 0)
+    quiesced = bool(_get(report, "watermark_quiesced_complete", False))
+    ok = bool(_get(report, "watermark_all_correct", False)) and exercised >= 2
+    return [
+        EvalDimension(
+            name="watermark_export_completeness",
+            status="PASS" if ok else "FAIL",
+            threshold=(
+                "0 IN_FLIGHT rows exported, below-watermark mid-export "
+                "commits recovered, quiesced sweep complete"
+            ),
+            measured=(
+                f"{exercised} backends — inflight_exported={inflight}, "
+                f"raw_lost={raw_lost} (protocol limit), "
+                f"quiesced_complete={quiesced}"
+            ),
+            detail=(
+                "iter_export_lines emits COMMITTED records only and rescans "
+                "seqs that were pending during the sweep — seqs are assigned "
+                "at reserve time, so out-of-order commits land below the "
+                "watermark. raw_lost measures the store-level limitation "
+                "honestly: a commit below an advanced watermark is not "
+                "re-emitted by iter_records_range itself (followers must "
+                "track pending seqs, as the export consumer does). "
+                "Backend count varies with env-gated live lanes."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -789,6 +839,7 @@ def build_report_card(
     dims.extend(_redaction_dimensions(benchmark))
     dims.extend(_selfhost_dimensions(benchmark))
     dims.extend(_contention_dimensions(benchmark))
+    dims.extend(_watermark_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())
     if extra_dimensions:

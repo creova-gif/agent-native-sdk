@@ -25,6 +25,7 @@ from agent_native_sdk.eval_harness import (
     run_recovery_turn_eval,
     run_redaction_eval,
     run_selfhost_eval,
+    run_watermark_eval,
 )
 
 
@@ -120,6 +121,11 @@ class FullBenchmarkReport:
     contention_conflicts_total: int
     contention_unexpected_total: int
     contention_all_correct: bool
+    watermark_backends_exercised: int
+    watermark_raw_lost_total: int
+    watermark_inflight_emitted: int
+    watermark_quiesced_complete: bool
+    watermark_all_correct: bool
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -334,6 +340,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     redact = run_redaction_eval()
     selfhost = run_selfhost_eval()
     contention = run_contention_eval()
+    watermark = run_watermark_eval()
 
     return FullBenchmarkReport(
         runtime=f"Python {platform.python_version()}",
@@ -400,6 +407,11 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
         contention_conflicts_total=sum(b.conflict_in_flight for b in contention.backends),
         contention_unexpected_total=sum(len(b.unexpected) for b in contention.backends),
         contention_all_correct=contention.all_correct,
+        watermark_backends_exercised=watermark.backends_exercised,
+        watermark_raw_lost_total=sum(b.raw_watermark_lost for b in watermark.backends),
+        watermark_inflight_emitted=sum(b.export_inflight_emitted for b in watermark.backends),
+        watermark_quiesced_complete=all(b.quiesced_complete for b in watermark.backends),
+        watermark_all_correct=watermark.all_correct,
     )
 
 
@@ -477,6 +489,13 @@ def main() -> int:
             f"conflicts={report.contention_conflicts_total} "
             f"unexpected={report.contention_unexpected_total}"
         )
+        print(
+            f"  Watermark Eval (export completeness): "
+            f"backends={report.watermark_backends_exercised} | "
+            f"raw_lost={report.watermark_raw_lost_total} (protocol limit) | "
+            f"inflight_exported={report.watermark_inflight_emitted} | "
+            f"quiesced_complete={report.watermark_quiesced_complete}"
+        )
 
     if args.check:
         failures: list[str] = []
@@ -533,6 +552,13 @@ def main() -> int:
                 f"backends={report.contention_backends_exercised} "
                 f"winners={report.contention_winners_total} "
                 f"unexpected={report.contention_unexpected_total}"
+            )
+        if not report.watermark_all_correct or report.watermark_backends_exercised < 2:
+            failures.append(
+                "watermark/export eval failed — "
+                f"backends={report.watermark_backends_exercised} "
+                f"inflight_exported={report.watermark_inflight_emitted} "
+                f"quiesced={report.watermark_quiesced_complete}"
             )
         if failures:
             sys.stderr.write("BENCHMARK SLO CHECK FAILED:\n  - " + "\n  - ".join(failures) + "\n")

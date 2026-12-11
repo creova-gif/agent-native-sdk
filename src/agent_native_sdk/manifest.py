@@ -721,17 +721,39 @@ def _iter_range_pages(
     page_size: int = 500,
 ) -> Iterator[list[StoredIdempotencyRecord]]:
     cursor = seq_lo
+    pending: list[int] = []
     while cursor <= seq_hi:
         page = store.iter_records_range(org_id, cursor, seq_hi, limit=page_size)
         if not page.records:
-            return
-        yield page.records
+            break
+        committed = [r for r in page.records if r.status == "COMMITTED"]
+        pending.extend(
+            r.record_seq for r in page.records if r.status != "COMMITTED"
+        )
+        if committed:
+            yield committed
         nxt = page.next_since_seq
         if nxt <= cursor:
             # Defensive: the contract guarantees progress via last seq + 1;
             # bail rather than loop forever if a backend violates it.
-            return
+            break
         cursor = nxt
+    yield from _rescan_pending_seqs(store, org_id, pending)
+
+
+def _rescan_pending_seqs(
+    store: IdempotencyStore,
+    org_id: str,
+    pending: list[int],
+) -> Iterator[list[StoredIdempotencyRecord]]:
+    # Rescan seqs that were non-committed during the sweep — seqs are
+    # assigned at reserve time, so a record committing mid-export lands
+    # below the advanced watermark and would otherwise be silently lost.
+    for seq in sorted(set(pending)):
+        rescan = store.iter_records_range(org_id, seq, seq, limit=1)
+        rec = rescan.records[0] if rescan.records else None
+        if rec is not None and rec.status == "COMMITTED":
+            yield [rec]
 
 
 def iter_export_lines(
@@ -740,7 +762,12 @@ def iter_export_lines(
     seq_lo: int,
     seq_hi: int,
 ) -> Iterator[bytes]:
-    """Yield canonical JSONL line bytes for ``[seq_lo, seq_hi]`` in org order."""
+    """Yield canonical JSONL line bytes for committed records in ``[seq_lo, seq_hi]``.
+
+    Entries arrive in ``record_seq`` order; a record that commits mid-export
+    below the advanced watermark is appended after a pending-seq rescan, so
+    ordering is seq order up to scan end plus recovered entries at the tail.
+    """
     for records in _iter_range_pages(store, org_id, seq_lo, seq_hi):
         for record in records:
             yield serialize_record_line(record) + b"\n"

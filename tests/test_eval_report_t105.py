@@ -84,6 +84,11 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "contention_conflicts_total": 14,
         "contention_unexpected_total": 0,
         "contention_all_correct": True,
+        "watermark_backends_exercised": 2,
+        "watermark_raw_lost_total": 2,
+        "watermark_inflight_emitted": 0,
+        "watermark_quiesced_complete": True,
+        "watermark_all_correct": True,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -418,6 +423,35 @@ class TestContentionDimensions:
             include_safety_scenarios=False,
         )
         dim = _dim(card, "multiworker_exactly_once")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestWatermarkDimensions:
+    def test_watermark_dim_present_and_pass(self) -> None:
+        card = build_report_card(_fake_report(), generated_at=_FIXED_TS)
+        dim = _dim(card, "watermark_export_completeness")
+        assert dim.status == "PASS"
+        assert "inflight_exported=0" in dim.measured
+
+    def test_watermark_fails_on_inflight_leak(self) -> None:
+        card = build_report_card(
+            _fake_report(
+                watermark_inflight_emitted=1,
+                watermark_all_correct=False,
+            ),
+            generated_at=_FIXED_TS,
+        )
+        dim = _dim(card, "watermark_export_completeness")
+        assert dim.status == "FAIL"
+
+    def test_watermark_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(watermark_backends_exercised=-1),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "watermark_export_completeness")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 
