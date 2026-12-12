@@ -177,16 +177,23 @@ moats:
       became queryable org-scoped; caught + fixed a T8 latent bug
       (EgressClient.headers was never sent — org keys could not reach
       the wire; default transport now sends configured headers).
+      Pull-topology sync landed 2026-12 (T11b.2, ADR-011) — PullPoller
+      federates customer-plane /v1/records with forward-only watermarks;
+      re-ingests through the push dedupe path so re-pulls are idempotent;
+      AES-256-GCM pull credentials under PLANE_PULL_MASTER_KEY;
+      suspend/deregister kill-switch admin. Push+pull both live —
+      the full D12 sync surface now exists.
     evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
       tests/test_egress_t8.py, tests/test_audit_eval.py,
       src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
       control-plane/src/agent_native_control_plane,
-      control-plane/tests, docs/adr/010-control-plane-layout-and-mvp-slice.md]
+      control-plane/tests, docs/adr/010-control-plane-layout-and-mvp-slice.md,
+      docs/adr/011-pull-topology-and-credential-storage.md]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: T11b.2 — plane UI shell + operator sessions (D36),
-      pull path, billing tracks; governance-history compounding begins
-      when tenant orgs keep data in the plane
+    next_milestone: T11b.3 — plane UI shell + operator sessions (D36),
+      control-actuate endpoints, billing tracks; governance-history
+      compounding begins when tenant orgs keep data in the plane
 
   - id: MOAT-D1
     name: Open reversibility contract + zero-dep self-host posture

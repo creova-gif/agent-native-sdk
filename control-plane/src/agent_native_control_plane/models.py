@@ -131,6 +131,32 @@ class RecordsPage(BaseModel):
     gap_markers: int = 0
 
 
+class PullClusterInfo(BaseModel):
+    """Pull-topology registration state — the credential is never exposed."""
+
+    cluster_id: str
+    org_id: str
+    endpoint_url: str
+    status: str
+    since_seq: int
+    last_polled_at: str | None = None
+    last_error: str | None = None
+    created_at: str
+
+
+class PollStats(BaseModel):
+    """One poll cycle's outcome — also the response of the manual
+    ``POST /v1/pull/clusters/{id}/poll`` endpoint."""
+
+    cluster_id: str
+    pages: int
+    events_ingested: int
+    events_deduped: int
+    watermark: int
+    status: str
+    error: str | None = None
+
+
 __all__ = [
     "EGRESS_SCHEMA_VERSION",
     "MAX_BATCH_EVENTS",
@@ -145,6 +171,8 @@ __all__ = [
     "IngestResult",
     "OrgKeyMintResult",
     "OrgKeyInfo",
+    "PollStats",
+    "PullClusterInfo",
     "ClusterSummary",
     "OrgSummary",
     "PlaneRecord",

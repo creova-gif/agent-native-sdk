@@ -28,7 +28,10 @@ requires_live = pytest.mark.skipif(not PG_DSN, reason="AGENT_SDK_TEST_PG_DSN uns
 
 BOOTSTRAP = "live-bootstrap"
 
-_SCHEMA_TABLES = ("ingest_events", "org_keys", "operator_audit")
+_SCHEMA_TABLES = (
+    "ingest_events", "org_keys", "operator_audit",
+    "pull_credentials", "pull_clusters",
+)
 
 
 @pytest.fixture()
@@ -124,3 +127,60 @@ def test_pg_key_lifecycle(live_plane: Any) -> None:
         headers={"Authorization": f"Bearer {secret}"},
     )
     assert r.status_code == 401
+
+
+@requires_live
+def test_pg_pull_tables(live_plane: Any) -> None:
+    client, store = live_plane
+    os.environ["PLANE_PULL_MASTER_KEY"] = __import__("base64").urlsafe_b64encode(
+        __import__("secrets").token_bytes(32)
+    ).decode()
+
+    r = client.post(
+        "/v1/pull/clusters",
+        json={
+            "cluster_id": "pg-pull-1",
+            "org_id": "live-org",
+            "endpoint_url": "http://customer-vpc:9000",
+            "secret": "ans_ing_livepullsecret",
+        },
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    cred_id = r.json()["cred_id"]
+
+    rows = client.get("/v1/pull/clusters", headers={"X-Admin-Token": BOOTSTRAP}).json()["pull_clusters"]
+    assert rows[0]["cluster_id"] == "pg-pull-1"
+    assert rows[0]["status"] == "active"
+    assert "ans_ing_livepullsecret" not in client.get(
+        "/v1/pull/clusters", headers={"X-Admin-Token": BOOTSTRAP}
+    ).text
+
+    # watermark is forward-only
+    store.report_pull(
+        cluster_id="pg-pull-1", watermark=10, polled_at="t1", last_error=None
+    )
+    store.report_pull(
+        cluster_id="pg-pull-1", watermark=5, polled_at="t2", last_error=None
+    )
+    reg = store.get_pull_cluster("pg-pull-1")
+    assert reg is not None and reg.since_seq == 10 and reg.last_polled_at == "t2"
+
+    # suspend/resume + delete revokes credential
+    assert client.post(
+        "/v1/pull/clusters/pg-pull-1/suspend",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["cluster"]["status"] == "paused"
+    assert client.post(
+        "/v1/pull/clusters/pg-pull-1/resume",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["cluster"]["status"] == "active"
+    r = client.delete(
+        "/v1/pull/clusters/pg-pull-1", headers={"X-Admin-Token": BOOTSTRAP}
+    )
+    assert r.status_code == 200
+    assert store.get_pull_cluster("pg-pull-1") is None
+    assert store.get_pull_credential(cred_id) is None
+
+    actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
+    assert "pull.register" in actions and "pull.deregister" in actions

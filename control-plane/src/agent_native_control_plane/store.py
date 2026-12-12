@@ -88,6 +88,35 @@ class OrgRow:
     clusters: list[str] = field(default_factory=list)
 
 
+@dataclass(slots=True)
+class PullCredentialRow:
+    """AES-GCM-encrypted pull credential — decryptable because the plane
+    must *present* it (spec §7.4 permits KMS-encrypted storage)."""
+
+    cred_id: str
+    org_id: str
+    secret_enc: str
+    nonce: str
+    created_at: str
+    revoked_at: str | None = None
+
+
+@dataclass(slots=True)
+class PullClusterRow:
+    """Pull-topology registration — the hosted plane polls the customer
+    endpoint's ``/v1/records`` and re-ingests through the dedupe path."""
+
+    cluster_id: str
+    org_id: str
+    endpoint_url: str
+    cred_id: str
+    since_seq: int
+    status: str
+    last_polled_at: str | None
+    last_error: str | None
+    created_at: str
+
+
 @runtime_checkable
 class PlaneStore(Protocol):
     """Persistence contract the ingestion + read routers depend on."""
@@ -136,6 +165,32 @@ class PlaneStore(Protocol):
 
     def audit_log(self, *, org_id: str | None, limit: int) -> list[dict[str, Any]]: ...
 
+    def put_pull_credential(
+        self, *, cred_id: str, org_id: str, secret_enc: str, nonce: str, actor: str
+    ) -> None: ...
+
+    def get_pull_credential(self, cred_id: str) -> PullCredentialRow | None: ...
+
+    def revoke_pull_credential(self, cred_id: str, *, actor: str) -> bool: ...
+
+    def register_pull_cluster(
+        self, *, cluster_id: str, org_id: str, endpoint_url: str,
+        cred_id: str, actor: str,
+    ) -> PullClusterRow | None: ...
+
+    def get_pull_cluster(self, cluster_id: str) -> PullClusterRow | None: ...
+
+    def list_pull_clusters(self) -> list[PullClusterRow]: ...
+
+    def set_pull_status(self, cluster_id: str, *, status: str, actor: str) -> bool: ...
+
+    def report_pull(
+        self, *, cluster_id: str, watermark: int | None, polled_at: str,
+        last_error: str | None,
+    ) -> None: ...
+
+    def delete_pull_cluster(self, cluster_id: str, *, actor: str) -> bool: ...
+
 
 _SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
@@ -179,6 +234,27 @@ CREATE TABLE IF NOT EXISTS operator_audit (
     org_id TEXT,
     occurred_at TEXT NOT NULL,
     detail_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS pull_credentials (
+    cred_id TEXT PRIMARY KEY,
+    org_id TEXT NOT NULL,
+    secret_enc TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pull_clusters (
+    cluster_id TEXT PRIMARY KEY,
+    org_id TEXT NOT NULL,
+    endpoint_url TEXT NOT NULL,
+    cred_id TEXT NOT NULL,
+    since_seq INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    last_polled_at TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL
 );
 """
 
@@ -246,6 +322,38 @@ def _event_row(r: Any) -> EventRow:
         occurred_at=row["occurred_at"],
         payload=json.loads(row["payload_json"]),
     )
+
+
+def _pull_cred_row(r: Any) -> PullCredentialRow:
+    cols = "cred_id, org_id, secret_enc, nonce, created_at, revoked_at"
+    row = dict(zip(cols.split(", "), r, strict=True)) if not isinstance(r, dict) else r
+    return PullCredentialRow(
+        cred_id=row["cred_id"], org_id=row["org_id"],
+        secret_enc=row["secret_enc"], nonce=row["nonce"],
+        created_at=row["created_at"], revoked_at=row["revoked_at"],
+    )
+
+
+def _pull_cluster_row(r: Any) -> PullClusterRow:
+    cols = (
+        "cluster_id, org_id, endpoint_url, cred_id, since_seq, status, "
+        "last_polled_at, last_error, created_at"
+    )
+    row = dict(zip(cols.split(", "), r, strict=True)) if not isinstance(r, dict) else r
+    return PullClusterRow(
+        cluster_id=row["cluster_id"], org_id=row["org_id"],
+        endpoint_url=row["endpoint_url"], cred_id=row["cred_id"],
+        since_seq=int(row["since_seq"]), status=row["status"],
+        last_polled_at=row["last_polled_at"], last_error=row["last_error"],
+        created_at=row["created_at"],
+    )
+
+
+_PULL_CRED_COLS = "cred_id, org_id, secret_enc, nonce, created_at, revoked_at"
+_PULL_CLUSTER_COLS = (
+    "cluster_id, org_id, endpoint_url, cred_id, since_seq, status, "
+    "last_polled_at, last_error, created_at"
+)
 
 
 class SQLitePlaneStore:
@@ -519,6 +627,178 @@ class SQLitePlaneStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def put_pull_credential(
+        self, *, cred_id: str, org_id: str, secret_enc: str, nonce: str, actor: str
+    ) -> None:
+        created_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    f"INSERT INTO pull_credentials ({_PULL_CRED_COLS}) "
+                    "VALUES (?, ?, ?, ?, ?, NULL)",
+                    (cred_id, org_id, secret_enc, nonce, created_at),
+                )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (actor, "pull.credential.grant", cred_id, org_id, created_at, "{}"),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def get_pull_credential(self, cred_id: str) -> PullCredentialRow | None:
+        row = self._require().execute(
+            f"SELECT {_PULL_CRED_COLS} FROM pull_credentials "
+            "WHERE cred_id = ? AND revoked_at IS NULL",
+            (cred_id,),
+        ).fetchone()
+        return _pull_cred_row(dict(row)) if row else None
+
+    def revoke_pull_credential(self, cred_id: str, *, actor: str) -> bool:
+        revoked_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE pull_credentials SET revoked_at = ? "
+                    "WHERE cred_id = ? AND revoked_at IS NULL",
+                    (revoked_at, cred_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, org_id, "
+                        "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "pull.credential.revoke", cred_id, None, revoked_at, "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def register_pull_cluster(
+        self, *, cluster_id: str, org_id: str, endpoint_url: str,
+        cred_id: str, actor: str,
+    ) -> PullClusterRow | None:
+        created_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                dup = conn.execute(
+                    "SELECT 1 FROM pull_clusters WHERE cluster_id = ?",
+                    (cluster_id,),
+                ).fetchone()
+                if dup is not None:
+                    conn.rollback()
+                    return None
+                conn.execute(
+                    f"INSERT INTO pull_clusters ({_PULL_CLUSTER_COLS}) "
+                    "VALUES (?, ?, ?, ?, 0, 'active', NULL, NULL, ?)",
+                    (cluster_id, org_id, endpoint_url, cred_id, created_at),
+                )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        actor, "pull.register", cluster_id, org_id, created_at,
+                        json.dumps({"endpoint_url": endpoint_url}),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return self.get_pull_cluster(cluster_id)
+
+    def get_pull_cluster(self, cluster_id: str) -> PullClusterRow | None:
+        row = self._require().execute(
+            f"SELECT {_PULL_CLUSTER_COLS} FROM pull_clusters WHERE cluster_id = ?",
+            (cluster_id,),
+        ).fetchone()
+        return _pull_cluster_row(dict(row)) if row else None
+
+    def list_pull_clusters(self) -> list[PullClusterRow]:
+        rows = self._require().execute(
+            f"SELECT {_PULL_CLUSTER_COLS} FROM pull_clusters ORDER BY created_at"
+        ).fetchall()
+        return [_pull_cluster_row(dict(r)) for r in rows]
+
+    def set_pull_status(self, cluster_id: str, *, status: str, actor: str) -> bool:
+        at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE pull_clusters SET status = ?, "
+                    "last_error = CASE WHEN ? = 'active' THEN NULL ELSE last_error END "
+                    "WHERE cluster_id = ?",
+                    (status, status, cluster_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, org_id, "
+                        "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            actor, f"pull.{status}", cluster_id, None, at,
+                            "{}",
+                        ),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def report_pull(
+        self, *, cluster_id: str, watermark: int | None, polled_at: str,
+        last_error: str | None,
+    ) -> None:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "UPDATE pull_clusters SET "
+                    "since_seq = CASE WHEN ? IS NOT NULL AND ? > since_seq "
+                    "THEN ? ELSE since_seq END, "
+                    "last_polled_at = ?, last_error = ? WHERE cluster_id = ?",
+                    (watermark, watermark, watermark, polled_at, last_error,
+                     cluster_id),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def delete_pull_cluster(self, cluster_id: str, *, actor: str) -> bool:
+        at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "DELETE FROM pull_clusters WHERE cluster_id = ?",
+                    (cluster_id,),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, org_id, "
+                        "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "pull.deregister", cluster_id, None, at, "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
 
 class PostgresPlaneStore:
     """Postgres plane store — production lane (``[pg]`` extra).
@@ -787,6 +1067,146 @@ class PostgresPlaneStore:
         keys = cols.split(", ")
         return [dict(zip(keys, r, strict=True)) for r in rows]
 
+    def put_pull_credential(
+        self, *, cred_id: str, org_id: str, secret_enc: str, nonce: str, actor: str
+    ) -> None:
+        created_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                f"INSERT INTO pull_credentials ({_PULL_CRED_COLS}) "
+                "VALUES (%s, %s, %s, %s, %s, NULL)",
+                (cred_id, org_id, secret_enc, nonce, created_at),
+            )
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (actor, "pull.credential.grant", cred_id, org_id, created_at, "{}"),
+            )
+
+    def get_pull_credential(self, cred_id: str) -> PullCredentialRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"SELECT {_PULL_CRED_COLS} FROM pull_credentials "
+                "WHERE cred_id = %s AND revoked_at IS NULL",
+                (cred_id,),
+            )
+            row = cur.fetchone()
+        return _pull_cred_row(row) if row else None
+
+    def revoke_pull_credential(self, cred_id: str, *, actor: str) -> bool:
+        revoked_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE pull_credentials SET revoked_at = %s "
+                "WHERE cred_id = %s AND revoked_at IS NULL",
+                (revoked_at, cred_id),
+            )
+            ok = bool(cur.rowcount > 0)
+            if ok:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "pull.credential.revoke", cred_id, None, revoked_at, "{}"),
+                )
+        return ok
+
+    def register_pull_cluster(
+        self, *, cluster_id: str, org_id: str, endpoint_url: str,
+        cred_id: str, actor: str,
+    ) -> PullClusterRow | None:
+        created_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                f"INSERT INTO pull_clusters ({_PULL_CLUSTER_COLS}) "
+                "VALUES (%s, %s, %s, %s, 0, 'active', NULL, NULL, %s) "
+                "ON CONFLICT (cluster_id) DO NOTHING",
+                (cluster_id, org_id, endpoint_url, cred_id, created_at),
+            )
+            if cur.rowcount == 0:
+                return None
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    actor, "pull.register", cluster_id, org_id, created_at,
+                    json.dumps({"endpoint_url": endpoint_url}),
+                ),
+            )
+        return self.get_pull_cluster(cluster_id)
+
+    def get_pull_cluster(self, cluster_id: str) -> PullClusterRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"SELECT {_PULL_CLUSTER_COLS} FROM pull_clusters "
+                "WHERE cluster_id = %s",
+                (cluster_id,),
+            )
+            row = cur.fetchone()
+        return _pull_cluster_row(row) if row else None
+
+    def list_pull_clusters(self) -> list[PullClusterRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"SELECT {_PULL_CLUSTER_COLS} FROM pull_clusters "
+                "ORDER BY created_at"
+            )
+            rows = cur.fetchall()
+        return [_pull_cluster_row(r) for r in rows]
+
+    def set_pull_status(self, cluster_id: str, *, status: str, actor: str) -> bool:
+        at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE pull_clusters SET status = %s, "
+                "last_error = CASE WHEN %s = 'active' THEN NULL ELSE last_error END "
+                "WHERE cluster_id = %s",
+                (status, status, cluster_id),
+            )
+            ok = bool(cur.rowcount > 0)
+            if ok:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, f"pull.{status}", cluster_id, None, at, "{}"),
+                )
+        return ok
+
+    def report_pull(
+        self, *, cluster_id: str, watermark: int | None, polled_at: str,
+        last_error: str | None,
+    ) -> None:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE pull_clusters SET "
+                "since_seq = CASE WHEN %s IS NOT NULL AND %s > since_seq "
+                "THEN %s ELSE since_seq END, "
+                "last_polled_at = %s, last_error = %s WHERE cluster_id = %s",
+                (watermark, watermark, watermark, polled_at, last_error,
+                 cluster_id),
+            )
+
+    def delete_pull_cluster(self, cluster_id: str, *, actor: str) -> bool:
+        at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "DELETE FROM pull_clusters WHERE cluster_id = %s",
+                (cluster_id,),
+            )
+            ok = bool(cur.rowcount > 0)
+            if ok:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "pull.deregister", cluster_id, None, at, "{}"),
+                )
+        return ok
+
 
 _PG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
@@ -831,6 +1251,27 @@ CREATE TABLE IF NOT EXISTS operator_audit (
     occurred_at TEXT NOT NULL,
     detail_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS pull_credentials (
+    cred_id TEXT PRIMARY KEY,
+    org_id TEXT NOT NULL,
+    secret_enc TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pull_clusters (
+    cluster_id TEXT PRIMARY KEY,
+    org_id TEXT NOT NULL,
+    endpoint_url TEXT NOT NULL,
+    cred_id TEXT NOT NULL,
+    since_seq BIGINT NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    last_polled_at TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -858,6 +1299,8 @@ __all__ = [
     "EventStats",
     "OrgKeyRow",
     "OrgRow",
+    "PullClusterRow",
+    "PullCredentialRow",
     "PlaneStore",
     "PostgresPlaneStore",
     "SQLitePlaneStore",

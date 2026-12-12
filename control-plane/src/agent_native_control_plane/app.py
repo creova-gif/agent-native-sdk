@@ -10,6 +10,7 @@ A ``Content-Length`` cap (default 5MB) backs §7.6's payload cap — a
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,6 +20,12 @@ from fastapi import FastAPI, Request
 from agent_native_control_plane.admin import create_admin_router
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import create_ingest_router
+from agent_native_control_plane.pull import (
+    AdminAuthRequired,
+    PullPoller,
+    admin_auth_error,
+    create_pull_router,
+)
 from agent_native_control_plane.read import create_read_router
 from agent_native_control_plane.store import PlaneStore
 
@@ -44,16 +51,28 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     )
     bootstrap_token = os.environ.get("PLANE_BOOTSTRAP_TOKEN", "")
 
+    pull_interval = float(os.environ.get("PLANE_PULL_INTERVAL_SECONDS", "0"))
+    puller = PullPoller(plane_store)
+    poll_task: asyncio.Task[None] | None = None
+
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal poll_task
         plane_store.open()
+        if pull_interval > 0:
+            poll_task = asyncio.create_task(puller.run_forever(pull_interval))
         yield
+        await puller.stop()
+        if poll_task is not None:
+            await poll_task
+        await puller.aclose()
         plane_store.close()
 
     app = FastAPI(title="agent-native-control-plane", lifespan=_lifespan)
     app.state.store = plane_store
     app.state.quarantine_seconds = quarantine_seconds
     app.state.bootstrap_token = bootstrap_token
+    app.state.puller = puller
 
     @app.middleware("http")
     async def _body_cap(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -70,9 +89,12 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     async def health() -> dict[str, object]:
         return {"status": "ok", "store": type(plane_store).__name__}
 
+    app.add_exception_handler(AdminAuthRequired, admin_auth_error)  # type: ignore[arg-type]
+
     app.include_router(create_ingest_router())
     app.include_router(create_read_router())
     app.include_router(create_admin_router())
+    app.include_router(create_pull_router())
     return app
 
 

@@ -13,8 +13,12 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   + Next.js UI + Postgres) and billing. **T11b.1 ingestion spine landed
   (2026-12):** `agent-native-control-plane` distribution — ingest events
   endpoint (key auth, schema gate, dedupe, PENDING quarantine), org-key
-  admin, Fleet/Org/Records read path, SQLite+PG stores (ADR-010). Remaining:
-  UI, operator sessions (D36), pull path, billing, packaging. **Demand-gated
+  admin, Fleet/Org/Records read path, SQLite+PG stores (ADR-010). **T11b.2 pull leg landed
+  (2026-12):** PullPoller federates customer-plane `/v1/records` with
+  forward-only watermarks + AES-GCM pull credentials + suspend/deregister
+  admin (ADR-011). Remaining:
+  UI, operator sessions (D36), control-actuate endpoints (§6.3),
+  billing, packaging. **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A
