@@ -637,14 +637,21 @@ class FlushResult:
 EgressTransport = Callable[[str, dict[str, Any]], "tuple[int, str]"]
 
 
-def _default_transport(client: Any = None) -> EgressTransport:
-    """httpx-backed POST transport; ``client`` may inject a shared session."""
+def _default_transport(
+    client: Any = None, *, headers: dict[str, str] | None = None
+) -> EgressTransport:
+    """httpx-backed POST transport; ``client`` may inject a shared session.
+
+    ``headers`` are sent on every POST — this is how the client's configured
+    credentials (e.g. a plane ingestion key) reach the wire. Custom
+    transports own their wire and must apply auth themselves.
+    """
 
     def _post(url: str, payload: dict[str, Any]) -> tuple[int, str]:
         owns = client is None
         http = client if client is not None else httpx.Client(timeout=10.0)
         try:
-            resp = http.post(url, json=payload)
+            resp = http.post(url, json=payload, headers=headers or {})
             return int(resp.status_code), resp.text[:512]
         finally:
             if owns:
@@ -679,7 +686,7 @@ class EgressClient:
         self.batch_size = max(1, int(batch_size))
         self.worker_id = worker_id or f"egress-{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         self.lease_seconds = float(lease_seconds)
-        self._transport = transport or _default_transport()
+        self._transport = transport or _default_transport(headers=self.headers)
         # Fencing tokens are monotonic per process; wall-clock seed keeps them
         # unique across restarts sharing the same sidecar file.
         self._fence_counter = itertools.count(int(time.time() * 1000) + (os.getpid() << 20))
@@ -717,18 +724,24 @@ class EgressClient:
         return FlushResult(claimed=len(events), released=released, status_code=status)
 
     def flush_all(self, *, max_rounds: int = 100) -> FlushResult:
-        """Drain the queue in batches; aggregates per-round results."""
+        """Drain the queue in batches; aggregates per-round results.
+
+        Stops on transport error, on an empty claim, and on a zero-progress
+        round (rows claimed but none acked — e.g. a persistent non-2xx like a
+        rejected ingestion key, where retrying the remaining rounds could
+        never make progress).
+        """
         total = FlushResult()
         for _ in range(max_rounds):
             res = self.flush_once()
             total.claimed += res.claimed
             total.acked += res.acked
             total.released += res.released
+            total.status_code = res.status_code
             if res.error is not None:
                 total.error = res.error
-                total.status_code = res.status_code
                 break
-            if res.claimed == 0:
+            if res.claimed == 0 or (res.claimed > 0 and res.acked == 0):
                 break
         return total
 

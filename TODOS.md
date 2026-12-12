@@ -10,9 +10,13 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
 ### Hosted Control Plane & Billing (EXP-A / T11)
 
 - **What:** Multi-cluster browser Control Plane (`control-plane/` — ingestion API
-  + Next.js UI + Postgres) and billing. **Demand-gated per gate TD-2a
-  (2026-11-30):** T11b build requires a demand signal — design partners, paid
-  LOI, or a narrower MVP slice — before starting. **T11a spec gates
+  + Next.js UI + Postgres) and billing. **T11b.1 ingestion spine landed
+  (2026-12):** `agent-native-control-plane` distribution — ingest events
+  endpoint (key auth, schema gate, dedupe, PENDING quarantine), org-key
+  admin, Fleet/Org/Records read path, SQLite+PG stores (ADR-010). Remaining:
+  UI, operator sessions (D36), pull path, billing, packaging. **Demand-gated
+  per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
+  release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A
   (Fleet→Cluster→Org→Records IA, connect ceremony, pull-gated affordance
   registry, D25–D38 contracts, competitive matrix, security/ops spec,

@@ -165,16 +165,28 @@ moats:
       byte-identical + verifies clean
     acceptance_threshold: records/approvals survive restart on durable stores;
       export verifies offline via SHA-256 manifest recompute — measured 2026-12-10
-    latest_verified_result: audit-integrity eval landed — detection_rate=1.00
-      across 8 tamper classes, restart persistence verified byte-identical;
-      audit_tamper_detection dim on EvalReportCard
+    latest_verified_result: audit-integrity eval — detection_rate=1.00
+      across 8 tamper classes, restart persistence byte-identical.
+      Control-plane ingestion spine landed 2026-12 (T11b.1, ADR-010) —
+      separate agent-native-control-plane distribution; POST
+      /v1/ingest/events accepts agent-sdk-egress/1 batches with
+      event_uuid dedupe + forward-only PENDING-to-terminal transitions;
+      per-org keyed auth (copy-once secrets, SHA-256+salt at rest);
+      quarantine-aware Fleet/Org/Records read path. Real-wire e2e — T8
+      EgressQueue+EgressClient flushed into a live plane and records
+      became queryable org-scoped; caught + fixed a T8 latent bug
+      (EgressClient.headers was never sent — org keys could not reach
+      the wire; default transport now sends configured headers).
     evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
       tests/test_egress_t8.py, tests/test_audit_eval.py,
-      src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py]
+      src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
+      control-plane/src/agent_native_control_plane,
+      control-plane/tests, docs/adr/010-control-plane-layout-and-mvp-slice.md]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: T11b plane ingestion consumes egress + export streams
-      (demand-gated TD-2a); T11a spec landed 2026-12-01
+    next_milestone: T11b.2 — plane UI shell + operator sessions (D36),
+      pull path, billing tracks; governance-history compounding begins
+      when tenant orgs keep data in the plane
 
   - id: MOAT-D1
     name: Open reversibility contract + zero-dep self-host posture

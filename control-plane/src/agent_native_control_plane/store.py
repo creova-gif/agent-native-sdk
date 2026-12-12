@@ -1,0 +1,865 @@
+"""Plane datastore — ``PlaneStore`` protocol with SQLite + Postgres backends.
+
+Single-writer semantics for ingest batches mirror ADR-008: the SQLite lane
+serializes the batch inside ``BEGIN IMMEDIATE``; Postgres uses a single
+conditional upsert — both make ``event_uuid`` dedupe + the forward-only
+PENDING -> terminal state transition atomic. PENDING-quarantine is a
+derived read-time view (state='PENDING' older than the quarantine bound),
+never a stored flag.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Protocol, runtime_checkable
+
+from agent_native_control_plane.models import (
+    STATE_ABORTED,
+    STATE_COMMIT_CONFIRMED,
+    STATE_PENDING,
+    IngestEvent,
+)
+
+_TERMINAL = (STATE_COMMIT_CONFIRMED, STATE_ABORTED)
+
+
+def _utcnow() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@dataclass(slots=True)
+class EventStats:
+    """Per-batch classification returned by ``insert_event_batch``."""
+
+    inserted: int = 0
+    transitioned: int = 0
+    deduped: int = 0
+    rejected: int = 0
+
+
+@dataclass(slots=True)
+class OrgKeyRow:
+    key_id: str
+    prefix: str
+    org_id: str
+    scopes: list[str]
+    key_hash: str
+    salt: str
+    created_at: str
+    last_used_at: str | None = None
+    revoked_at: str | None = None
+
+
+@dataclass(slots=True)
+class EventRow:
+    event_uuid: str
+    kind: str
+    state: str
+    org_id: str
+    cluster_id: str
+    cluster_instance_id: str
+    idempotency_key: str | None
+    record_seq: int | None
+    occurred_at: str
+    payload: dict[str, Any]
+
+
+@dataclass(slots=True)
+class ClusterRow:
+    cluster_id: str
+    cluster_instance_id: str
+    events_total: int
+    committed_records: int
+    pending_quarantined: int
+    gap_markers: int
+    last_event_at: str | None
+
+
+@dataclass(slots=True)
+class OrgRow:
+    org_id: str
+    events_total: int
+    committed_records: int
+    clusters: list[str] = field(default_factory=list)
+
+
+@runtime_checkable
+class PlaneStore(Protocol):
+    """Persistence contract the ingestion + read routers depend on."""
+
+    def open(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def insert_event_batch(
+        self, *, batch_id: str, cluster_instance_id: str, events: list[IngestEvent]
+    ) -> EventStats: ...
+
+    def mint_key(
+        self,
+        *,
+        key_id: str,
+        prefix: str,
+        org_id: str,
+        scopes: list[str],
+        key_hash: str,
+        salt: str,
+        actor: str,
+    ) -> OrgKeyRow: ...
+
+    def find_key_by_prefix(self, prefix: str) -> OrgKeyRow | None: ...
+
+    def touch_key(self, key_id: str, used_at: str) -> None: ...
+
+    def revoke_key(self, key_id: str, *, actor: str) -> bool: ...
+
+    def list_keys(self, org_id: str | None = None) -> list[OrgKeyRow]: ...
+
+    def list_clusters(
+        self, *, org_id: str | None, quarantine_before: str
+    ) -> list[ClusterRow]: ...
+
+    def list_orgs(self, *, org_id: str | None = None) -> list[OrgRow]: ...
+
+    def iter_records(
+        self, *, org_id: str, since_seq: int, limit: int
+    ) -> list[EventRow]: ...
+
+    def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int: ...
+
+    def count_gap_markers(self, *, org_id: str) -> int: ...
+
+    def audit_log(self, *, org_id: str | None, limit: int) -> list[dict[str, Any]]: ...
+
+
+_SQLITE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ingest_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_uuid TEXT NOT NULL UNIQUE,
+    batch_id TEXT NOT NULL,
+    schema_version TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    cluster_instance_id TEXT NOT NULL,
+    cluster_id TEXT NOT NULL,
+    idempotency_key TEXT,
+    record_seq INTEGER,
+    occurred_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_org_seq ON ingest_events (org_id, record_seq);
+CREATE INDEX IF NOT EXISTS idx_events_cluster ON ingest_events (cluster_instance_id);
+CREATE INDEX IF NOT EXISTS idx_events_state ON ingest_events (state, occurred_at);
+
+CREATE TABLE IF NOT EXISTS org_keys (
+    key_id TEXT PRIMARY KEY,
+    prefix TEXT NOT NULL UNIQUE,
+    org_id TEXT NOT NULL,
+    scopes_json TEXT NOT NULL,
+    key_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_keys_org ON org_keys (org_id);
+
+CREATE TABLE IF NOT EXISTS operator_audit (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    org_id TEXT,
+    occurred_at TEXT NOT NULL,
+    detail_json TEXT NOT NULL DEFAULT '{}'
+);
+"""
+
+_EVENT_COLS = (
+    "event_uuid, batch_id, schema_version, kind, state, org_id, "
+    "cluster_instance_id, cluster_id, idempotency_key, record_seq, "
+    "occurred_at, payload_json, ingested_at"
+)
+
+
+def _event_params(
+    e: IngestEvent, batch_id: str, cluster_instance_id: str, ingested_at: str
+) -> tuple[Any, ...]:
+    return (
+        e.event_uuid,
+        batch_id,
+        e.schema_version,
+        e.kind,
+        e.state,
+        e.org_id,
+        cluster_instance_id,
+        e.cluster_id,
+        e.idempotency_key,
+        e.record_seq,
+        e.occurred_at,
+        json.dumps(e.payload, sort_keys=True, separators=(",", ":")),
+        ingested_at,
+    )
+
+
+def _key_row(r: Any) -> OrgKeyRow:
+    cols = (
+        "key_id, prefix, org_id, scopes_json, key_hash, salt, created_at, "
+        "last_used_at, revoked_at"
+    )
+    row = dict(zip(cols.split(", "), r, strict=True)) if not isinstance(r, dict) else r
+    return OrgKeyRow(
+        key_id=row["key_id"],
+        prefix=row["prefix"],
+        org_id=row["org_id"],
+        scopes=json.loads(row["scopes_json"]),
+        key_hash=row["key_hash"],
+        salt=row["salt"],
+        created_at=row["created_at"],
+        last_used_at=row["last_used_at"],
+        revoked_at=row["revoked_at"],
+    )
+
+
+def _event_row(r: Any) -> EventRow:
+    cols = (
+        "event_uuid, kind, state, org_id, cluster_id, cluster_instance_id, "
+        "idempotency_key, record_seq, occurred_at, payload_json"
+    )
+    row = dict(zip(cols.split(", "), r, strict=True)) if not isinstance(r, dict) else r
+    return EventRow(
+        event_uuid=row["event_uuid"],
+        kind=row["kind"],
+        state=row["state"],
+        org_id=row["org_id"],
+        cluster_id=row["cluster_id"],
+        cluster_instance_id=row["cluster_instance_id"],
+        idempotency_key=row["idempotency_key"],
+        record_seq=row["record_seq"],
+        occurred_at=row["occurred_at"],
+        payload=json.loads(row["payload_json"]),
+    )
+
+
+class SQLitePlaneStore:
+    """SQLite plane store — deterministic dev/test lane + self-host-lite.
+
+    Batches run inside ``BEGIN IMMEDIATE`` so check-then-act per event is
+    serialized (single-writer invariant, same as the SDK's SQLiteStore).
+    """
+
+    def __init__(self, path: str = "control_plane.db") -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._conn: sqlite3.Connection | None = None
+
+    def open(self) -> None:
+        if self._conn is None:
+            self._conn = sqlite3.connect(self._path, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.executescript(_SQLITE_SCHEMA)
+            self._conn.commit()
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def _require(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise RuntimeError("SQLitePlaneStore not open")
+        return self._conn
+
+    def insert_event_batch(
+        self, *, batch_id: str, cluster_instance_id: str, events: list[IngestEvent]
+    ) -> EventStats:
+        stats = EventStats()
+        ingested_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for e in events:
+                    existing = conn.execute(
+                        "SELECT state FROM ingest_events WHERE event_uuid = ?",
+                        (e.event_uuid,),
+                    ).fetchone()
+                    if existing is None:
+                        conn.execute(
+                            f"INSERT INTO ingest_events ({_EVENT_COLS}) "
+                            f"VALUES ({', '.join(['?'] * 13)})",
+                            _event_params(e, batch_id, cluster_instance_id, ingested_at),
+                        )
+                        stats.inserted += 1
+                    elif existing["state"] == e.state:
+                        stats.deduped += 1
+                    elif existing["state"] == STATE_PENDING and e.state in _TERMINAL:
+                        conn.execute(
+                            "UPDATE ingest_events SET state = ?, "
+                            "record_seq = COALESCE(?, record_seq), "
+                            "payload_json = ?, ingested_at = ? "
+                            "WHERE event_uuid = ?",
+                            (
+                                e.state,
+                                e.record_seq,
+                                json.dumps(e.payload, sort_keys=True, separators=(",", ":")),
+                                ingested_at,
+                                e.event_uuid,
+                            ),
+                        )
+                        stats.transitioned += 1
+                    else:
+                        stats.rejected += 1
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return stats
+
+    def mint_key(
+        self,
+        *,
+        key_id: str,
+        prefix: str,
+        org_id: str,
+        scopes: list[str],
+        key_hash: str,
+        salt: str,
+        actor: str,
+    ) -> OrgKeyRow:
+        created_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO org_keys (key_id, prefix, org_id, scopes_json, "
+                    "key_hash, salt, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (key_id, prefix, org_id, json.dumps(scopes), key_hash, salt, created_at),
+                )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (actor, "key.mint", key_id, org_id, created_at, json.dumps({"scopes": scopes})),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return OrgKeyRow(
+            key_id=key_id, prefix=prefix, org_id=org_id, scopes=list(scopes),
+            key_hash=key_hash, salt=salt, created_at=created_at,
+        )
+
+    def find_key_by_prefix(self, prefix: str) -> OrgKeyRow | None:
+        row = self._require().execute(
+            "SELECT key_id, prefix, org_id, scopes_json, key_hash, salt, "
+            "created_at, last_used_at, revoked_at FROM org_keys WHERE prefix = ?",
+            (prefix,),
+        ).fetchone()
+        return _key_row(dict(row)) if row else None
+
+    def touch_key(self, key_id: str, used_at: str) -> None:
+        with self._lock:
+            self._require().execute(
+                "UPDATE org_keys SET last_used_at = ? WHERE key_id = ?", (used_at, key_id)
+            )
+            self._require().commit()
+
+    def revoke_key(self, key_id: str, *, actor: str) -> bool:
+        revoked_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE org_keys SET revoked_at = ? WHERE key_id = ? AND revoked_at IS NULL",
+                    (revoked_at, key_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, org_id, "
+                        "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "key.revoke", key_id, None, revoked_at, "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def list_keys(self, org_id: str | None = None) -> list[OrgKeyRow]:
+        if org_id is None:
+            rows = self._require().execute(
+                "SELECT key_id, prefix, org_id, scopes_json, key_hash, salt, "
+                "created_at, last_used_at, revoked_at FROM org_keys ORDER BY created_at"
+            ).fetchall()
+        else:
+            rows = self._require().execute(
+                "SELECT key_id, prefix, org_id, scopes_json, key_hash, salt, "
+                "created_at, last_used_at, revoked_at FROM org_keys "
+                "WHERE org_id = ? ORDER BY created_at",
+                (org_id,),
+            ).fetchall()
+        return [_key_row(dict(r)) for r in rows]
+
+    def list_clusters(
+        self, *, org_id: str | None, quarantine_before: str
+    ) -> list[ClusterRow]:
+        where = "WHERE org_id = ?" if org_id is not None else ""
+        rows = self._require().execute(
+            f"""
+            SELECT cluster_id, cluster_instance_id, COUNT(*) AS events_total,
+                SUM(CASE WHEN kind = 'record.committed' AND state = 'COMMIT_CONFIRMED'
+                         THEN 1 ELSE 0 END) AS committed_records,
+                SUM(CASE WHEN state = 'PENDING' AND occurred_at < ?
+                         THEN 1 ELSE 0 END) AS pending_quarantined,
+                SUM(CASE WHEN kind = 'gap.marker' THEN 1 ELSE 0 END) AS gap_markers,
+                MAX(occurred_at) AS last_event_at
+            FROM ingest_events {where}
+            GROUP BY cluster_id, cluster_instance_id
+            ORDER BY last_event_at DESC
+            """,
+            (quarantine_before, org_id) if org_id is not None else (quarantine_before,),
+        ).fetchall()
+        return [
+            ClusterRow(
+                cluster_id=r["cluster_id"],
+                cluster_instance_id=r["cluster_instance_id"],
+                events_total=r["events_total"],
+                committed_records=r["committed_records"],
+                pending_quarantined=r["pending_quarantined"],
+                gap_markers=r["gap_markers"],
+                last_event_at=r["last_event_at"],
+            )
+            for r in rows
+        ]
+
+    def list_orgs(self, *, org_id: str | None = None) -> list[OrgRow]:
+        where = "WHERE org_id = ?" if org_id is not None else ""
+        params = (org_id,) if org_id is not None else ()
+        rows = self._require().execute(
+            f"""
+            SELECT org_id, COUNT(*) AS events_total,
+                SUM(CASE WHEN kind = 'record.committed' AND state = 'COMMIT_CONFIRMED'
+                         THEN 1 ELSE 0 END) AS committed_records
+            FROM ingest_events {where}
+            GROUP BY org_id ORDER BY org_id
+            """,
+            params,
+        ).fetchall()
+        result = []
+        for r in rows:
+            clusters = self._require().execute(
+                "SELECT DISTINCT cluster_id FROM ingest_events WHERE org_id = ? ORDER BY cluster_id",
+                (r["org_id"],),
+            ).fetchall()
+            result.append(
+                OrgRow(
+                    org_id=r["org_id"],
+                    events_total=r["events_total"],
+                    committed_records=r["committed_records"],
+                    clusters=[c["cluster_id"] for c in clusters],
+                )
+            )
+        return result
+
+    def iter_records(
+        self, *, org_id: str, since_seq: int, limit: int
+    ) -> list[EventRow]:
+        rows = self._require().execute(
+            """
+            SELECT event_uuid, kind, state, org_id, cluster_id,
+                cluster_instance_id, idempotency_key, record_seq,
+                occurred_at, payload_json
+            FROM ingest_events
+            WHERE org_id = ? AND state = 'COMMIT_CONFIRMED'
+                AND record_seq IS NOT NULL AND record_seq > ?
+            ORDER BY record_seq LIMIT ?
+            """,
+            (org_id, since_seq, limit),
+        ).fetchall()
+        return [_event_row(dict(r)) for r in rows]
+
+    def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int:
+        row = self._require().execute(
+            "SELECT COUNT(*) AS n FROM ingest_events "
+            "WHERE org_id = ? AND state = 'PENDING' AND occurred_at < ?",
+            (org_id, quarantine_before),
+        ).fetchone()
+        return int(row["n"])
+
+    def count_gap_markers(self, *, org_id: str) -> int:
+        row = self._require().execute(
+            "SELECT COUNT(*) AS n FROM ingest_events "
+            "WHERE org_id = ? AND kind = 'gap.marker'",
+            (org_id,),
+        ).fetchone()
+        return int(row["n"])
+
+    def audit_log(self, *, org_id: str | None, limit: int) -> list[dict[str, Any]]:
+        if org_id is None:
+            rows = self._require().execute(
+                "SELECT * FROM operator_audit ORDER BY seq DESC LIMIT ?", (limit,)
+            ).fetchall()
+        else:
+            rows = self._require().execute(
+                "SELECT * FROM operator_audit WHERE org_id = ? OR org_id IS NULL "
+                "ORDER BY seq DESC LIMIT ?",
+                (org_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+class PostgresPlaneStore:
+    """Postgres plane store — production lane (``[pg]`` extra).
+
+    Ingest uses a single conditional upsert per event (ADR-008 lesson):
+    the ``ON CONFLICT ... WHERE`` clause makes dedupe + the forward-only
+    transition one atomic statement; ``xmax = 0`` distinguishes insert
+    from transition without a second round trip.
+    """
+
+    def __init__(self, dsn: str) -> None:
+        self._dsn = dsn
+        self._pool: list[Any] = []
+        self._lock = threading.Lock()
+
+    def open(self) -> None:
+        psycopg = _psycopg()
+        with self._lock:
+            if not self._pool:
+                self._pool = [psycopg.connect(self._dsn, autocommit=True)]
+                with self._pool[0].cursor() as cur:
+                    cur.execute(_PG_SCHEMA)
+
+    def close(self) -> None:
+        with self._lock:
+            for c in self._pool:
+                c.close()
+            self._pool = []
+
+    def _conn(self) -> Any:
+        with self._lock:
+            if not self._pool:
+                raise RuntimeError("PostgresPlaneStore not open")
+            return self._pool[0]
+
+    def insert_event_batch(
+        self, *, batch_id: str, cluster_instance_id: str, events: list[IngestEvent]
+    ) -> EventStats:
+        stats = EventStats()
+        ingested_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            for e in events:
+                cur.execute(
+                    f"""
+                    INSERT INTO ingest_events ({_EVENT_COLS})
+                    VALUES ({', '.join(['%s'] * 13)})
+                    ON CONFLICT (event_uuid) DO UPDATE SET
+                        state = EXCLUDED.state,
+                        record_seq = COALESCE(EXCLUDED.record_seq, ingest_events.record_seq),
+                        payload_json = EXCLUDED.payload_json,
+                        ingested_at = EXCLUDED.ingested_at
+                    WHERE ingest_events.state = 'PENDING'
+                        AND EXCLUDED.state != 'PENDING'
+                    RETURNING (xmax = 0) AS was_insert
+                    """,
+                    _event_params(e, batch_id, cluster_instance_id, ingested_at),
+                )
+                wrote = cur.fetchone()
+                if wrote is not None:
+                    if wrote[0]:
+                        stats.inserted += 1
+                    else:
+                        stats.transitioned += 1
+                    continue
+                cur.execute(
+                    "SELECT state FROM ingest_events WHERE event_uuid = %s",
+                    (e.event_uuid,),
+                )
+                existing = cur.fetchone()
+                if existing and existing[0] == e.state:
+                    stats.deduped += 1
+                else:
+                    stats.rejected += 1
+        return stats
+
+    def mint_key(
+        self,
+        *,
+        key_id: str,
+        prefix: str,
+        org_id: str,
+        scopes: list[str],
+        key_hash: str,
+        salt: str,
+        actor: str,
+    ) -> OrgKeyRow:
+        created_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "INSERT INTO org_keys (key_id, prefix, org_id, scopes_json, "
+                "key_hash, salt, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (key_id, prefix, org_id, json.dumps(scopes), key_hash, salt, created_at),
+            )
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (actor, "key.mint", key_id, org_id, created_at, json.dumps({"scopes": scopes})),
+            )
+        return OrgKeyRow(
+            key_id=key_id, prefix=prefix, org_id=org_id, scopes=list(scopes),
+            key_hash=key_hash, salt=salt, created_at=created_at,
+        )
+
+    def find_key_by_prefix(self, prefix: str) -> OrgKeyRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT key_id, prefix, org_id, scopes_json, key_hash, salt, "
+                "created_at, last_used_at, revoked_at FROM org_keys WHERE prefix = %s",
+                (prefix,),
+            )
+            row = cur.fetchone()
+        return _key_row(row) if row else None
+
+    def touch_key(self, key_id: str, used_at: str) -> None:
+        with self._conn().cursor() as cur, self._conn().transaction():
+            cur.execute(
+                "UPDATE org_keys SET last_used_at = %s WHERE key_id = %s",
+                (used_at, key_id),
+            )
+
+    def revoke_key(self, key_id: str, *, actor: str) -> bool:
+        revoked_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE org_keys SET revoked_at = %s "
+                "WHERE key_id = %s AND revoked_at IS NULL",
+                (revoked_at, key_id),
+            )
+            ok = bool(cur.rowcount > 0)
+            if ok:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "key.revoke", key_id, None, revoked_at, "{}"),
+                )
+        return ok
+
+    def list_keys(self, org_id: str | None = None) -> list[OrgKeyRow]:
+        sql = (
+            "SELECT key_id, prefix, org_id, scopes_json, key_hash, salt, "
+            "created_at, last_used_at, revoked_at FROM org_keys "
+        )
+        with self._conn().cursor() as cur:
+            if org_id is None:
+                cur.execute(sql + "ORDER BY created_at")
+            else:
+                cur.execute(sql + "WHERE org_id = %s ORDER BY created_at", (org_id,))
+            rows = cur.fetchall()
+        return [_key_row(r) for r in rows]
+
+    def list_clusters(
+        self, *, org_id: str | None, quarantine_before: str
+    ) -> list[ClusterRow]:
+        where = "WHERE org_id = %s" if org_id is not None else ""
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT cluster_id, cluster_instance_id, COUNT(*) AS events_total,
+                    COUNT(*) FILTER (WHERE kind = 'record.committed'
+                        AND state = 'COMMIT_CONFIRMED') AS committed_records,
+                    COUNT(*) FILTER (WHERE state = 'PENDING'
+                        AND occurred_at < %s) AS pending_quarantined,
+                    COUNT(*) FILTER (WHERE kind = 'gap.marker') AS gap_markers,
+                    MAX(occurred_at) AS last_event_at
+                FROM ingest_events {where}
+                GROUP BY cluster_id, cluster_instance_id
+                ORDER BY last_event_at DESC
+                """,
+                (quarantine_before, org_id) if org_id is not None else (quarantine_before,),
+            )
+            rows = cur.fetchall()
+        return [
+            ClusterRow(
+                cluster_id=r[0], cluster_instance_id=r[1], events_total=r[2],
+                committed_records=r[3], pending_quarantined=r[4],
+                gap_markers=r[5], last_event_at=r[6],
+            )
+            for r in rows
+        ]
+
+    def list_orgs(self, *, org_id: str | None = None) -> list[OrgRow]:
+        where = "WHERE org_id = %s" if org_id is not None else ""
+        params = (org_id,) if org_id is not None else ()
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT org_id, COUNT(*) AS events_total,
+                    COUNT(*) FILTER (WHERE kind = 'record.committed'
+                        AND state = 'COMMIT_CONFIRMED') AS committed_records
+                FROM ingest_events {where}
+                GROUP BY org_id ORDER BY org_id
+                """,
+                params,
+            )
+            rows = cur.fetchall()
+            result = []
+            for r in rows:
+                cur.execute(
+                    "SELECT DISTINCT cluster_id FROM ingest_events "
+                    "WHERE org_id = %s ORDER BY cluster_id",
+                    (r[0],),
+                )
+                result.append(
+                    OrgRow(
+                        org_id=r[0], events_total=r[1], committed_records=r[2],
+                        clusters=[c[0] for c in cur.fetchall()],
+                    )
+                )
+        return result
+
+    def iter_records(
+        self, *, org_id: str, since_seq: int, limit: int
+    ) -> list[EventRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                """
+                SELECT event_uuid, kind, state, org_id, cluster_id,
+                    cluster_instance_id, idempotency_key, record_seq,
+                    occurred_at, payload_json
+                FROM ingest_events
+                WHERE org_id = %s AND state = 'COMMIT_CONFIRMED'
+                    AND record_seq IS NOT NULL AND record_seq > %s
+                ORDER BY record_seq LIMIT %s
+                """,
+                (org_id, since_seq, limit),
+            )
+            rows = cur.fetchall()
+        return [_event_row(r) for r in rows]
+
+    def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM ingest_events "
+                "WHERE org_id = %s AND state = 'PENDING' AND occurred_at < %s",
+                (org_id, quarantine_before),
+            )
+            return int(cur.fetchone()[0])
+
+    def count_gap_markers(self, *, org_id: str) -> int:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM ingest_events "
+                "WHERE org_id = %s AND kind = 'gap.marker'",
+                (org_id,),
+            )
+            return int(cur.fetchone()[0])
+
+    def audit_log(self, *, org_id: str | None, limit: int) -> list[dict[str, Any]]:
+        cols = "seq, actor, action, target, org_id, occurred_at, detail_json"
+        with self._conn().cursor() as cur:
+            if org_id is None:
+                cur.execute(
+                    f"SELECT {cols} FROM operator_audit ORDER BY seq DESC LIMIT %s",
+                    (limit,),
+                )
+            else:
+                cur.execute(
+                    f"SELECT {cols} FROM operator_audit "
+                    "WHERE org_id = %s OR org_id IS NULL ORDER BY seq DESC LIMIT %s",
+                    (org_id, limit),
+                )
+            rows = cur.fetchall()
+        keys = cols.split(", ")
+        return [dict(zip(keys, r, strict=True)) for r in rows]
+
+
+_PG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ingest_events (
+    seq BIGSERIAL PRIMARY KEY,
+    event_uuid TEXT NOT NULL UNIQUE,
+    batch_id TEXT NOT NULL,
+    schema_version TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    cluster_instance_id TEXT NOT NULL,
+    cluster_id TEXT NOT NULL,
+    idempotency_key TEXT,
+    record_seq BIGINT,
+    occurred_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_org_seq ON ingest_events (org_id, record_seq);
+CREATE INDEX IF NOT EXISTS idx_events_cluster ON ingest_events (cluster_instance_id);
+CREATE INDEX IF NOT EXISTS idx_events_state ON ingest_events (state, occurred_at);
+
+CREATE TABLE IF NOT EXISTS org_keys (
+    key_id TEXT PRIMARY KEY,
+    prefix TEXT NOT NULL UNIQUE,
+    org_id TEXT NOT NULL,
+    scopes_json TEXT NOT NULL,
+    key_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_keys_org ON org_keys (org_id);
+
+CREATE TABLE IF NOT EXISTS operator_audit (
+    seq BIGSERIAL PRIMARY KEY,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    org_id TEXT,
+    occurred_at TEXT NOT NULL,
+    detail_json TEXT NOT NULL DEFAULT '{}'
+);
+"""
+
+
+def _psycopg() -> Any:
+    import importlib.util
+
+    if importlib.util.find_spec("psycopg") is None:
+        raise RuntimeError(
+            "PostgresPlaneStore requires psycopg — install "
+            "agent-native-control-plane[pg]"
+        )
+    import psycopg
+
+    return psycopg
+
+
+def new_key_material() -> tuple[str, str]:
+    """Fresh ``(key_id, secret)`` — secret shown copy-once at mint."""
+    return f"ak_{uuid.uuid4().hex[:12]}", f"ans_ing_{uuid.uuid4().hex}{uuid.uuid4().hex[:8]}"
+
+
+__all__ = [
+    "ClusterRow",
+    "EventRow",
+    "EventStats",
+    "OrgKeyRow",
+    "OrgRow",
+    "PlaneStore",
+    "PostgresPlaneStore",
+    "SQLitePlaneStore",
+    "new_key_material",
+]

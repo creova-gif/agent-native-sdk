@@ -1,0 +1,79 @@
+"""``create_app`` — the plane's FastAPI factory.
+
+``PLANE_DSN`` selects the Postgres store (production); otherwise a local
+SQLite file (dev/self-host-lite). ``PLANE_BOOTSTRAP_TOKEN`` guards the
+key-admin endpoints. ``PLANE_QUARANTINE_SECONDS`` (default 300) bounds how
+long a PENDING event may sit before the read path reports it quarantined.
+A ``Content-Length`` cap (default 5MB) backs §7.6's payload cap — a
+``--max-http-buffer``-style limit belongs to the deploy layer too.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+
+from agent_native_control_plane.admin import create_admin_router
+from agent_native_control_plane.errors import typed_error
+from agent_native_control_plane.ingest import create_ingest_router
+from agent_native_control_plane.read import create_read_router
+from agent_native_control_plane.store import PlaneStore
+
+DEFAULT_QUARANTINE_SECONDS = 300.0
+MAX_BODY_BYTES = 5 * 1024 * 1024
+
+
+def store_from_env() -> PlaneStore:
+    dsn = os.environ.get("PLANE_DSN")
+    if dsn:
+        from agent_native_control_plane.store import PostgresPlaneStore
+
+        return PostgresPlaneStore(dsn)
+    from agent_native_control_plane.store import SQLitePlaneStore
+
+    return SQLitePlaneStore(os.environ.get("PLANE_SQLITE_PATH", "control_plane.db"))
+
+
+def create_app(store: PlaneStore | None = None) -> FastAPI:
+    plane_store = store or store_from_env()
+    quarantine_seconds = float(
+        os.environ.get("PLANE_QUARANTINE_SECONDS", str(DEFAULT_QUARANTINE_SECONDS))
+    )
+    bootstrap_token = os.environ.get("PLANE_BOOTSTRAP_TOKEN", "")
+
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        plane_store.open()
+        yield
+        plane_store.close()
+
+    app = FastAPI(title="agent-native-control-plane", lifespan=_lifespan)
+    app.state.store = plane_store
+    app.state.quarantine_seconds = quarantine_seconds
+    app.state.bootstrap_token = bootstrap_token
+
+    @app.middleware("http")
+    async def _body_cap(request: Request, call_next):  # type: ignore[no-untyped-def]
+        length = request.headers.get("content-length")
+        if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
+            return typed_error(
+                413, "PAYLOAD_TOO_LARGE",
+                f"request body exceeds {MAX_BODY_BYTES} bytes.",
+                retryable=False,
+            )
+        return await call_next(request)
+
+    @app.get("/v1/health")
+    async def health() -> dict[str, object]:
+        return {"status": "ok", "store": type(plane_store).__name__}
+
+    app.include_router(create_ingest_router())
+    app.include_router(create_read_router())
+    app.include_router(create_admin_router())
+    return app
+
+
+__all__ = ["create_app", "store_from_env"]

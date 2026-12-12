@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-native-control-plane"
+version = "0.1.0"
+description = "AgentNativeSDK control plane — ingestion API, fleet/org/records read path, and governance surfaces for the agent-sdk-egress/1 wire contract."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+authors = [{ name = "Justin Mafie" }]
+dependencies = [
+    "pydantic>=2.9",
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "agent-native-sdk>=0.4.0",
+    "uvicorn>=0.30.0",
+]
+
+[project.optional-dependencies]
+pg = ["psycopg[binary]>=3.2"]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_native_control_plane"]
+
+[tool.ruff]
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C90"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "../src"
+
+[[tool.mypy.overrides]]
+module = "agent_native_sdk.*"
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = "psycopg.*"
+ignore_missing_imports = true

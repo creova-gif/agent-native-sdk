@@ -1,0 +1,101 @@
+"""Read path — org scoping, cluster rollups, records paging, quarantine."""
+
+from __future__ import annotations
+
+from conftest import auth, batch, event, mint_key
+
+
+def _seed(client, secret: str, n: int = 5, *, org_id: str = "org-a", cluster_id: str = "prod-1", tag: str = "e") -> None:  # type: ignore[no-untyped-def]
+    client.post(
+        "/v1/ingest/events",
+        json=batch([event(f"{tag}{i}", org_id=org_id, cluster_id=cluster_id, record_seq=i + 1) for i in range(n)]),
+        headers=auth(secret),
+    )
+
+
+def test_records_paging_watermark(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client)
+    _seed(client, secret, 5)
+    p1 = client.get("/v1/records?limit=2", headers=auth(secret)).json()
+    assert [r["record_seq"] for r in p1["records"]] == [1, 2]
+    assert p1["next_since_seq"] == 2
+    p2 = client.get(f"/v1/records?since_seq={p1['next_since_seq']}&limit=2", headers=auth(secret)).json()
+    assert [r["record_seq"] for r in p2["records"]] == [3, 4]
+
+
+def test_records_org_scope_enforced(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sa = mint_key(client, org_id="org-a")
+    sb = mint_key(client, org_id="org-b")
+    _seed(client, sa, 2, org_id="org-a")
+    # org-b key reading org-a → 403
+    r = client.get("/v1/records?org_id=org-a", headers=auth(sb))
+    assert r.status_code == 403
+    # org-b key default org → empty
+    page = client.get("/v1/records", headers=auth(sb)).json()
+    assert page["records"] == []
+
+
+def test_clusters_rollup(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client)
+    _seed(client, secret, 3, cluster_id="prod-1")
+    _seed(client, secret, 2, cluster_id="prod-2", tag="p2")
+    body = client.get("/v1/clusters", headers=auth(secret)).json()
+    names = {c["cluster_id"] for c in body["clusters"]}
+    assert names == {"prod-1", "prod-2"}
+    prod1 = next(c for c in body["clusters"] if c["cluster_id"] == "prod-1")
+    assert prod1["committed_records"] == 3
+
+
+def test_clusters_org_isolated(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sa = mint_key(client, org_id="org-a")
+    sb = mint_key(client, org_id="org-b")
+    _seed(client, sa, 2, org_id="org-a", cluster_id="a-cluster")
+    _seed(client, sb, 2, org_id="org-b", cluster_id="b-cluster", tag="b")
+    a = client.get("/v1/clusters", headers=auth(sa)).json()["clusters"]
+    assert {c["cluster_id"] for c in a} == {"a-cluster"}
+
+
+def test_orgs_view(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sa = mint_key(client, org_id="org-a")
+    mint_key(client, org_id="org-b")
+    _seed(client, sa, 2, org_id="org-a")
+    orgs = client.get("/v1/orgs", headers=auth(sa)).json()["orgs"]
+    assert len(orgs) == 1 and orgs[0]["org_id"] == "org-a"
+
+
+def test_quarantined_pending_counted(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client)
+    client.post(
+        "/v1/ingest/events",
+        json=batch([event("e-old", state="PENDING", record_seq=None)]),
+        headers=auth(secret),
+    )
+    # occurred_at is 2026-12-12 epoch-ish — far older than the 300s bound
+    page = client.get("/v1/records", headers=auth(secret)).json()
+    assert page["quarantined_pending"] == 1
+    assert page["records"] == []
+
+
+def test_gap_markers_counted(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client)
+    client.post(
+        "/v1/ingest/events",
+        json=batch([event("g1", kind="gap.marker", record_seq=None)]),
+        headers=auth(secret),
+    )
+    page = client.get("/v1/records", headers=auth(secret)).json()
+    assert page["gap_markers"] == 1
+
+
+def test_read_requires_key(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    assert client.get("/v1/records").status_code == 401
+    assert client.get("/v1/clusters").status_code == 401
+    assert client.get("/v1/orgs").status_code == 401

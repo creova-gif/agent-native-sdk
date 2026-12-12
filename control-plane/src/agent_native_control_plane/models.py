@@ -1,0 +1,152 @@
+"""Wire + read models for the ``agent-sdk-egress/1`` ingestion contract."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from agent_native_sdk.egress import (
+    EGRESS_SCHEMA_VERSION,
+    STATE_ABORTED,
+    STATE_COMMIT_CONFIRMED,
+    STATE_PENDING,
+)
+from pydantic import BaseModel, Field
+
+SUPPORTED_SCHEMA_PREFIX = "agent-sdk-egress"
+SUPPORTED_SCHEMA_MAJOR = 1
+MAX_BATCH_EVENTS = 500
+_TERMINAL_STATES = (STATE_COMMIT_CONFIRMED, STATE_ABORTED)
+_EVENT_STATES = (STATE_PENDING, STATE_COMMIT_CONFIRMED, STATE_ABORTED)
+
+
+def supported_schema(version: str) -> bool:
+    """``agent-sdk-egress/<major>[.<minor>]`` — same major is accepted.
+
+    Minor revisions add optional fields only (spec §6.4 forward-compat);
+    unknown majors are rejected typed by the caller.
+    """
+    try:
+        prefix, _, rev = version.rpartition("/")
+        major = int(rev.split(".", 1)[0])
+    except ValueError:
+        return False
+    return prefix == SUPPORTED_SCHEMA_PREFIX and major == SUPPORTED_SCHEMA_MAJOR
+
+
+class IngestEvent(BaseModel):
+    """One event row of a flush batch — mirrors ``EgressEvent.to_wire()``."""
+
+    event_uuid: str
+    schema_version: str = EGRESS_SCHEMA_VERSION
+    kind: str
+    state: str
+    org_id: str
+    cluster_instance_id: str
+    cluster_id: str
+    occurred_at: str
+    idempotency_key: str | None = None
+    record_seq: int | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class IngestBatch(BaseModel):
+    """``POST /v1/ingest/events`` request body — mirrors the sidecar flush."""
+
+    schema_version: str
+    cluster_instance_id: str
+    batch_id: str
+    events: list[IngestEvent]
+
+
+class IngestResult(BaseModel):
+    """Per-batch ack stats — always 200-class so the sidecar stops retrying;
+
+    rejected transitions are reported, never silently dropped (§6.1)."""
+
+    batch_id: str
+    received: int
+    inserted: int
+    transitioned: int
+    deduped: int
+    rejected: int
+
+
+class OrgKeyMintResult(BaseModel):
+    """Mint response — ``secret`` is copy-once, never retrievable again."""
+
+    key_id: str
+    org_id: str
+    scopes: list[str]
+    secret: str
+    created_at: str
+
+
+class OrgKeyInfo(BaseModel):
+    """Listable key metadata — the hash is never exposed."""
+
+    key_id: str
+    org_id: str
+    scopes: list[str]
+    created_at: str
+    last_used_at: str | None = None
+    revoked_at: str | None = None
+
+
+class ClusterSummary(BaseModel):
+    cluster_id: str
+    cluster_instance_id: str
+    events_total: int
+    committed_records: int
+    pending_quarantined: int
+    gap_markers: int
+    last_event_at: str | None = None
+
+
+class OrgSummary(BaseModel):
+    org_id: str
+    events_total: int
+    committed_records: int
+    clusters: list[str]
+
+
+class PlaneRecord(BaseModel):
+    """One COMMIT_CONFIRMED record event in the audit stream."""
+
+    event_uuid: str
+    org_id: str
+    cluster_id: str
+    cluster_instance_id: str
+    kind: str
+    state: str
+    idempotency_key: str | None
+    record_seq: int | None
+    occurred_at: str
+    payload: dict[str, Any]
+
+
+class RecordsPage(BaseModel):
+    records: list[PlaneRecord]
+    next_since_seq: int | None = None
+    quarantined_pending: int = 0
+    gap_markers: int = 0
+
+
+__all__ = [
+    "EGRESS_SCHEMA_VERSION",
+    "MAX_BATCH_EVENTS",
+    "STATE_ABORTED",
+    "STATE_COMMIT_CONFIRMED",
+    "STATE_PENDING",
+    "_EVENT_STATES",
+    "_TERMINAL_STATES",
+    "supported_schema",
+    "IngestEvent",
+    "IngestBatch",
+    "IngestResult",
+    "OrgKeyMintResult",
+    "OrgKeyInfo",
+    "ClusterSummary",
+    "OrgSummary",
+    "PlaneRecord",
+    "RecordsPage",
+]

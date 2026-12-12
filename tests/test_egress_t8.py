@@ -290,6 +290,48 @@ def test_client_flush_acks_on_2xx() -> None:
     q.close()
 
 
+def test_default_transport_sends_configured_headers() -> None:
+    """Regression: EgressClient.headers was stored but never sent — the
+    plane's org key could never reach the wire. The default transport now
+    applies configured headers to every POST."""
+    import httpx
+
+    from agent_native_sdk.egress import _default_transport
+
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(dict(request.headers))
+        return httpx.Response(200, json={"ok": True})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    send = _default_transport(client=client, headers={"Authorization": "Bearer ans_ing_x"})
+    status, _ = send("https://plane.example/v1/ingest/events", {"events": []})
+    assert status == 200
+    assert seen.get("authorization") == "Bearer ans_ing_x"
+
+
+def test_client_flush_all_breaks_on_zero_progress_round() -> None:
+    """Regression: a persistent non-2xx spun all 100 rounds — 100 guaranteed
+    failures for a permanent 401. Now a fully-released round stops the drain
+    and the status_code propagates."""
+    q = _queue()
+    u = q.append_record_pending(org_id=ORG, idempotency_key="k", payload={})
+    assert u is not None
+    calls = {"n": 0}
+
+    def transport(url: str, payload: dict[str, Any]) -> tuple[int, str]:
+        calls["n"] += 1
+        return 401, "bad key"
+
+    res = _client(q, transport).flush_all()
+    assert calls["n"] == 1, "zero-progress round must stop the drain"
+    assert res.acked == 0
+    assert res.released == 1
+    assert res.status_code == 401
+    q.close()
+
+
 def test_client_flush_releases_on_failure_and_non2xx() -> None:
     q = _queue()
     u = q.append_record_pending(org_id=ORG, idempotency_key="k", payload={})
