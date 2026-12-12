@@ -2478,6 +2478,199 @@ def run_lease_reclaim_eval(work_dir: Path | None = None) -> LeaseReclaimEvalResu
 
 
 # ---------------------------------------------------------------------------
+# Rollback-claim contention eval — the compensating-execution promise rests
+# on claim_batch fencing: two rollback coordinators must never both act on
+# the same committed record. Phase A races N pods claiming one record.
+# Phase B races release_rollback_claims against fresh claims — a released
+# claim must never delete a claim taken after the release began (the
+# lost-claim path leads to two coordinators believing they own a rollback).
+# ---------------------------------------------------------------------------
+
+_RELEASE_CLAIM_ITERATIONS = 40
+
+
+@dataclass(slots=True)
+class RollbackContentionBackendResult:
+    backend: str
+    claim_winners: int  # Phase A — pods whose claim_batch returned the key
+    claim_losers: int
+    finalize_winners: int
+    unexpected: list[str]
+    lost_claims: int  # Phase B — claimant believed it held the claim, yet probe claimed too
+    release_iterations: int
+    correct: bool
+
+
+@dataclass(slots=True)
+class RollbackContentionEvalResult:
+    backends: list[RollbackContentionBackendResult]
+    backends_exercised: int
+    pods_per_backend: int
+    all_correct: bool
+
+
+def _seed_committed_record(store: Any, org: str, key: str, fp: str) -> None:
+    st, outcome = _contention_reserve(store, _NullBarrier(), org, key, fp)
+    assert st == "RESERVED" and outcome is not None
+    assert store.commit_execution(
+        org_id=org,
+        idempotency_key=key,
+        lease_token=outcome.lease_token,
+        pre_state_snapshot={"prior": None},
+        status_code=200,
+        response_body={"ok": True},
+        response_headers=[("content-type", "application/json")],
+        actor_sub="rollback-agent",
+        actor_act=None,
+    )
+
+
+def _exercise_rollback_backend(pods: list[Any]) -> RollbackContentionBackendResult:
+    probe = pods[0]
+    unexpected: list[str] = []
+
+    # Phase A — N coordinators race claim_rollback_batch on one committed
+    # record with distinct fencing tokens: exactly one may win.
+    org_a = f"rb-a-{uuid.uuid4().hex[:8]}"
+    key_a = f"key-{uuid.uuid4().hex[:8]}"
+    fp_a = f"fp-{uuid.uuid4().hex[:8]}"
+    _seed_committed_record(probe, org_a, key_a, fp_a)
+
+    def _claim_call(store: Any, barrier: Any, i: int) -> str:
+        barrier.wait()
+        try:
+            claimed = store.claim_rollback_batch(
+                org_id=org_a,
+                idempotency_keys=[key_a],
+                fencing_token=f"fence-{i}",
+                ttl_seconds=60.0,
+            )
+            return "CLAIMED" if key_a in claimed else "DENIED"
+        except Exception as exc:  # noqa: BLE001 — counted as unexpected
+            return f"EXCEPTION:{type(exc).__name__}"
+
+    claim_states = _race_pods(pods, _claim_call)
+    claim_winners = claim_states.count("CLAIMED")
+    unexpected.extend(
+        st for st in claim_states if st not in ("CLAIMED", "DENIED")
+    )
+
+    finalize_winners = 0
+    if claim_winners >= 1:
+        for i, store in enumerate(pods):
+            try:
+                if store.finalize_rollback_claim(
+                    org_id=org_a, idempotency_key=key_a, fencing_token=f"fence-{i}"
+                ):
+                    finalize_winners += 1
+            except Exception as exc:  # noqa: BLE001 — counted as unexpected
+                unexpected.append(f"FIN_EXCEPTION:{type(exc).__name__}")
+
+    # Phase B — release-vs-claim race. Seed committed key_i, claim it with
+    # token "holder", then fire release("holder") and N-1 fresh claims
+    # simultaneously. If a fresh claim's write lands between the release's
+    # check and delete, the release deletes the NEW claim: the claimant
+    # believes it holds exclusivity while a later probe claim also
+    # succeeds — the lost-claim invariant violation.
+    lost_claims = 0
+    holder = f"holder-{uuid.uuid4().hex[:6]}"
+    for _i in range(_RELEASE_CLAIM_ITERATIONS):
+        key_i = f"key-{uuid.uuid4().hex[:8]}"
+        _seed_committed_record(probe, org_a, key_i, fp_a)
+        assert key_i in probe.claim_rollback_batch(
+            org_id=org_a,
+            idempotency_keys=[key_i],
+            fencing_token=holder,
+            ttl_seconds=60.0,
+        )
+
+        def _release_or_claim(
+            store: Any, barrier: Any, idx: int, key_i: str = key_i
+        ) -> str:
+            barrier.wait()
+            try:
+                if idx == 0:
+                    released = store.release_rollback_claims(
+                        org_id=org_a,
+                        idempotency_keys=[key_i],
+                        fencing_token=holder,
+                    )
+                    return f"RELEASED:{released}"
+                claimed = store.claim_rollback_batch(
+                    org_id=org_a,
+                    idempotency_keys=[key_i],
+                    fencing_token=f"claimer-{idx}",
+                    ttl_seconds=60.0,
+                )
+                return "CLAIMED" if key_i in claimed else "DENIED"
+            except Exception as exc:  # noqa: BLE001 — counted as unexpected
+                return f"EXCEPTION:{type(exc).__name__}"
+
+        states = _race_pods(pods, _release_or_claim)
+        fresh_claimed = sum(1 for st in states if st == "CLAIMED")
+        unexpected.extend(st for st in states if st.startswith("EXCEPTION"))
+        probe_claimed = probe.claim_rollback_batch(
+            org_id=org_a,
+            idempotency_keys=[key_i],
+            fencing_token="probe",
+            ttl_seconds=60.0,
+        )
+        if fresh_claimed >= 1 and key_i in probe_claimed:
+            lost_claims += 1
+
+    correct = (
+        claim_winners == 1
+        and finalize_winners == 1
+        and not unexpected
+        and lost_claims == 0
+    )
+    return RollbackContentionBackendResult(
+        backend="",
+        claim_winners=claim_winners,
+        claim_losers=claim_states.count("DENIED"),
+        finalize_winners=finalize_winners,
+        unexpected=unexpected,
+        lost_claims=lost_claims,
+        release_iterations=_RELEASE_CLAIM_ITERATIONS,
+        correct=correct,
+    )
+
+
+def run_rollback_contention_eval(
+    work_dir: Path | None = None,
+) -> RollbackContentionEvalResult:
+    """Race N coordinators on rollback claims per backend: exactly one
+    claim winner on a committed record, exactly one finalize, and no
+    claim lost to a racing release (a phantom claim means two
+    coordinators can both execute a compensation — the failure mode the
+    fencing contract exists to prevent)."""
+    tmp_ctx = tempfile.TemporaryDirectory() if work_dir is None else None
+    root = Path(tmp_ctx.name) if tmp_ctx is not None else work_dir
+    assert root is not None
+
+    results: list[RollbackContentionBackendResult] = []
+    backends, cleanups = _open_backend_pods(root, _CONTENTION_PODS)
+    try:
+        for name, pods in backends:
+            result = _exercise_rollback_backend(pods)
+            result.backend = name
+            results.append(result)
+    finally:
+        for cleanup in cleanups:
+            cleanup()
+
+    if tmp_ctx is not None:
+        tmp_ctx.cleanup()
+
+    return RollbackContentionEvalResult(
+        backends=results,
+        backends_exercised=len(results),
+        pods_per_backend=_CONTENTION_PODS,
+        all_correct=all(r.correct for r in results),
+    )
+
+
+# ---------------------------------------------------------------------------
 # record_seq watermark paging eval — the export/pull-sync consumer
 # (manifest._iter_range_pages) follows next_since_seq. Since every backend
 # assigns seq at RESERVE time, out-of-order commits land below an already

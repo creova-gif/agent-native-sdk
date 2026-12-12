@@ -286,6 +286,13 @@ redis.call("DEL", KEYS[1])
 return 1
 """
 
+REDIS_RELEASE_ROLLBACK_LUA: Final[str] = """
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+    return 0
+end
+return redis.call("DEL", KEYS[1])
+"""
+
 REDIS_ITER_RANGE_LUA: Final[str] = """
 local members = redis.call("ZRANGEBYSCORE", KEYS[1], ARGV[1], ARGV[2], "WITHSCORES", "LIMIT", 0, tonumber(ARGV[3]))
 local out = {}
@@ -1674,10 +1681,14 @@ class RedisIdempotencyStore:
         released = 0
         with self._lock:
             for key in idempotency_keys:
-                claim_key = self._rollback_claim_key(org, key)
-                if _as_opt_text(self._client.get(claim_key)) == fencing_token:
-                    self._client.delete(claim_key)
-                    released += 1
+                released += int(
+                    self._client.eval(
+                        REDIS_RELEASE_ROLLBACK_LUA,
+                        1,
+                        self._rollback_claim_key(org, key),
+                        fencing_token,
+                    )
+                )
         return released
 
     def abort_execution(

@@ -99,6 +99,13 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
         "reclaim_stale_commits_rejected": 2,
         "reclaim_unexpected_total": 0,
         "reclaim_all_correct": True,
+        "rollback_backends_exercised": 2,
+        "rollback_pods_per_backend": 8,
+        "rollback_claim_winners_total": 2,
+        "rollback_finalize_winners_total": 2,
+        "rollback_lost_claims_total": 0,
+        "rollback_unexpected_total": 0,
+        "rollback_all_correct": True,
         "watermark_backends_exercised": 2,
         "watermark_raw_lost_total": 2,
         "watermark_inflight_emitted": 0,
@@ -498,6 +505,36 @@ class TestReclaimDimensions:
             include_safety_scenarios=False,
         )
         dim = _dim(card, "expired_lease_reclaim")
+        assert dim.status == "NOT_RUN"
+        assert card.status == "PASS"
+
+
+class TestRollbackDimensions:
+    def test_rollback_dim_present_and_pass(self) -> None:
+        card = build_report_card(_fake_report(), generated_at=_FIXED_TS)
+        dim = _dim(card, "rollback_claim_fencing")
+        assert dim.status == "PASS"
+        assert "2 backends x8 pods" in dim.measured
+        assert "2 claim winners" in dim.measured
+
+    def test_rollback_fails_on_lost_claim(self) -> None:
+        card = build_report_card(
+            _fake_report(
+                rollback_lost_claims_total=1,
+                rollback_all_correct=False,
+            ),
+            generated_at=_FIXED_TS,
+        )
+        dim = _dim(card, "rollback_claim_fencing")
+        assert dim.status == "FAIL"
+
+    def test_rollback_not_run_when_fields_absent(self) -> None:
+        card = build_report_card(
+            _fake_report(rollback_backends_exercised=-1),
+            generated_at=_FIXED_TS,
+            include_safety_scenarios=False,
+        )
+        dim = _dim(card, "rollback_claim_fencing")
         assert dim.status == "NOT_RUN"
         assert card.status == "PASS"
 

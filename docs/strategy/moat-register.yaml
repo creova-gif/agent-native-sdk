@@ -307,14 +307,21 @@ moats:
       measured exactly 1 reclaim winner, the pre-reclaim stale lease
       fenced out of commit, a single committed seq, and all-REPLAY
       retries on all 4 backends — the ADR-008 conditional-upsert reclaim
-      arm verified under real contention.
+      arm verified under real contention. Rollback-claim contention eval
+      2026-12 — 8 coordinator pods racing claim_rollback_batch on one
+      committed record measured exactly 1 claim + 1 finalize winner on
+      all 4 backends; the audit surfaced a TOCTOU in Redis
+      release_rollback_claims (non-atomic GET-then-DEL could delete a
+      claim taken after the release began — phantom claim, double
+      compensation) — fixed via atomic Lua compare-and-delete (ADR-009).
     evidence: [src/agent_native_sdk/distributed_stores.py,
       src/agent_native_sdk/eval_harness.py,
       src/agent_native_sdk/manifest.py,
       tests/env/test_live_stores.py, tests/test_contention_eval.py,
       tests/test_approval_contention_eval.py, tests/test_lease_reclaim_eval.py,
-      tests/test_watermark_eval.py,
-      docs/adr/008-postgres-reserve-atomicity.md]
+      tests/test_rollback_contention_eval.py, tests/test_watermark_eval.py,
+      docs/adr/008-postgres-reserve-atomicity.md,
+      docs/adr/009-redis-release-rollback-atomicity.md]
     risks: [live lane is env-gated — reruns require PG/Redis services up;
       CI does not yet run it (docker-compose recipe exists for that);
       contention measures intra-process threads on distinct conns — a true

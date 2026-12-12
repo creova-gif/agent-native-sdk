@@ -749,6 +749,62 @@ def _reclaim_dimensions(report: Any) -> list[EvalDimension]:
     ]
 
 
+def _rollback_dimensions(report: Any) -> list[EvalDimension]:
+    """Score rollback-claim fencing under coordinator contention — two
+    rollback coordinators must never both act on the same committed
+    record. N pods racing claim_rollback_batch must yield exactly one
+    claim and one finalize; a release must never delete a claim taken
+    after it began (phantom claim → double compensation)."""
+    exercised = int(_get(report, "rollback_backends_exercised", -1))
+    if exercised < 0:
+        return [
+            EvalDimension(
+                name="rollback_claim_fencing",
+                status="NOT_RUN",
+                threshold="rollback-contention eval executed",
+                measured="no data",
+                detail=(
+                    "Benchmark report carries no rollback-contention "
+                    "fields; run_rollback_contention_eval() was not part "
+                    "of this run."
+                ),
+            )
+        ]
+    pods = int(_get(report, "rollback_pods_per_backend", 0) or 0)
+    winners = int(_get(report, "rollback_claim_winners_total", 0) or 0)
+    finalize = int(_get(report, "rollback_finalize_winners_total", 0) or 0)
+    lost = int(_get(report, "rollback_lost_claims_total", 0) or 0)
+    unexpected = int(_get(report, "rollback_unexpected_total", 0) or 0)
+    ok = bool(_get(report, "rollback_all_correct", False)) and exercised >= 2
+    return [
+        EvalDimension(
+            name="rollback_claim_fencing",
+            status="PASS" if ok else "FAIL",
+            threshold=(
+                "exactly 1 claim winner + 1 finalize per backend, "
+                "0 claims lost to racing release"
+            ),
+            measured=(
+                f"{exercised} backends x{pods} pods — "
+                f"{winners} claim winners, {finalize} finalize winners, "
+                f"{lost} lost claims, {unexpected} unexpected"
+            ),
+            detail=(
+                "Phase A races N pods on claim_rollback_batch for one "
+                "committed record — exactly one token wins and only its "
+                "finalize_rollback_claim succeeds (double-compensation "
+                "path). Phase B races release_rollback_claims against "
+                "fresh claims on the same key — a release that deletes "
+                "a claim taken after it began leaves a phantom claim "
+                "and two coordinators believing they own the rollback. "
+                "The Redis release path's compare-and-delete is now "
+                "atomic Lua (was non-atomic GET-then-DEL). Backend "
+                "count varies with env-gated live lanes."
+            ),
+        )
+    ]
+
+
 class _SafetyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -948,6 +1004,7 @@ def build_report_card(
     dims.extend(_contention_dimensions(benchmark))
     dims.extend(_approval_dimensions(benchmark))
     dims.extend(_reclaim_dimensions(benchmark))
+    dims.extend(_rollback_dimensions(benchmark))
     dims.extend(_watermark_dimensions(benchmark))
     if include_safety_scenarios:
         dims.extend(run_safety_scenarios())

@@ -26,6 +26,7 @@ from agent_native_sdk.eval_harness import (
     run_lease_reclaim_eval,
     run_recovery_turn_eval,
     run_redaction_eval,
+    run_rollback_contention_eval,
     run_selfhost_eval,
     run_watermark_eval,
 )
@@ -138,6 +139,13 @@ class FullBenchmarkReport:
     reclaim_stale_commits_rejected: int
     reclaim_unexpected_total: int
     reclaim_all_correct: bool
+    rollback_backends_exercised: int
+    rollback_pods_per_backend: int
+    rollback_claim_winners_total: int
+    rollback_finalize_winners_total: int
+    rollback_lost_claims_total: int
+    rollback_unexpected_total: int
+    rollback_all_correct: bool
     watermark_backends_exercised: int
     watermark_raw_lost_total: int
     watermark_inflight_emitted: int
@@ -359,6 +367,7 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
     contention = run_contention_eval()
     approval = run_approval_contention_eval()
     reclaim = run_lease_reclaim_eval()
+    rollback = run_rollback_contention_eval()
     watermark = run_watermark_eval()
 
     return FullBenchmarkReport(
@@ -456,6 +465,21 @@ def run_all_benchmarks(iterations: int = 200) -> FullBenchmarkReport:
             len(b.unexpected) for b in reclaim.backends
         ),
         reclaim_all_correct=reclaim.all_correct,
+        rollback_backends_exercised=rollback.backends_exercised,
+        rollback_pods_per_backend=rollback.pods_per_backend,
+        rollback_claim_winners_total=sum(
+            b.claim_winners for b in rollback.backends
+        ),
+        rollback_finalize_winners_total=sum(
+            b.finalize_winners for b in rollback.backends
+        ),
+        rollback_lost_claims_total=sum(
+            b.lost_claims for b in rollback.backends
+        ),
+        rollback_unexpected_total=sum(
+            len(b.unexpected) for b in rollback.backends
+        ),
+        rollback_all_correct=rollback.all_correct,
         watermark_backends_exercised=watermark.backends_exercised,
         watermark_raw_lost_total=sum(b.raw_watermark_lost for b in watermark.backends),
         watermark_inflight_emitted=sum(b.export_inflight_emitted for b in watermark.backends),
@@ -555,6 +579,14 @@ def main() -> int:
             f"unexpected={report.reclaim_unexpected_total}"
         )
         print(
+            f"  Rollback Claim Eval (coordinator fencing): "
+            f"backends={report.rollback_backends_exercised} x{report.rollback_pods_per_backend} pods | "
+            f"claim_winners={report.rollback_claim_winners_total} "
+            f"finalize={report.rollback_finalize_winners_total} "
+            f"lost_claims={report.rollback_lost_claims_total} "
+            f"unexpected={report.rollback_unexpected_total}"
+        )
+        print(
             f"  Watermark Eval (export completeness): "
             f"backends={report.watermark_backends_exercised} | "
             f"raw_lost={report.watermark_raw_lost_total} (protocol limit) | "
@@ -633,6 +665,14 @@ def main() -> int:
                 f"winners={report.reclaim_winners_total} "
                 f"stale_rejected={report.reclaim_stale_commits_rejected} "
                 f"unexpected={report.reclaim_unexpected_total}"
+            )
+        if not report.rollback_all_correct or report.rollback_backends_exercised < 2:
+            failures.append(
+                "rollback-claim eval failed — "
+                f"backends={report.rollback_backends_exercised} "
+                f"claim_winners={report.rollback_claim_winners_total} "
+                f"lost_claims={report.rollback_lost_claims_total} "
+                f"unexpected={report.rollback_unexpected_total}"
             )
         if not report.watermark_all_correct or report.watermark_backends_exercised < 2:
             failures.append(
