@@ -16,9 +16,11 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   admin, Fleet/Org/Records read path, SQLite+PG stores (ADR-010). **T11b.2 pull leg landed
   (2026-12):** PullPoller federates customer-plane `/v1/records` with
   forward-only watermarks + AES-GCM pull credentials + suspend/deregister
-  admin (ADR-011). Remaining:
-  UI, operator sessions (D36), control-actuate endpoints (§6.3),
-  billing, packaging. **Demand-gated
+  admin (ADR-011). **T11b.3 control-actuate landed (2026-12):** per-cluster
+  invoke grants with action allowlist over the SDK `/mcp` actuate
+  surface, encrypted customer-key storage, suspend/resume/revoke, full
+  invoke audit (ADR-012). Remaining:
+  UI, operator sessions (D36), dual-track billing, self-host packaging. **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

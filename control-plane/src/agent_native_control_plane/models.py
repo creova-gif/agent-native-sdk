@@ -157,6 +157,28 @@ class PollStats(BaseModel):
     error: str | None = None
 
 
+class ActuateGrantInfo(BaseModel):
+    """A control-actuate grant — the credential is never exposed."""
+
+    grant_id: str
+    cluster_id: str
+    org_id: str
+    cred_id: str
+    allowed_actions: list[str]
+    status: str
+    created_at: str
+    revoked_at: str | None = None
+
+
+class ActuateInvokeResult(BaseModel):
+    """Outcome of one actuate call — upstream status + result envelope."""
+
+    ok: bool
+    status_code: int | None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+
 __all__ = [
     "EGRESS_SCHEMA_VERSION",
     "MAX_BATCH_EVENTS",
@@ -171,6 +193,8 @@ __all__ = [
     "IngestResult",
     "OrgKeyMintResult",
     "OrgKeyInfo",
+    "ActuateGrantInfo",
+    "ActuateInvokeResult",
     "PollStats",
     "PullClusterInfo",
     "ClusterSummary",

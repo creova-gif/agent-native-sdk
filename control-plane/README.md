@@ -2,11 +2,13 @@
 
 Control-plane service for AgentNativeSDK — ingestion API for the
 `agent-sdk-egress/1` wire contract, org ingestion keys, the
-Fleet → Cluster → Org → Records read path, and pull-topology
-federation of customer-reachable plane instances.
+Fleet → Cluster → Org → Records read path, pull-topology
+federation of customer-reachable plane instances, and
+control-actuate grants over the SDK `/mcp` reversibility surface.
 
-Landed: ingestion spine (T11b.1, ADR-010) + pull leg (T11b.2, ADR-011).
-UI, operator sessions, control-actuate, billing, and packaging follow.
+Landed: ingestion spine (T11b.1, ADR-010) + pull leg (T11b.2, ADR-011)
++ control-actuate (T11b.3, ADR-012).
+UI, operator sessions, billing, and packaging follow.
 
 ## Run
 
@@ -30,3 +32,16 @@ watermark and re-ingests through the push dedupe path. Admin surface
 (also bootstrap-token guarded): list, manual `POST .../poll`,
 `suspend`/`resume` (kill switch), `DELETE` (deregisters + revokes the
 credential). Every mutation writes an `operator_audit` row.
+
+## Control-actuate (ADR-012)
+
+`POST /v1/actuate/clusters/{cluster_id}/grants` issues a per-cluster
+invoke grant (`allowed_actions` allowlist over `rollback.preview`,
+`rollback.record`, `rollback.transaction_preview`,
+`rollback.transaction`, `rollback.all`); the customer SDK API key is
+stored AES-256-GCM in `pull_credentials` and presented as Bearer on
+invoke. Actuate is pull-gated — a grant requires a registered pull
+cluster. `POST /v1/actuate/clusters/{cluster_id}/invoke` runs an
+allowlisted action; `suspend`/`resume`/`DELETE` on
+`/v1/actuate/grants/{grant_id}` is the kill switch. Every invoke —
+allowed or denied — writes a full `operator_audit` row.

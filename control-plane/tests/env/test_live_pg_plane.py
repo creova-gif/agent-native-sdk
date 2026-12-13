@@ -30,7 +30,7 @@ BOOTSTRAP = "live-bootstrap"
 
 _SCHEMA_TABLES = (
     "ingest_events", "org_keys", "operator_audit",
-    "pull_credentials", "pull_clusters",
+    "pull_credentials", "pull_clusters", "actuate_grants",
 )
 
 
@@ -184,3 +184,65 @@ def test_pg_pull_tables(live_plane: Any) -> None:
 
     actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
     assert "pull.register" in actions and "pull.deregister" in actions
+
+
+@requires_live
+def test_pg_actuate_grants(live_plane: Any) -> None:
+    client, store = live_plane
+    os.environ["PLANE_PULL_MASTER_KEY"] = __import__("base64").urlsafe_b64encode(
+        __import__("secrets").token_bytes(32)
+    ).decode()
+    r = client.post(
+        "/v1/pull/clusters",
+        json={
+            "cluster_id": "pg-act-1",
+            "org_id": "live-org",
+            "endpoint_url": "http://customer-vpc:9000",
+            "secret": "ans_ing_livepullsecret",
+        },
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+
+    r = client.post(
+        "/v1/actuate/clusters/pg-act-1/grants",
+        json={
+            "secret": "cust-api-key",
+            "allowed_actions": ["rollback.record", "rollback.preview"],
+        },
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    grant = r.json()["grant"]
+    assert grant["status"] == "active"
+
+    grants = client.get(
+        "/v1/actuate/clusters/pg-act-1/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["grants"]
+    assert len(grants) == 1
+    assert "cust-api-key" not in client.get(
+        "/v1/actuate/clusters/pg-act-1/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).text
+
+    r = client.post(
+        f"/v1/actuate/grants/{grant['grant_id']}/suspend",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.json()["grant"]["status"] == "suspended"
+    r = client.post(
+        f"/v1/actuate/grants/{grant['grant_id']}/resume",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.json()["grant"]["status"] == "active"
+    r = client.delete(
+        f"/v1/actuate/grants/{grant['grant_id']}",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200
+    assert store.get_actuate_grant(grant["grant_id"]) is None
+    assert store.get_pull_credential(grant["cred_id"]) is None
+
+    actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
+    assert "actuate.grant" in actions and "actuate.revoked" in actions

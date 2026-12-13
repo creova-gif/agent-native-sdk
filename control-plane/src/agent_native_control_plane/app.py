@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 
+from agent_native_control_plane.actuate import Actuator, create_actuate_router
 from agent_native_control_plane.admin import create_admin_router
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import create_ingest_router
@@ -53,6 +54,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
 
     pull_interval = float(os.environ.get("PLANE_PULL_INTERVAL_SECONDS", "0"))
     puller = PullPoller(plane_store)
+    actuator = Actuator(plane_store)
     poll_task: asyncio.Task[None] | None = None
 
     @asynccontextmanager
@@ -66,6 +68,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
         if poll_task is not None:
             await poll_task
         await puller.aclose()
+        await actuator.aclose()
         plane_store.close()
 
     app = FastAPI(title="agent-native-control-plane", lifespan=_lifespan)
@@ -73,6 +76,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.state.quarantine_seconds = quarantine_seconds
     app.state.bootstrap_token = bootstrap_token
     app.state.puller = puller
+    app.state.actuator = actuator
 
     @app.middleware("http")
     async def _body_cap(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -95,6 +99,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.include_router(create_read_router())
     app.include_router(create_admin_router())
     app.include_router(create_pull_router())
+    app.include_router(create_actuate_router())
     return app
 
 

@@ -102,6 +102,21 @@ class PullCredentialRow:
 
 
 @dataclass(slots=True)
+class ActuateGrantRow:
+    """A ``control-actuate`` grant — an encrypted customer API key plus a
+    per-action allowlist, bound to a pull-registered cluster (spec §6.3)."""
+
+    grant_id: str
+    cluster_id: str
+    org_id: str
+    cred_id: str
+    allowed_actions: list[str]
+    status: str
+    created_at: str
+    revoked_at: str | None = None
+
+
+@dataclass(slots=True)
 class PullClusterRow:
     """Pull-topology registration — the hosted plane polls the customer
     endpoint's ``/v1/records`` and re-ingests through the dedupe path."""
@@ -191,6 +206,24 @@ class PlaneStore(Protocol):
 
     def delete_pull_cluster(self, cluster_id: str, *, actor: str) -> bool: ...
 
+    def put_actuate_grant(
+        self, *, grant_id: str, cluster_id: str, org_id: str, cred_id: str,
+        allowed_actions: list[str], actor: str,
+    ) -> None: ...
+
+    def get_actuate_grant(self, grant_id: str) -> ActuateGrantRow | None: ...
+
+    def list_actuate_grants(
+        self, cluster_id: str, *, status: str | None = None
+    ) -> list[ActuateGrantRow]: ...
+
+    def set_actuate_status(self, grant_id: str, *, status: str, actor: str) -> bool: ...
+
+    def audit_actuate(
+        self, *, actor: str, action: str, cluster_id: str, org_id: str,
+        detail: dict[str, Any],
+    ) -> None: ...
+
 
 _SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
@@ -255,6 +288,17 @@ CREATE TABLE IF NOT EXISTS pull_clusters (
     last_polled_at TEXT,
     last_error TEXT,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS actuate_grants (
+    grant_id TEXT PRIMARY KEY,
+    cluster_id TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    cred_id TEXT NOT NULL,
+    allowed_actions_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
 );
 """
 
@@ -349,7 +393,26 @@ def _pull_cluster_row(r: Any) -> PullClusterRow:
     )
 
 
+def _actuate_grant_row(r: Any) -> ActuateGrantRow:
+    cols = (
+        "grant_id, cluster_id, org_id, cred_id, allowed_actions_json, "
+        "status, created_at, revoked_at"
+    )
+    row = dict(zip(cols.split(", "), r, strict=True)) if not isinstance(r, dict) else r
+    return ActuateGrantRow(
+        grant_id=row["grant_id"], cluster_id=row["cluster_id"],
+        org_id=row["org_id"], cred_id=row["cred_id"],
+        allowed_actions=json.loads(row["allowed_actions_json"]),
+        status=row["status"], created_at=row["created_at"],
+        revoked_at=row["revoked_at"],
+    )
+
+
 _PULL_CRED_COLS = "cred_id, org_id, secret_enc, nonce, created_at, revoked_at"
+_ACTUATE_GRANT_COLS = (
+    "grant_id, cluster_id, org_id, cred_id, allowed_actions_json, "
+    "status, created_at, revoked_at"
+)
 _PULL_CLUSTER_COLS = (
     "cluster_id, org_id, endpoint_url, cred_id, since_seq, status, "
     "last_polled_at, last_error, created_at"
@@ -799,6 +862,114 @@ class SQLitePlaneStore:
                 raise
             return cur.rowcount > 0
 
+    def put_actuate_grant(
+        self, *, grant_id: str, cluster_id: str, org_id: str, cred_id: str,
+        allowed_actions: list[str], actor: str,
+    ) -> None:
+        created_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    f"INSERT INTO actuate_grants ({_ACTUATE_GRANT_COLS}) "
+                    "VALUES (?, ?, ?, ?, ?, 'active', ?, NULL)",
+                    (
+                        grant_id, cluster_id, org_id, cred_id,
+                        json.dumps(sorted(allowed_actions)), created_at,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        actor, "actuate.grant", cluster_id, org_id, created_at,
+                        json.dumps({"grant_id": grant_id,
+                                    "allowed_actions": sorted(allowed_actions)}),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def get_actuate_grant(self, grant_id: str) -> ActuateGrantRow | None:
+        row = self._require().execute(
+            f"SELECT {_ACTUATE_GRANT_COLS} FROM actuate_grants "
+            "WHERE grant_id = ? AND revoked_at IS NULL",
+            (grant_id,),
+        ).fetchone()
+        return _actuate_grant_row(dict(row)) if row else None
+
+    def list_actuate_grants(
+        self, cluster_id: str, *, status: str | None = None
+    ) -> list[ActuateGrantRow]:
+        if status is None:
+            rows = self._require().execute(
+                f"SELECT {_ACTUATE_GRANT_COLS} FROM actuate_grants "
+                "WHERE cluster_id = ? AND revoked_at IS NULL ORDER BY created_at",
+                (cluster_id,),
+            ).fetchall()
+        else:
+            rows = self._require().execute(
+                f"SELECT {_ACTUATE_GRANT_COLS} FROM actuate_grants "
+                "WHERE cluster_id = ? AND revoked_at IS NULL AND status = ? "
+                "ORDER BY created_at",
+                (cluster_id, status),
+            ).fetchall()
+        return [_actuate_grant_row(dict(r)) for r in rows]
+
+    def set_actuate_status(self, grant_id: str, *, status: str, actor: str) -> bool:
+        at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if status == "revoked":
+                    cur = conn.execute(
+                        "UPDATE actuate_grants SET status = 'suspended', "
+                        "revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL",
+                        (at, grant_id),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE actuate_grants SET status = ? "
+                        "WHERE grant_id = ? AND revoked_at IS NULL",
+                        (status, grant_id),
+                    )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, org_id, "
+                        "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, f"actuate.{status}", grant_id, None, at, "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def audit_actuate(
+        self, *, actor: str, action: str, cluster_id: str, org_id: str,
+        detail: dict[str, Any],
+    ) -> None:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        actor, action, cluster_id, org_id, _utcnow(),
+                        json.dumps(detail, sort_keys=True),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
 
 class PostgresPlaneStore:
     """Postgres plane store — production lane (``[pg]`` extra).
@@ -1207,6 +1378,99 @@ class PostgresPlaneStore:
                 )
         return ok
 
+    def put_actuate_grant(
+        self, *, grant_id: str, cluster_id: str, org_id: str, cred_id: str,
+        allowed_actions: list[str], actor: str,
+    ) -> None:
+        created_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                f"INSERT INTO actuate_grants ({_ACTUATE_GRANT_COLS}) "
+                "VALUES (%s, %s, %s, %s, %s, 'active', %s, NULL)",
+                (
+                    grant_id, cluster_id, org_id, cred_id,
+                    json.dumps(sorted(allowed_actions)), created_at,
+                ),
+            )
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    actor, "actuate.grant", cluster_id, org_id, created_at,
+                    json.dumps({"grant_id": grant_id,
+                                "allowed_actions": sorted(allowed_actions)}),
+                ),
+            )
+
+    def get_actuate_grant(self, grant_id: str) -> ActuateGrantRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"SELECT {_ACTUATE_GRANT_COLS} FROM actuate_grants "
+                "WHERE grant_id = %s AND revoked_at IS NULL",
+                (grant_id,),
+            )
+            row = cur.fetchone()
+        return _actuate_grant_row(row) if row else None
+
+    def list_actuate_grants(
+        self, cluster_id: str, *, status: str | None = None
+    ) -> list[ActuateGrantRow]:
+        sql = (
+            f"SELECT {_ACTUATE_GRANT_COLS} FROM actuate_grants "
+            "WHERE cluster_id = %s AND revoked_at IS NULL"
+        )
+        with self._conn().cursor() as cur:
+            if status is None:
+                cur.execute(sql + " ORDER BY created_at", (cluster_id,))
+            else:
+                cur.execute(
+                    sql + " AND status = %s ORDER BY created_at",
+                    (cluster_id, status),
+                )
+            rows = cur.fetchall()
+        return [_actuate_grant_row(r) for r in rows]
+
+    def set_actuate_status(self, grant_id: str, *, status: str, actor: str) -> bool:
+        at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            if status == "revoked":
+                cur.execute(
+                    "UPDATE actuate_grants SET status = 'suspended', "
+                    "revoked_at = %s WHERE grant_id = %s AND revoked_at IS NULL",
+                    (at, grant_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE actuate_grants SET status = %s "
+                    "WHERE grant_id = %s AND revoked_at IS NULL",
+                    (status, grant_id),
+                )
+            ok = bool(cur.rowcount > 0)
+            if ok:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, f"actuate.{status}", grant_id, None, at, "{}"),
+                )
+        return ok
+
+    def audit_actuate(
+        self, *, actor: str, action: str, cluster_id: str, org_id: str,
+        detail: dict[str, Any],
+    ) -> None:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    actor, action, cluster_id, org_id, _utcnow(),
+                    json.dumps(detail, sort_keys=True),
+                ),
+            )
+
 
 _PG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
@@ -1272,6 +1536,17 @@ CREATE TABLE IF NOT EXISTS pull_clusters (
     last_error TEXT,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS actuate_grants (
+    grant_id TEXT PRIMARY KEY,
+    cluster_id TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    cred_id TEXT NOT NULL,
+    allowed_actions_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
 """
 
 
@@ -1299,6 +1574,7 @@ __all__ = [
     "EventStats",
     "OrgKeyRow",
     "OrgRow",
+    "ActuateGrantRow",
     "PullClusterRow",
     "PullCredentialRow",
     "PlaneStore",
