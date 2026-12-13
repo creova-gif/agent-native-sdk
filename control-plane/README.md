@@ -18,6 +18,23 @@ uvicorn agent_native_control_plane.app:create_app --factory
 # Postgres: PLANE_DSN=postgresql://... python -m agent_native_control_plane
 ```
 
+Self-host image (build context is the repo root — the plane wheel
+depends on the SDK wheel):
+
+```bash
+docker build -f control-plane/Dockerfile -t agent-native-plane:0.1.0 .
+docker run --rm -p 8400:8400 -v plane_data:/data \
+  -e PLANE_BOOTSTRAP_TOKEN=<random-secret> \
+  agent-native-plane:0.1.0
+# console at http://localhost:8400/console
+```
+
+Non-root (UID 10001), SQLite persisted on the `/data` volume,
+healthchecked on `/v1/health`. For Postgres set `PLANE_DSN` — the
+image carries `psycopg`. A TLS-terminating proxy in front must forward
+`X-Forwarded-Proto` correctly or session cookies downgrade off
+`Secure` (ADR-013).
+
 Env: `PLANE_DSN` (Postgres; default local SQLite file),
 `PLANE_BOOTSTRAP_TOKEN` (required to mint org keys),
 `PLANE_QUARANTINE_SECONDS` (default 300),
