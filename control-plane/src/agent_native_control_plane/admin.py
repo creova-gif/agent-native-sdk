@@ -1,19 +1,23 @@
 """Org-key administration — mint (copy-once), list, revoke.
 
-Guarded by ``PLANE_BOOTSTRAP_TOKEN`` (``X-Admin-Token`` header) until the
-D36 operator-session surface lands — documented as a bootstrap admin
-credential, not the operator authn contract. Every mutation writes an
-``operator_audit`` row (spec §6.5) with actor=``bootstrap``.
+Guarded by an owner/operator session (D36) or the ``PLANE_BOOTSTRAP_TOKEN``
+(``X-Admin-Token`` header) machine path. Every mutation writes an
+``operator_audit`` row (spec §6.5) naming the authenticated actor.
 """
 
 from __future__ import annotations
 
-import hmac
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
+from agent_native_control_plane.auth import (
+    ROLE_AUDITOR,
+    InsufficientRole,
+    _admin_token,
+    operator_from_request,
+)
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.keys import (
     INGEST_READ_SCOPE,
@@ -30,17 +34,19 @@ _ALLOWED_SCOPES = (INGEST_WRITE_SCOPE, INGEST_READ_SCOPE, "control-actuate")
 class MintKeyBody(BaseModel):
     org_id: str = Field(min_length=1, max_length=128)
     scopes: list[str] = Field(default_factory=lambda: [INGEST_WRITE_SCOPE])
-    actor: str = "bootstrap"
 
 
-def _admin_token(request: Request) -> str | None:
-    token = request.app.state.bootstrap_token
-    if not token:
-        return None
-    presented = request.headers.get("x-admin-token", "")
-    if presented and hmac.compare_digest(token, presented):
-        return "bootstrap"
-    return None
+def _admin_actor(request: Request) -> str | None:
+    """Authenticated admin identity — an owner/operator session (actor is
+    the operator email) or the bootstrap token, matching ``require_admin``
+    in ``pull``. An auditor session is denied as ``INSUFFICIENT_ROLE``."""
+    resolved = operator_from_request(request)
+    if resolved is not None:
+        _session, operator = resolved
+        if operator.role == ROLE_AUDITOR:
+            raise InsufficientRole
+        return operator.email
+    return _admin_token(request)
 
 
 def _info(row: OrgKeyRow) -> OrgKeyInfo:
@@ -59,7 +65,7 @@ def create_admin_router() -> APIRouter:
 
     @router.post("/v1/keys")
     async def mint_key(body: MintKeyBody, request: Request) -> OrgKeyMintResult | object:
-        actor = _admin_token(request)
+        actor = _admin_actor(request)
         if actor is None:
             return typed_error(
                 401, "BOOTSTRAP_REQUIRED",
@@ -84,7 +90,7 @@ def create_admin_router() -> APIRouter:
             scopes=body.scopes,
             key_hash=hash_secret(secret, salt),
             salt=salt,
-            actor=body.actor,
+            actor=actor,
         )
         return OrgKeyMintResult(
             key_id=row.key_id,
@@ -99,7 +105,7 @@ def create_admin_router() -> APIRouter:
         request: Request,
         org_id: str | None = Query(default=None),
     ) -> dict[str, list[OrgKeyInfo]] | object:
-        if _admin_token(request) is None:
+        if _admin_actor(request) is None:
             return typed_error(
                 401, "BOOTSTRAP_REQUIRED",
                 "PLANE_BOOTSTRAP_TOKEN is unset or X-Admin-Token mismatches.",
@@ -110,14 +116,15 @@ def create_admin_router() -> APIRouter:
 
     @router.delete("/v1/keys/{key_id}")
     async def revoke_key(key_id: str, request: Request) -> dict[str, object] | object:
-        if _admin_token(request) is None:
+        actor = _admin_actor(request)
+        if actor is None:
             return typed_error(
                 401, "BOOTSTRAP_REQUIRED",
                 "PLANE_BOOTSTRAP_TOKEN is unset or X-Admin-Token mismatches.",
                 retryable=False,
             )
         store: PlaneStore = request.app.state.store
-        if not store.revoke_key(key_id, actor="bootstrap"):
+        if not store.revoke_key(key_id, actor=actor):
             return typed_error(
                 404, "KEY_NOT_FOUND",
                 f"key '{key_id}' does not exist or is already revoked.",

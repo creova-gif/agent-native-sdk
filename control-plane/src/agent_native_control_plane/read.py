@@ -14,6 +14,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 
+from agent_native_control_plane.auth import operator_from_request
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import _bearer
 from agent_native_control_plane.keys import resolve_secret, usable_for_read
@@ -23,12 +24,21 @@ from agent_native_control_plane.models import (
     PlaneRecord,
     RecordsPage,
 )
-from agent_native_control_plane.store import OrgKeyRow, PlaneStore
+from agent_native_control_plane.store import (
+    OperatorRow,
+    OrgKeyRow,
+    PlaneStore,
+)
 
 MAX_PAGE_LIMIT = 1000
 
 
-async def require_read_key(request: Request) -> OrgKeyRow | None:
+async def require_read_key(request: Request) -> OrgKeyRow | OperatorRow | None:
+    """Read-principal auth — an operator session (any role, tenant-wide)
+    OR an ``ingest-read``-scoped org key (machine path, org-bound)."""
+    resolved = operator_from_request(request)
+    if resolved is not None:
+        return resolved[1]
     store: PlaneStore = request.app.state.store
     secret = _bearer(request)
     if secret is None:
@@ -50,7 +60,8 @@ def _unauthorized(request: Request) -> object:
     if not auth:
         return typed_error(
             401, "MISSING_INGEST_KEY",
-            "Authorization: Bearer <org key> is required.",
+            "An operator session or Authorization: Bearer <org key> is "
+            "required.",
             retryable=False,
         )
     return typed_error(
@@ -60,7 +71,9 @@ def _unauthorized(request: Request) -> object:
     )
 
 
-def _org_guard(key: OrgKeyRow, org_id: str) -> object | None:
+def _org_guard(key: OrgKeyRow | OperatorRow, org_id: str) -> object | None:
+    if isinstance(key, OperatorRow):
+        return None  # sessions read tenant-wide (T-18 single-tenant MVP)
     if org_id != key.org_id:
         return typed_error(
             403, "ORG_SCOPE_MISMATCH",
@@ -70,19 +83,32 @@ def _org_guard(key: OrgKeyRow, org_id: str) -> object | None:
     return None
 
 
+def _read_org(key: OrgKeyRow | OperatorRow, org_id: str | None) -> str | None:
+    """Effective org filter — keys pin to their binding; sessions may
+    view all orgs or narrow via ``?org_id=``."""
+    if isinstance(key, OperatorRow):
+        return org_id
+    return org_id or key.org_id
+
+
 def create_read_router() -> APIRouter:
     router = APIRouter()
 
     @router.get("/v1/clusters")
     async def list_clusters(
         request: Request,
-        key: Annotated[OrgKeyRow | None, Depends(require_read_key)],
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+        org_id: str | None = Query(default=None),
     ) -> dict[str, list[ClusterSummary]] | object:
         if key is None:
             return _unauthorized(request)
+        org = _read_org(key, org_id)
+        guard = _org_guard(key, org) if org is not None else None
+        if guard is not None:
+            return guard
         store: PlaneStore = request.app.state.store
         rows = store.list_clusters(
-            org_id=key.org_id, quarantine_before=_quarantine_before(request)
+            org_id=org, quarantine_before=_quarantine_before(request)
         )
         return {
             "clusters": [
@@ -102,12 +128,12 @@ def create_read_router() -> APIRouter:
     @router.get("/v1/orgs")
     async def list_orgs(
         request: Request,
-        key: Annotated[OrgKeyRow | None, Depends(require_read_key)],
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
     ) -> dict[str, list[OrgSummary]] | object:
         if key is None:
             return _unauthorized(request)
         store: PlaneStore = request.app.state.store
-        orgs = store.list_orgs(org_id=key.org_id)
+        orgs = store.list_orgs(org_id=_read_org(key, None))
         return {
             "orgs": [
                 OrgSummary(
@@ -123,14 +149,21 @@ def create_read_router() -> APIRouter:
     @router.get("/v1/records")
     async def list_records(
         request: Request,
-        key: Annotated[OrgKeyRow | None, Depends(require_read_key)],
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
         org_id: str | None = Query(default=None),
         since_seq: int = Query(default=0, ge=0),
         limit: int = Query(default=200, ge=1, le=MAX_PAGE_LIMIT),
     ) -> RecordsPage | object:
         if key is None:
             return _unauthorized(request)
-        org = org_id or key.org_id
+        org = _read_org(key, org_id)
+        if org is None:
+            return typed_error(
+                400, "ORG_REQUIRED",
+                "Session-authed reads must pass ?org_id= — records are "
+                "org-scoped.",
+                retryable=False,
+            )
         guard = _org_guard(key, org)
         if guard is not None:
             return guard

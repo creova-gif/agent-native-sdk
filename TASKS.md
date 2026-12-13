@@ -40,5 +40,11 @@
 - [x] Refactor `errors.py` to remove the final `C901` complexity exemption (`CC <= 5` universal) and mount `GET /mcp/console`, `GET /mcp/records`, and `GET /mcp/approvals` on TypeScript `createFetchHandler()`
 - [x] Publish `ADR-005`, updated `THREAT_MODEL.md` (`T-12`, `T-13`), `SECURITY.md`, `API_REFERENCE.md`, `OPERATIONS_RUNBOOK.md` (Kubernetes probes, PostgreSQL/Redis multi-pod guidance, Playbook 6), `.env.example`, `CHANGELOG.md`, `TODOS.md`, and `TASKS.md`
 
+## Wave 4.5: Control Plane (`control-plane/`, `agent-sdk-egress/1`)
+- [x] Land the ingestion spine — `POST /v1/ingest/events` with `event_uuid` dedupe, forward-only PENDING→terminal transitions, copy-once org keys, `operator_audit` (`T11b.1`, `ADR-010`)
+- [x] Land pull-topology federation — `pull_clusters` + AES-256-GCM `pull_credentials`, forward-only `since_seq` sync, suspend/resume kill switch (`T11b.2`, `ADR-011`)
+- [x] Land control-actuate — pull-gated per-cluster grants with action allowlists over the SDK `/mcp` reversibility surface; every invoke audited (`T11b.3`, `ADR-012`)
+- [x] Land operator sessions & RBAC — server-side `ans_session` cookie auth (idle 12h / absolute 7d, hashed at rest), single-use bootstrap→Owner, copy-once minted secrets with forced rotation, owner/operator/auditor role gates, login lockout, session revocation on privilege change (`T11b.4`, `ADR-013`)
+
 ## Wave 5: External Design-Partner Validation
 - [ ] Run first external design-partner or open-source release

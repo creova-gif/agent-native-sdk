@@ -20,9 +20,15 @@ def typed_error(
     *,
     retryable: bool = True,
     hint: str | None = None,
+    retry_after_seconds: int | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
+        headers=(
+            {"Retry-After": str(retry_after_seconds)}
+            if retry_after_seconds is not None
+            else None
+        ),
         content={
             "status": "error",
             "error_code": error_code,

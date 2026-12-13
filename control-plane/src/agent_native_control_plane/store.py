@@ -132,6 +132,42 @@ class PullClusterRow:
     created_at: str
 
 
+@dataclass(slots=True)
+class OperatorRow:
+    """A plane operator (D36) — the secret is copy-once, hashed at rest.
+
+    ``role`` is one of ``owner`` | ``operator`` | ``auditor``; the first
+    operator ever created is forced to ``owner`` (bootstrap)."""
+
+    operator_id: str
+    email: str
+    role: str
+    secret_hash: str
+    salt: str
+    created_at: str
+    last_login_at: str | None = None
+    disabled_at: str | None = None
+    failed_attempts: int = 0
+    locked_until: str | None = None
+    must_rotate: int = 0
+
+
+@dataclass(slots=True)
+class SessionRow:
+    """A server-side operator session — token hashed at rest, idle +
+    absolute expiry enforced at resolve time (spec §3)."""
+
+    session_id: str
+    prefix: str
+    operator_id: str
+    token_hash: str
+    salt: str
+    created_at: str
+    last_active_at: str
+    expires_at: str
+    revoked_at: str | None = None
+
+
 @runtime_checkable
 class PlaneStore(Protocol):
     """Persistence contract the ingestion + read routers depend on."""
@@ -224,6 +260,58 @@ class PlaneStore(Protocol):
         detail: dict[str, Any],
     ) -> None: ...
 
+    def count_operators(self) -> int: ...
+
+    def bootstrap_owner(
+        self, *, operator_id: str, email: str, secret_hash: str,
+        salt: str, actor: str,
+    ) -> OperatorRow | None: ...
+
+    def create_operator(
+        self, *, operator_id: str, email: str, role: str, secret_hash: str,
+        salt: str, actor: str, must_rotate: int = 0,
+    ) -> OperatorRow: ...
+
+    def get_operator(self, operator_id: str) -> OperatorRow | None: ...
+
+    def get_operator_by_email(self, email: str) -> OperatorRow | None: ...
+
+    def list_operators(self) -> list[OperatorRow]: ...
+
+    def set_operator_disabled(
+        self, operator_id: str, *, disabled_at: str | None, actor: str
+    ) -> bool: ...
+
+    def record_login_result(
+        self, operator_id: str, *, at: str, ok: bool, failed_attempts: int,
+        locked_until: str | None,
+    ) -> None: ...
+
+    def create_session(
+        self, *, session_id: str, prefix: str, operator_id: str,
+        token_hash: str, salt: str, expires_at: str,
+    ) -> SessionRow: ...
+
+    def find_session_by_prefix(self, prefix: str) -> SessionRow | None: ...
+
+    def touch_session(self, session_id: str, *, last_active_at: str) -> None: ...
+
+    def revoke_session(self, session_id: str, *, revoked_at: str, actor: str) -> bool: ...
+
+    def revoke_sessions_for_operator(
+        self, operator_id: str, *, revoked_at: str, actor: str,
+        except_session_id: str | None = None,
+    ) -> int: ...
+
+    def set_operator_role(
+        self, operator_id: str, *, role: str, actor: str
+    ) -> bool: ...
+
+    def set_operator_secret(
+        self, operator_id: str, *, secret_hash: str, salt: str,
+        must_rotate: int, actor: str,
+    ) -> bool: ...
+
 
 _SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
@@ -300,6 +388,33 @@ CREATE TABLE IF NOT EXISTS actuate_grants (
     created_at TEXT NOT NULL,
     revoked_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS operators (
+    operator_id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL,
+    secret_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT,
+    disabled_at TEXT,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    must_rotate INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    prefix TEXT NOT NULL UNIQUE,
+    operator_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_active_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_operator ON sessions (operator_id);
 """
 
 _EVENT_COLS = (
@@ -404,6 +519,39 @@ def _actuate_grant_row(r: Any) -> ActuateGrantRow:
         org_id=row["org_id"], cred_id=row["cred_id"],
         allowed_actions=json.loads(row["allowed_actions_json"]),
         status=row["status"], created_at=row["created_at"],
+        revoked_at=row["revoked_at"],
+    )
+
+
+_OPERATOR_COLS = (
+    "operator_id", "email", "role", "secret_hash", "salt", "created_at",
+    "last_login_at", "disabled_at", "failed_attempts", "locked_until",
+    "must_rotate",
+)
+_SESSION_COLS = (
+    "session_id", "prefix", "operator_id", "token_hash", "salt",
+    "created_at", "last_active_at", "expires_at", "revoked_at",
+)
+
+
+def _operator_row(r: Any) -> OperatorRow:
+    row = dict(zip(_OPERATOR_COLS, r, strict=True)) if not isinstance(r, dict) else r
+    return OperatorRow(
+        operator_id=row["operator_id"], email=row["email"], role=row["role"],
+        secret_hash=row["secret_hash"], salt=row["salt"],
+        created_at=row["created_at"], last_login_at=row["last_login_at"],
+        disabled_at=row["disabled_at"], failed_attempts=row["failed_attempts"],
+        locked_until=row["locked_until"], must_rotate=row["must_rotate"],
+    )
+
+
+def _session_row(r: Any) -> SessionRow:
+    row = dict(zip(_SESSION_COLS, r, strict=True)) if not isinstance(r, dict) else r
+    return SessionRow(
+        session_id=row["session_id"], prefix=row["prefix"],
+        operator_id=row["operator_id"], token_hash=row["token_hash"],
+        salt=row["salt"], created_at=row["created_at"],
+        last_active_at=row["last_active_at"], expires_at=row["expires_at"],
         revoked_at=row["revoked_at"],
     )
 
@@ -970,6 +1118,292 @@ class SQLitePlaneStore:
                 conn.rollback()
                 raise
 
+    def count_operators(self) -> int:
+        row = self._require().execute(
+            "SELECT COUNT(*) AS n FROM operators"
+        ).fetchone()
+        return int(row["n"])
+
+    def bootstrap_owner(
+        self, *, operator_id: str, email: str, secret_hash: str,
+        salt: str, actor: str,
+    ) -> OperatorRow | None:
+        created_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if conn.execute(
+                    "SELECT 1 FROM operators LIMIT 1"
+                ).fetchone() is not None:
+                    conn.rollback()
+                    return None
+                conn.execute(
+                    "INSERT INTO operators (operator_id, email, role, "
+                    "secret_hash, salt, created_at, must_rotate) "
+                    "VALUES (?, ?, 'owner', ?, ?, ?, 1)",
+                    (operator_id, email, secret_hash, salt, created_at),
+                )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (actor, "operator.bootstrap", operator_id, None, created_at,
+                     json.dumps({"email": email})),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return OperatorRow(
+            operator_id=operator_id, email=email, role="owner",
+            secret_hash=secret_hash, salt=salt, created_at=created_at,
+            must_rotate=1,
+        )
+
+    def create_operator(
+        self, *, operator_id: str, email: str, role: str, secret_hash: str,
+        salt: str, actor: str, must_rotate: int = 0,
+    ) -> OperatorRow:
+        created_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO operators (operator_id, email, role, "
+                    "secret_hash, salt, created_at, must_rotate) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (operator_id, email, role, secret_hash, salt, created_at,
+                     must_rotate),
+                )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (actor, "operator.create", operator_id, None, created_at,
+                     json.dumps({"email": email, "role": role})),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return OperatorRow(
+            operator_id=operator_id, email=email, role=role,
+            secret_hash=secret_hash, salt=salt, created_at=created_at,
+            must_rotate=must_rotate,
+        )
+
+    def get_operator(self, operator_id: str) -> OperatorRow | None:
+        row = self._require().execute(
+            "SELECT * FROM operators WHERE operator_id = ?", (operator_id,)
+        ).fetchone()
+        return _operator_row(dict(row)) if row else None
+
+    def get_operator_by_email(self, email: str) -> OperatorRow | None:
+        row = self._require().execute(
+            "SELECT * FROM operators WHERE email = ?", (email,)
+        ).fetchone()
+        return _operator_row(dict(row)) if row else None
+
+    def list_operators(self) -> list[OperatorRow]:
+        rows = self._require().execute(
+            "SELECT * FROM operators ORDER BY created_at, operator_id"
+        ).fetchall()
+        return [_operator_row(dict(r)) for r in rows]
+
+    def set_operator_disabled(
+        self, operator_id: str, *, disabled_at: str | None, actor: str
+    ) -> bool:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE operators SET disabled_at = ? WHERE operator_id = ?",
+                    (disabled_at, operator_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, "
+                        "org_id, occurred_at, detail_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            actor,
+                            "operator.disable" if disabled_at else "operator.enable",
+                            operator_id, None, _utcnow(), "{}",
+                        ),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def record_login_result(
+        self, operator_id: str, *, at: str, ok: bool, failed_attempts: int,
+        locked_until: str | None,
+    ) -> None:
+        with self._lock:
+            conn = self._require()
+            conn.execute(
+                "UPDATE operators SET failed_attempts = ?, locked_until = ?, "
+                "last_login_at = CASE WHEN ? THEN ? ELSE last_login_at END "
+                "WHERE operator_id = ?",
+                (failed_attempts, locked_until, ok, at, operator_id),
+            )
+            conn.commit()
+
+    def create_session(
+        self, *, session_id: str, prefix: str, operator_id: str,
+        token_hash: str, salt: str, expires_at: str,
+    ) -> SessionRow:
+        created_at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute(
+                "INSERT INTO sessions (session_id, prefix, operator_id, "
+                "token_hash, salt, created_at, last_active_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, prefix, operator_id, token_hash, salt,
+                 created_at, created_at, expires_at),
+            )
+            conn.commit()
+        return SessionRow(
+            session_id=session_id, prefix=prefix, operator_id=operator_id,
+            token_hash=token_hash, salt=salt, created_at=created_at,
+            last_active_at=created_at, expires_at=expires_at,
+        )
+
+    def find_session_by_prefix(self, prefix: str) -> SessionRow | None:
+        row = self._require().execute(
+            "SELECT * FROM sessions WHERE prefix = ?", (prefix,)
+        ).fetchone()
+        return _session_row(dict(row)) if row else None
+
+    def touch_session(self, session_id: str, *, last_active_at: str) -> None:
+        with self._lock:
+            self._require().execute(
+                "UPDATE sessions SET last_active_at = ? WHERE session_id = ?",
+                (last_active_at, session_id),
+            )
+            self._require().commit()
+
+    def revoke_session(
+        self, session_id: str, *, revoked_at: str, actor: str
+    ) -> bool:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE sessions SET revoked_at = ? WHERE session_id = ? "
+                    "AND revoked_at IS NULL",
+                    (revoked_at, session_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, "
+                        "org_id, occurred_at, detail_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "session.revoke", session_id, None, revoked_at, "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def revoke_sessions_for_operator(
+        self, operator_id: str, *, revoked_at: str, actor: str,
+        except_session_id: str | None = None,
+    ) -> int:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if except_session_id is None:
+                    cur = conn.execute(
+                        "UPDATE sessions SET revoked_at = ? WHERE operator_id = ? "
+                        "AND revoked_at IS NULL",
+                        (revoked_at, operator_id),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE sessions SET revoked_at = ? WHERE operator_id = ? "
+                        "AND revoked_at IS NULL AND session_id != ?",
+                        (revoked_at, operator_id, except_session_id),
+                    )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, "
+                        "org_id, occurred_at, detail_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "session.revoke_all", operator_id, None,
+                         revoked_at,
+                         json.dumps({"revoked": cur.rowcount})),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount
+
+    def set_operator_role(
+        self, operator_id: str, *, role: str, actor: str
+    ) -> bool:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE operators SET role = ? WHERE operator_id = ?",
+                    (role, operator_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, "
+                        "org_id, occurred_at, detail_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "operator.role", operator_id, None, _utcnow(),
+                         json.dumps({"role": role})),
+                    )
+                    conn.execute(
+                        "UPDATE sessions SET revoked_at = ? WHERE operator_id = ? "
+                        "AND revoked_at IS NULL",
+                        (_utcnow(), operator_id),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def set_operator_secret(
+        self, operator_id: str, *, secret_hash: str, salt: str,
+        must_rotate: int, actor: str,
+    ) -> bool:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE operators SET secret_hash = ?, salt = ?, "
+                    "must_rotate = ? WHERE operator_id = ?",
+                    (secret_hash, salt, must_rotate, operator_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, "
+                        "org_id, occurred_at, detail_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "operator.rotate_secret", operator_id, None,
+                         _utcnow(), "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
 
 class PostgresPlaneStore:
     """Postgres plane store — production lane (``[pg]`` extra).
@@ -1471,6 +1905,243 @@ class PostgresPlaneStore:
                 ),
             )
 
+    def count_operators(self) -> int:
+        with self._conn().cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM operators")
+            row = cur.fetchone()
+        return int(row[0])
+
+    def bootstrap_owner(
+        self, *, operator_id: str, email: str, secret_hash: str,
+        salt: str, actor: str,
+    ) -> OperatorRow | None:
+        created_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "INSERT INTO operators (operator_id, email, role, "
+                "secret_hash, salt, created_at, must_rotate) "
+                "SELECT %s, %s, 'owner', %s, %s, %s, 1 "
+                "WHERE NOT EXISTS (SELECT 1 FROM operators) RETURNING operator_id",
+                (operator_id, email, secret_hash, salt, created_at),
+            )
+            if cur.fetchone() is None:
+                return None
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (actor, "operator.bootstrap", operator_id, None, created_at,
+                 json.dumps({"email": email})),
+            )
+        return OperatorRow(
+            operator_id=operator_id, email=email, role="owner",
+            secret_hash=secret_hash, salt=salt, created_at=created_at,
+            must_rotate=1,
+        )
+
+    def create_operator(
+        self, *, operator_id: str, email: str, role: str, secret_hash: str,
+        salt: str, actor: str, must_rotate: int = 0,
+    ) -> OperatorRow:
+        created_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "INSERT INTO operators (operator_id, email, role, "
+                "secret_hash, salt, created_at, must_rotate) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (operator_id, email, role, secret_hash, salt, created_at,
+                 must_rotate),
+            )
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (actor, "operator.create", operator_id, None, created_at,
+                 json.dumps({"email": email, "role": role})),
+            )
+        return OperatorRow(
+            operator_id=operator_id, email=email, role=role,
+            secret_hash=secret_hash, salt=salt, created_at=created_at,
+            must_rotate=must_rotate,
+        )
+
+    def get_operator(self, operator_id: str) -> OperatorRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT * FROM operators WHERE operator_id = %s", (operator_id,)
+            )
+            row = cur.fetchone()
+        return _operator_row(row) if row else None
+
+    def get_operator_by_email(self, email: str) -> OperatorRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute("SELECT * FROM operators WHERE email = %s", (email,))
+            row = cur.fetchone()
+        return _operator_row(row) if row else None
+
+    def list_operators(self) -> list[OperatorRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT * FROM operators ORDER BY created_at, operator_id"
+            )
+            rows = cur.fetchall()
+        return [_operator_row(r) for r in rows]
+
+    def set_operator_disabled(
+        self, operator_id: str, *, disabled_at: str | None, actor: str
+    ) -> bool:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE operators SET disabled_at = %s WHERE operator_id = %s",
+                (disabled_at, operator_id),
+            )
+            if cur.rowcount:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (
+                        actor,
+                        "operator.disable" if disabled_at else "operator.enable",
+                        operator_id, None, _utcnow(), "{}",
+                    ),
+                )
+        return bool(cur.rowcount > 0)
+
+    def record_login_result(
+        self, operator_id: str, *, at: str, ok: bool, failed_attempts: int,
+        locked_until: str | None,
+    ) -> None:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE operators SET failed_attempts = %s, locked_until = %s, "
+                "last_login_at = CASE WHEN %s THEN %s ELSE last_login_at END "
+                "WHERE operator_id = %s",
+                (failed_attempts, locked_until, ok, at, operator_id),
+            )
+
+    def create_session(
+        self, *, session_id: str, prefix: str, operator_id: str,
+        token_hash: str, salt: str, expires_at: str,
+    ) -> SessionRow:
+        created_at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "INSERT INTO sessions (session_id, prefix, operator_id, "
+                "token_hash, salt, created_at, last_active_at, expires_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (session_id, prefix, operator_id, token_hash, salt,
+                 created_at, created_at, expires_at),
+            )
+        return SessionRow(
+            session_id=session_id, prefix=prefix, operator_id=operator_id,
+            token_hash=token_hash, salt=salt, created_at=created_at,
+            last_active_at=created_at, expires_at=expires_at,
+        )
+
+    def find_session_by_prefix(self, prefix: str) -> SessionRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute("SELECT * FROM sessions WHERE prefix = %s", (prefix,))
+            row = cur.fetchone()
+        return _session_row(row) if row else None
+
+    def touch_session(self, session_id: str, *, last_active_at: str) -> None:
+        with self._conn().cursor() as cur, self._conn().transaction():
+            cur.execute(
+                "UPDATE sessions SET last_active_at = %s WHERE session_id = %s",
+                (last_active_at, session_id),
+            )
+
+    def revoke_session(
+        self, session_id: str, *, revoked_at: str, actor: str
+    ) -> bool:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE sessions SET revoked_at = %s WHERE session_id = %s "
+                "AND revoked_at IS NULL",
+                (revoked_at, session_id),
+            )
+            if cur.rowcount:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "session.revoke", session_id, None, revoked_at, "{}"),
+                )
+        return bool(cur.rowcount > 0)
+
+    def revoke_sessions_for_operator(
+        self, operator_id: str, *, revoked_at: str, actor: str,
+        except_session_id: str | None = None,
+    ) -> int:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            if except_session_id is None:
+                cur.execute(
+                    "UPDATE sessions SET revoked_at = %s WHERE operator_id = %s "
+                    "AND revoked_at IS NULL",
+                    (revoked_at, operator_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE sessions SET revoked_at = %s WHERE operator_id = %s "
+                    "AND revoked_at IS NULL AND session_id != %s",
+                    (revoked_at, operator_id, except_session_id),
+                )
+            if cur.rowcount:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "session.revoke_all", operator_id, None, revoked_at,
+                     json.dumps({"revoked": cur.rowcount})),
+                )
+            return int(cur.rowcount)
+
+    def set_operator_role(
+        self, operator_id: str, *, role: str, actor: str
+    ) -> bool:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE operators SET role = %s WHERE operator_id = %s",
+                (role, operator_id),
+            )
+            if cur.rowcount:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "operator.role", operator_id, None, _utcnow(),
+                     json.dumps({"role": role})),
+                )
+                cur.execute(
+                    "UPDATE sessions SET revoked_at = %s WHERE operator_id = %s "
+                    "AND revoked_at IS NULL",
+                    (_utcnow(), operator_id),
+                )
+        return bool(cur.rowcount > 0)
+
+    def set_operator_secret(
+        self, operator_id: str, *, secret_hash: str, salt: str,
+        must_rotate: int, actor: str,
+    ) -> bool:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE operators SET secret_hash = %s, salt = %s, "
+                "must_rotate = %s WHERE operator_id = %s",
+                (secret_hash, salt, must_rotate, operator_id),
+            )
+            if cur.rowcount:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "operator.rotate_secret", operator_id, None,
+                     _utcnow(), "{}"),
+                )
+        return bool(cur.rowcount > 0)
+
 
 _PG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
@@ -1547,6 +2218,32 @@ CREATE TABLE IF NOT EXISTS actuate_grants (
     created_at TEXT NOT NULL,
     revoked_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS operators (
+    operator_id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL,
+    secret_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT,
+    disabled_at TEXT,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    prefix TEXT NOT NULL UNIQUE,
+    operator_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_active_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_operator ON sessions (operator_id);
 """
 
 

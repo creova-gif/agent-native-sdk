@@ -31,7 +31,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from agent_native_control_plane.admin import _admin_token
+from agent_native_control_plane.auth import (
+    ROLE_AUDITOR,
+    InsufficientRole,
+    RotationRequired,
+    _admin_token,
+    operator_from_request,
+)
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.models import (
     EGRESS_SCHEMA_VERSION,
@@ -307,6 +313,17 @@ class AdminAuthRequired(Exception):
 
 
 async def require_admin(request: Request) -> str:
+    """Mutation-surface auth — owner/operator session OR the bootstrap
+    token (machine path). An auditor session is denied as
+    ``INSUFFICIENT_ROLE`` (T-18), not treated as unauthenticated."""
+    resolved = operator_from_request(request)
+    if resolved is not None:
+        _session, operator = resolved
+        if operator.must_rotate:
+            raise RotationRequired
+        if operator.role == ROLE_AUDITOR:
+            raise InsufficientRole
+        return operator.email
     actor = _admin_token(request)
     if actor is None:
         raise AdminAuthRequired

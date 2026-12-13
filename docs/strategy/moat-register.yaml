@@ -192,17 +192,25 @@ moats:
       operator_audit event. Real-wire e2e verified — a plane invoke
       executed an actual rollback_fn on a mounted SDK app via
       ASGITransport.
+      Operator sessions + RBAC landed 2026-12 (T11b.4, ADR-013) —
+      the D36 self-host path. Single-use bootstrap→Owner, copy-once
+      ans_op_ secrets with must_rotate gate, server-side ans_session
+      cookies (idle 12h / absolute 7d, hashed at rest), owner/
+      operator/auditor role gates across read+admin surfaces, login
+      lockout (5 fails / 15m), session revocation on privilege change,
+      authenticated-actor audit attribution on key mint/revoke.
     evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
       tests/test_egress_t8.py, tests/test_audit_eval.py,
       src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
       control-plane/src/agent_native_control_plane,
       control-plane/tests, docs/adr/010-control-plane-layout-and-mvp-slice.md,
       docs/adr/011-pull-topology-and-credential-storage.md,
-      docs/adr/012-control-actuate-boundary.md]
+      docs/adr/012-control-actuate-boundary.md,
+      docs/adr/013-operator-sessions-and-rbac.md]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: T11b.4 — plane UI shell + operator sessions (D36)
-      over the read+actuate paths, dual-track billing, self-host
+    next_milestone: T11b.5 — plane UI shell over the session-authed
+      read+actuate paths, dual-track billing, self-host
       packaging; governance-history compounding begins when tenant orgs
       keep data in the plane
 

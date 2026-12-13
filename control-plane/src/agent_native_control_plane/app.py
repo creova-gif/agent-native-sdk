@@ -19,6 +19,14 @@ from fastapi import FastAPI, Request
 
 from agent_native_control_plane.actuate import Actuator, create_actuate_router
 from agent_native_control_plane.admin import create_admin_router
+from agent_native_control_plane.auth import (
+    InsufficientRole,
+    OperatorAuthRequired,
+    RotationRequired,
+    SessionExpired,
+    create_auth_router,
+    operator_auth_error,
+)
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import create_ingest_router
 from agent_native_control_plane.pull import (
@@ -94,7 +102,10 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
         return {"status": "ok", "store": type(plane_store).__name__}
 
     app.add_exception_handler(AdminAuthRequired, admin_auth_error)  # type: ignore[arg-type]
+    for exc in (OperatorAuthRequired, SessionExpired, InsufficientRole, RotationRequired):
+        app.add_exception_handler(exc, operator_auth_error)  # type: ignore[arg-type]
 
+    app.include_router(create_auth_router())
     app.include_router(create_ingest_router())
     app.include_router(create_read_router())
     app.include_router(create_admin_router())

@@ -7,8 +7,9 @@ federation of customer-reachable plane instances, and
 control-actuate grants over the SDK `/mcp` reversibility surface.
 
 Landed: ingestion spine (T11b.1, ADR-010) + pull leg (T11b.2, ADR-011)
-+ control-actuate (T11b.3, ADR-012).
-UI, operator sessions, billing, and packaging follow.
++ control-actuate (T11b.3, ADR-012) + operator sessions & RBAC
+(T11b.4, ADR-013).
+UI, billing, and packaging follow.
 
 ## Run
 
@@ -23,6 +24,21 @@ Env: `PLANE_DSN` (Postgres; default local SQLite file),
 `PLANE_PULL_MASTER_KEY` (urlsafe-b64 32-byte key — required to register
 pull clusters; generate with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`),
 `PLANE_PULL_INTERVAL_SECONDS` (>0 enables the background pull loop).
+
+## Operator sessions (ADR-013, spec §3 D36)
+
+`POST /v1/auth/bootstrap` creates the first Owner (single-use,
+`X-Admin-Token`-guarded, only while zero operators exist) and returns a
+copy-once `ans_op_` secret. `POST /v1/auth/login` issues a server-side
+session — `ans_session` HttpOnly+SameSite=Lax cookie, SHA-256-salted at
+rest, idle 12h / absolute 7d. Roles: `owner` (user administration under
+`/v1/auth/users*` — mint/disable/enable/role/logout-all), `operator`
+(mutation surfaces), `auditor` (read-only — `INSUFFICIENT_ROLE` on
+mutations). Minted and bootstrap credentials are `must_rotate`-gated
+until `POST /v1/auth/rotate`; five failed logins lock the account for
+15m. Sessions authenticate every read+admin surface alongside
+`X-Admin-Token` (the machine path); privilege changes revoke sessions.
+`POST /v1/auth/logout-all` revokes all but the caller's session.
 
 ## Pull topology (ADR-011)
 
