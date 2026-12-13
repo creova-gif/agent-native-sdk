@@ -199,6 +199,9 @@ moats:
       operator/auditor role gates across read+admin surfaces, login
       lockout (5 fails / 15m), session revocation on privilege change,
       authenticated-actor audit attribution on key mint/revoke.
+      Console shell landed 2026-12 (T11b.5, ADR-014) — zero-build
+      GET /console driving the session-authed JSON API; fleet grid,
+      records drill, org-key mint, rotation gate, role-aware views.
     evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
       tests/test_egress_t8.py, tests/test_audit_eval.py,
       src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
@@ -206,11 +209,12 @@ moats:
       control-plane/tests, docs/adr/010-control-plane-layout-and-mvp-slice.md,
       docs/adr/011-pull-topology-and-credential-storage.md,
       docs/adr/012-control-actuate-boundary.md,
-      docs/adr/013-operator-sessions-and-rbac.md]
+      docs/adr/013-operator-sessions-and-rbac.md,
+      docs/adr/014-console-shell-zero-build.md]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: T11b.5 — plane UI shell over the session-authed
-      read+actuate paths, dual-track billing, self-host
+    next_milestone: T11b.5 continues — approvals/egress/billing views
+      need backing surfaces, dual-track billing, self-host
       packaging; governance-history compounding begins when tenant orgs
       keep data in the plane
 

@@ -1,0 +1,345 @@
+"""Zero-build operator console shell (T11b.5, spec §4 view inventory).
+
+``GET /console`` serves a single self-contained HTML page; all data comes
+from the session-authed JSON API (same-origin ``fetch`` carries the
+``ans_session`` cookie). No build step, no external assets — the CSP is
+``default-src 'none'`` + inline script/style, matching the SDK's
+governance-console posture.
+
+Views implemented (spec §4): Login (§4.1 incl. session-expired
+interstitial + lockout envelope), Fleet grid (§4.3) with the
+empty-fleet connect panel (§4.2 lite — org-key mint + copy-once warning),
+Records drill (§4.6 paging), Org Keys (§4.7 mint/list for
+owner/operator; hidden for auditor), forced-rotation gate, and
+logout. Approvals/Billing views follow with their backing surfaces.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from fastapi import APIRouter, Response
+
+_CSP: Final[str] = (
+    "default-src 'none'; "
+    "style-src 'unsafe-inline'; "
+    "script-src 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "img-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'none'; "
+    "form-action 'self'"
+)
+
+_PAGE: Final[str] = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentNative Control Plane</title>
+<style>
+:root { color-scheme: light dark; --acc:#2563eb; --err:#b91c1c; --ok:#047857;
+  --mut:#6b7280; --bd:#d1d5db; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif;
+  max-width: 72rem; margin-inline:auto; padding:1rem; }
+h1 { font-size:1.4rem; } h2 { font-size:1.1rem; }
+nav { display:flex; gap:.5rem; align-items:center; border-bottom:1px solid var(--bd);
+  padding-bottom:.75rem; margin-bottom:1rem; flex-wrap:wrap; }
+nav button { background:none; border:none; padding:.4rem .7rem; cursor:pointer;
+  border-radius:.375rem; font:inherit; color:inherit; }
+nav button[aria-current] { background:var(--acc); color:#fff; }
+nav .sp { flex:1; }
+.badge { font-size:.75rem; border:1px solid var(--bd); border-radius:999px;
+  padding:.15rem .6rem; color:var(--mut); }
+.card { border:1px solid var(--bd); border-radius:.5rem; padding:1rem;
+  margin-bottom:.75rem; cursor:pointer; }
+.card:hover { border-color:var(--acc); }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(20rem,1fr)); gap:.75rem; }
+table { width:100%; border-collapse:collapse; font-size:.85rem; }
+th, td { text-align:left; padding:.4rem .5rem; border-bottom:1px solid var(--bd);
+  vertical-align:top; word-break:break-all; }
+th { color:var(--mut); font-weight:600; }
+input, select { padding:.45rem .6rem; border:1px solid var(--bd); border-radius:.375rem;
+  font:inherit; width:100%; margin-bottom:.5rem; background:transparent; color:inherit; }
+button.act { background:var(--acc); border:none; color:#fff; padding:.5rem 1rem;
+  border-radius:.375rem; cursor:pointer; font:inherit; }
+button.act:disabled { opacity:.5; cursor:default; }
+.mut { color:var(--mut); } .err { color:var(--err); } .ok { color:var(--ok); }
+.mono { font-family: ui-monospace, monospace; font-size:.8rem; }
+.secret-box { border:1px dashed var(--err); border-radius:.375rem; padding:.75rem;
+  margin:.5rem 0; }
+.notice { border-left:3px solid var(--acc); padding:.5rem .75rem; margin:.75rem 0;
+  background: color-mix(in srgb, var(--acc) 8%, transparent); }
+.warn { border-left-color: var(--err); background: color-mix(in srgb, var(--err) 8%, transparent); }
+[hidden] { display:none !important; }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<h1 class="sr-only">AgentNative Control Plane</h1>
+<div id="app" aria-live="polite">Loading&hellip;</div>
+<script>
+"use strict";
+const app = document.getElementById("app");
+let me = null, nav = "fleet";
+
+/* ---------- API ---------- */
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({ credentials: "same-origin",
+    headers: { "content-type": "application/json" } }, opts || {}));
+  let body = null;
+  try { body = await r.json(); } catch (_) { /* no body */ }
+  return { status: r.status, body: body };
+}
+function errText(res) {
+  const b = res.body || {};
+  let t = (b.error_code || res.status) + " — " + (b.message || "request failed");
+  if (b.retry_after_seconds) t += " (retry in " + b.retry_after_seconds + "s)";
+  return t;
+}
+function esc(s) { const d = document.createElement("div"); d.textContent = s == null ? "" : String(s); return d.innerHTML; }
+function el(html) { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
+
+/* ---------- Chrome ---------- */
+function shell(inner) {
+  app.innerHTML = "";
+  const n = el(`<nav aria-label="Primary">
+    <strong>Control Plane</strong>
+    <button data-v="fleet" aria-current="page">Fleet</button>
+    <button data-v="keys">Org Keys</button>
+    <span class="sp"></span>
+    <span class="badge" id="role-badge"></span>
+    <button data-v="logout">Log out</button></nav>`);
+  const keysBtn = n.querySelector('[data-v="keys"]');
+  if (me && me.role === "auditor") keysBtn.hidden = true;
+  n.querySelector('[data-v="logout"]').addEventListener("click", async () => {
+    await api("/v1/auth/logout", { method: "POST" }); location.reload();
+  });
+  n.querySelector('[data-v="fleet"]').addEventListener("click", () => { nav = "fleet"; render(); });
+  keysBtn.addEventListener("click", () => { nav = "keys"; render(); });
+  n.querySelector("#role-badge").textContent = me ? me.email + " · " + me.role : "";
+  app.appendChild(n);
+  const main = el(`<main id="view"></main>`);
+  main.appendChild(inner);
+  app.appendChild(main);
+  return main;
+}
+
+/* ---------- Login / rotate ---------- */
+function loginView(kind) {
+  app.innerHTML = "";
+  const v = el(`<main class="card" style="max-width:26rem;margin:4rem auto;cursor:default">
+    <h1 style="font-size:1.2rem">Control Plane sign-in</h1>
+    <p id="li-note" class="mut"></p>
+    <form id="lf">
+      <label>Email <input name="email" type="email" required autocomplete="username"></label>
+      <label>Secret <input name="secret" type="password" required autocomplete="current-password"></label>
+      <button class="act" type="submit">Sign in</button>
+    </form>
+    <p id="li-err" class="err" role="alert"></p></main>`);
+  const note = v.querySelector("#li-note");
+  if (kind === "expired") note.textContent = "Your session expired — sign in again to continue.";
+  else if (kind === "required") note.textContent = "Sign in with your operator credential.";
+  v.querySelector("#lf").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const r = await api("/v1/auth/login", { method: "POST",
+      body: JSON.stringify({ email: fd.get("email"), secret: fd.get("secret") }) });
+    if (r.status === 200) { location.reload(); return; }
+    v.querySelector("#li-err").textContent = errText(r);
+  });
+  app.appendChild(v);
+}
+
+function rotateView() {
+  app.innerHTML = "";
+  const v = el(`<main class="card" style="max-width:26rem;margin:4rem auto;cursor:default">
+    <h1 style="font-size:1.2rem">Rotate credential</h1>
+    <p class="warn notice">This credential must be rotated before continuing —
+    an admin-held secret does not authorize work.</p>
+    <form id="rf">
+      <label>Current secret <input name="secret" type="password" required autocomplete="current-password"></label>
+      <button class="act" type="submit">Rotate</button></form>
+    <p id="rt-out"></p><p id="rt-err" class="err" role="alert"></p></main>`);
+  v.querySelector("#rf").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const r = await api("/v1/auth/rotate", { method: "POST",
+      body: JSON.stringify({ secret: fd.get("secret") }) });
+    if (r.status === 200) {
+      v.querySelector("#rt-out").innerHTML =
+        `<div class="secret-box"><p><strong>New secret — copy once, it cannot be retrieved again.</strong></p>
+         <p class="mono">${esc(r.body.secret)}</p></div>
+         <button class="act" id="rt-go">Continue</button>`;
+      v.querySelector("#rt-go").addEventListener("click", () => location.reload());
+      return;
+    }
+    v.querySelector("#rt-err").textContent = errText(r);
+  });
+  app.appendChild(v);
+}
+
+/* ---------- Fleet ---------- */
+async function fleetView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const [cl, og] = await Promise.all([api("/v1/clusters"), api("/v1/orgs")]);
+  if (cl.status === 401 || og.status === 401) return gate(cl.status === 401 ? cl : og);
+  if (cl.status !== 200 || og.status !== 200) {
+    main.innerHTML = `<p class="err" role="alert">${esc(errText(cl.status !== 200 ? cl : og))}</p>`;
+    return;
+  }
+  const clusters = cl.body.clusters, orgs = og.body.orgs;
+  const wrap = el("<div></div>");
+  if (!clusters.length) {
+    wrap.appendChild(el(`<section class="notice" aria-label="Connect a cluster">
+      <h2>Connect your first cluster</h2>
+      <ol><li>Mint a per-org ingestion key below (copy-once).</li>
+      <li>Set it on the SDK: <span class="mono">AGENT_SDK_EGRESS_KEY</span> +
+      <span class="mono">AGENT_SDK_EGRESS_URL</span>.</li>
+      <li>The cluster card appears when the first egress batch lands.</li></ol>
+      ${me.role === "auditor" ? "<p class='mut'>Auditors cannot mint keys — ask an owner/operator.</p>" : ""}
+      </section>`));
+    if (me.role !== "auditor") wrap.appendChild(mintPanel("org-a"));
+  } else {
+    const g = el(`<div class="grid" role="list"></div>`);
+    for (const c of clusters) {
+      g.appendChild(el(`<div class="card" role="listitem" tabindex="0"
+        data-cl="${esc(c.cluster_id)}">
+        <h2 class="mono" style="font-size:1rem">${esc(c.cluster_id)}</h2>
+        <p class="mut">${esc(c.cluster_instance_id)}</p>
+        <p>${c.committed_records} records · ${c.events_total} events
+        ${c.pending_quarantined ? ` · <span class="err">${c.pending_quarantined} quarantined</span>` : ""}</p>
+        <p class="mut">${esc(c.last_event_at || "no events yet")}</p></div>`));
+    }
+    g.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-cl]"); if (card) drill(card.dataset.cl);
+    });
+    g.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { const card = e.target.closest("[data-cl]"); if (card) drill(card.dataset.cl); }
+    });
+    wrap.appendChild(el("<h2>Clusters</h2>")); wrap.appendChild(g);
+    wrap.appendChild(el(`<h2>Orgs</h2><table><thead><tr><th>org_id</th><th>records</th>
+      <th>events</th><th>clusters</th></tr></thead><tbody>${
+      orgs.map(o => `<tr><td class="mono">${esc(o.org_id)}</td><td>${o.committed_records}</td>
+        <td>${o.events_total}</td><td class="mono">${esc(o.clusters.join(", "))}</td></tr>`).join("")
+      }</tbody></table>`));
+  }
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
+function mintPanel(orgId) {
+  const p = el(`<section class="card" style="cursor:default" aria-label="Mint org key">
+    <h2>Mint ingestion key</h2>
+    <form id="mk"><label>Org id <input name="org_id" required pattern="[A-Za-z0-9_.\\-]{1,128}"
+      value="${esc(orgId)}"></label>
+    <button class="act" type="submit">Mint key</button></form>
+    <div id="mk-out"></div></section>`);
+  p.querySelector("#mk").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await api("/v1/keys", { method: "POST",
+      body: JSON.stringify({ org_id: new FormData(e.target).get("org_id") }) });
+    const out = p.querySelector("#mk-out");
+    if (r.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once — this key
+      cannot be retrieved again.</strong> Scope it to
+      <span class="mono">X-Org-Id: ${esc(r.body.org_id || "")}</span>.</p>
+      <p class="mono">${esc(r.body.secret)}</p></div>`;
+  });
+  return p;
+}
+
+/* ---------- Records drill ---------- */
+async function drill(clusterId) {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  let since = 0;
+  const back = el(`<p><button class="act" id="bk">&larr; Fleet</button>
+    <button class="act" id="more" style="margin-left:.5rem">Load more</button></p>`);
+  const tbl = el(`<table><thead><tr><th>seq</th><th>org</th><th>kind</th><th>state</th>
+    <th>idempotency_key</th></tr></thead><tbody></tbody></table>`);
+  const head = el(`<h2>Records — <span class="mono">${esc(clusterId)}</span></h2>`);
+  const status = el("<p class='mut'></p>");
+  back.querySelector("#bk").addEventListener("click", () => { nav = "fleet"; render(); });
+  back.querySelector("#more").addEventListener("click", load);
+  main.innerHTML = ""; main.appendChild(back); main.appendChild(head);
+  main.appendChild(tbl); main.appendChild(status);
+  async function load() {
+    const r = await api("/v1/records?limit=50&since_seq=" + since);
+    if (r.status === 401) return gate(r);
+    if (r.status !== 200) { status.innerHTML = `<span class="err">${esc(errText(r))}</span>`; return; }
+    const rows = r.body.records.filter(x => x.cluster_id === clusterId);
+    const tb = tbl.querySelector("tbody");
+    for (const x of rows) tb.appendChild(el(`<tr><td>${x.record_seq ?? ""}</td>
+      <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
+      <td>${esc(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
+    since = r.body.next_since_seq || since;
+    status.textContent = r.body.quarantined_pending
+      ? r.body.quarantined_pending + " event(s) pending in quarantine (recent ingest)" : "";
+    if (!r.body.next_since_seq) back.querySelector("#more").disabled = true;
+  }
+  await load();
+}
+
+/* ---------- Keys ---------- */
+async function keysView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const r = await api("/v1/keys");
+  if (r.status === 401) return gate(r);
+  if (r.status === 403) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
+  if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
+  const wrap = el("<div><h2>Org keys</h2></div>");
+  wrap.appendChild(el(`<table><thead><tr><th>key_id</th><th>org</th><th>scopes</th>
+    <th>created</th><th>revoked</th></tr></thead><tbody>${
+    r.body.keys.map(k => `<tr><td class="mono">${esc(k.key_id)}</td><td class="mono">${esc(k.org_id)}</td>
+      <td>${esc((k.scopes || []).join(", "))}</td><td>${esc(k.created_at)}</td>
+      <td>${esc(k.revoked_at || "—")}</td></tr>`).join("")}</tbody></table>`));
+  if (me.role !== "auditor") wrap.appendChild(mintPanel(""));
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
+/* ---------- Boot / gates ---------- */
+function gate(res) {
+  const code = (res.body || {}).error_code;
+  if (code === "SESSION_EXPIRED") return loginView("expired");
+  return loginView("required");
+}
+
+async function render() {
+  if (nav === "keys") return keysView();
+  return fleetView();
+}
+
+(async function boot() {
+  const r = await api("/v1/auth/me");
+  if (r.status !== 200) return gate(r);
+  me = r.body.operator;
+  if (me.must_rotate) return rotateView();
+  render();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def create_console_router() -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/console", include_in_schema=False)
+    async def console() -> Response:
+        return Response(
+            content=_PAGE,
+            media_type="text/html",
+            headers={
+                "Content-Security-Policy": _CSP,
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    return router
+
+
+__all__ = ["create_console_router"]

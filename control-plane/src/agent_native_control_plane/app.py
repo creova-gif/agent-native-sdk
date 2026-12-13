@@ -27,6 +27,7 @@ from agent_native_control_plane.auth import (
     create_auth_router,
     operator_auth_error,
 )
+from agent_native_control_plane.console import create_console_router
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import create_ingest_router
 from agent_native_control_plane.pull import (
@@ -111,6 +112,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.include_router(create_admin_router())
     app.include_router(create_pull_router())
     app.include_router(create_actuate_router())
+    app.include_router(create_console_router())
     return app
 
 

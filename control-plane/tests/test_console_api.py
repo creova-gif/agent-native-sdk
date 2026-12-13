@@ -1,0 +1,39 @@
+"""Plane console shell — zero-build HTML surface + security headers."""
+
+from __future__ import annotations
+
+
+def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    r = client.get("/console")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/html")
+    body = r.text
+    # the shell carries the login + app boot logic; auth happens client-side
+    assert "ans_session" not in body  # cookie name isn't hardcoded client-side
+    assert "/v1/auth/me" in body
+    assert "/v1/auth/login" in body
+    assert "/v1/keys" in body
+    assert "/v1/clusters" in body
+    assert "/v1/records" in body
+
+
+def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    r = client.get("/console")
+    csp = r.headers["content-security-policy"]
+    assert "default-src 'none'" in csp
+    assert "connect-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-store"
+
+
+def test_console_served_unauthenticated(plane) -> None:  # type: ignore[no-untyped-def]
+    """The shell itself is not gated — the JS boots against /v1/auth/me and
+    renders the login view when no session exists."""
+    client, _ = plane
+    assert client.get("/console").status_code == 200
+    # and the API gate the shell depends on still denies without a session
+    assert client.get("/v1/auth/me").status_code == 401

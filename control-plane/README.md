@@ -8,8 +8,8 @@ control-actuate grants over the SDK `/mcp` reversibility surface.
 
 Landed: ingestion spine (T11b.1, ADR-010) + pull leg (T11b.2, ADR-011)
 + control-actuate (T11b.3, ADR-012) + operator sessions & RBAC
-(T11b.4, ADR-013).
-UI, billing, and packaging follow.
+(T11b.4, ADR-013) + console shell (T11b.5, ADR-014).
+Billing and packaging follow.
 
 ## Run
 
@@ -39,6 +39,16 @@ until `POST /v1/auth/rotate`; five failed logins lock the account for
 15m. Sessions authenticate every read+admin surface alongside
 `X-Admin-Token` (the machine path); privilege changes revoke sessions.
 `POST /v1/auth/logout-all` revokes all but the caller's session.
+
+## Console (ADR-014)
+
+`GET /console` serves the zero-build operator console — a
+self-contained HTML page that drives the session-authed JSON API
+(`default-src 'none'` CSP, no external assets). Covers login +
+session-expired + lockout interstitials, forced rotation, fleet
+grid/org rollup, records drill with `since_seq` paging, and org-key
+mint/list; auditors see read views only. Approvals, egress, and
+billing views land with their backing surfaces.
 
 ## Pull topology (ADR-011)
 

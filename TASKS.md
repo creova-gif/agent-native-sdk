@@ -45,6 +45,7 @@
 - [x] Land pull-topology federation — `pull_clusters` + AES-256-GCM `pull_credentials`, forward-only `since_seq` sync, suspend/resume kill switch (`T11b.2`, `ADR-011`)
 - [x] Land control-actuate — pull-gated per-cluster grants with action allowlists over the SDK `/mcp` reversibility surface; every invoke audited (`T11b.3`, `ADR-012`)
 - [x] Land operator sessions & RBAC — server-side `ans_session` cookie auth (idle 12h / absolute 7d, hashed at rest), single-use bootstrap→Owner, copy-once minted secrets with forced rotation, owner/operator/auditor role gates, login lockout, session revocation on privilege change (`T11b.4`, `ADR-013`)
+- [x] Land the plane console shell — zero-build `GET /console` (strict CSP, session-authed JSON client): login/session-expired/lockout views, forced-rotation gate, fleet grid + org rollup, records drill with `since_seq` paging, org-keys mint/list, role-aware surfaces (`T11b.5`, `ADR-014`)
 
 ## Wave 5: External Design-Partner Validation
 - [ ] Run first external design-partner or open-source release
