@@ -151,6 +151,7 @@ def create_read_router() -> APIRouter:
         request: Request,
         key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
         org_id: str | None = Query(default=None),
+        cluster_id: str | None = Query(default=None),
         since_seq: int = Query(default=0, ge=0),
         limit: int = Query(default=200, ge=1, le=MAX_PAGE_LIMIT),
     ) -> RecordsPage | object:
@@ -168,7 +169,9 @@ def create_read_router() -> APIRouter:
         if guard is not None:
             return guard
         store: PlaneStore = request.app.state.store
-        rows = store.iter_records(org_id=org, since_seq=since_seq, limit=limit)
+        rows = store.iter_records(
+            org_id=org, since_seq=since_seq, limit=limit, cluster_id=cluster_id
+        )
         quarantined = store.count_quarantined(
             org_id=org, quarantine_before=_quarantine_before(request)
         )

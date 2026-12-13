@@ -252,24 +252,45 @@ function mintPanel(orgId) {
 /* ---------- Records drill ---------- */
 async function drill(clusterId) {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
-  let since = 0;
+  // records are org-scoped — resolve which orgs this cluster reports (§4.6)
+  const og = await api("/v1/orgs");
+  if (og.status === 401) return gate(og);
+  if (og.status !== 200) { main.innerHTML = `<p class="err">${esc(errText(og))}</p>`; return; }
+  const mine = og.body.orgs.filter(o => o.clusters.includes(clusterId));
+  if (!mine.length) {
+    main.innerHTML = `<p class="mut">Cluster <span class="mono">${esc(clusterId)}</span> has no org data yet.</p>`;
+    return;
+  }
+  let org = mine[0].org_id;
   const back = el(`<p><button class="act" id="bk">&larr; Fleet</button>
     <button class="act" id="more" style="margin-left:.5rem">Load more</button></p>`);
+  const head = el(`<h2>Records — <span class="mono">${esc(clusterId)}</span></h2>`);
+  const selWrap = el("<p></p>");
+  if (mine.length > 1) {
+    const sel = el(`<label>Org <select id="osel">${
+      mine.map(o => `<option value="${esc(o.org_id)}">${esc(o.org_id)}</option>`).join("")
+    }</select></label>`);
+    sel.querySelector("#osel").addEventListener("change", (e) => {
+      org = e.target.value; since = 0; tbl.querySelector("tbody").innerHTML = ""; load();
+    });
+    selWrap.appendChild(sel);
+  }
+  let since = 0;
   const tbl = el(`<table><thead><tr><th>seq</th><th>org</th><th>kind</th><th>state</th>
     <th>idempotency_key</th></tr></thead><tbody></tbody></table>`);
-  const head = el(`<h2>Records — <span class="mono">${esc(clusterId)}</span></h2>`);
   const status = el("<p class='mut'></p>");
   back.querySelector("#bk").addEventListener("click", () => { nav = "fleet"; render(); });
   back.querySelector("#more").addEventListener("click", load);
   main.innerHTML = ""; main.appendChild(back); main.appendChild(head);
-  main.appendChild(tbl); main.appendChild(status);
+  main.appendChild(selWrap); main.appendChild(tbl); main.appendChild(status);
   async function load() {
-    const r = await api("/v1/records?limit=50&since_seq=" + since);
+    const r = await api("/v1/records?org_id=" + encodeURIComponent(org)
+      + "&cluster_id=" + encodeURIComponent(clusterId)
+      + "&limit=50&since_seq=" + since);
     if (r.status === 401) return gate(r);
     if (r.status !== 200) { status.innerHTML = `<span class="err">${esc(errText(r))}</span>`; return; }
-    const rows = r.body.records.filter(x => x.cluster_id === clusterId);
     const tb = tbl.querySelector("tbody");
-    for (const x of rows) tb.appendChild(el(`<tr><td>${x.record_seq ?? ""}</td>
+    for (const x of r.body.records) tb.appendChild(el(`<tr><td>${x.record_seq ?? ""}</td>
       <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
       <td>${esc(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
     since = r.body.next_since_seq || since;

@@ -207,7 +207,8 @@ class PlaneStore(Protocol):
     def list_orgs(self, *, org_id: str | None = None) -> list[OrgRow]: ...
 
     def iter_records(
-        self, *, org_id: str, since_seq: int, limit: int
+        self, *, org_id: str, since_seq: int, limit: int,
+        cluster_id: str | None = None,
     ) -> list[EventRow]: ...
 
     def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int: ...
@@ -793,20 +794,24 @@ class SQLitePlaneStore:
         return result
 
     def iter_records(
-        self, *, org_id: str, since_seq: int, limit: int
+        self, *, org_id: str, since_seq: int, limit: int,
+        cluster_id: str | None = None,
     ) -> list[EventRow]:
-        rows = self._require().execute(
-            """
+        sql = """
             SELECT event_uuid, kind, state, org_id, cluster_id,
                 cluster_instance_id, idempotency_key, record_seq,
                 occurred_at, payload_json
             FROM ingest_events
             WHERE org_id = ? AND state = 'COMMIT_CONFIRMED'
                 AND record_seq IS NOT NULL AND record_seq > ?
-            ORDER BY record_seq LIMIT ?
-            """,
-            (org_id, since_seq, limit),
-        ).fetchall()
+            """
+        params: list[object] = [org_id, since_seq]
+        if cluster_id is not None:
+            sql += " AND cluster_id = ?"
+            params.append(cluster_id)
+        sql += " ORDER BY record_seq LIMIT ?"
+        params.append(limit)
+        rows = self._require().execute(sql, params).fetchall()
         return [_event_row(dict(r)) for r in rows]
 
     def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int:
@@ -1618,21 +1623,25 @@ class PostgresPlaneStore:
         return result
 
     def iter_records(
-        self, *, org_id: str, since_seq: int, limit: int
+        self, *, org_id: str, since_seq: int, limit: int,
+        cluster_id: str | None = None,
     ) -> list[EventRow]:
-        with self._conn().cursor() as cur:
-            cur.execute(
-                """
+        sql = """
                 SELECT event_uuid, kind, state, org_id, cluster_id,
                     cluster_instance_id, idempotency_key, record_seq,
                     occurred_at, payload_json
                 FROM ingest_events
                 WHERE org_id = %s AND state = 'COMMIT_CONFIRMED'
                     AND record_seq IS NOT NULL AND record_seq > %s
-                ORDER BY record_seq LIMIT %s
-                """,
-                (org_id, since_seq, limit),
-            )
+                """
+        params: list[object] = [org_id, since_seq]
+        if cluster_id is not None:
+            sql += " AND cluster_id = %s"
+            params.append(cluster_id)
+        sql += " ORDER BY record_seq LIMIT %s"
+        params.append(limit)
+        with self._conn().cursor() as cur:
+            cur.execute(sql, params)
             rows = cur.fetchall()
         return [_event_row(r) for r in rows]
 

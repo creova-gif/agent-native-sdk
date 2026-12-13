@@ -94,6 +94,22 @@ def test_gap_markers_counted(plane) -> None:  # type: ignore[no-untyped-def]
     assert page["gap_markers"] == 1
 
 
+def test_records_cluster_filter(plane) -> None:  # type: ignore[no-untyped-def]
+    """?cluster_id= narrows records server-side — the console's cluster
+    drill can't page correctly over a mixed-cluster stream otherwise."""
+    client, _ = plane
+    secret = mint_key(client)
+    _seed(client, secret, 3, cluster_id="prod-1", tag="a")
+    _seed(client, secret, 3, cluster_id="prod-2", tag="b")
+    page = client.get(
+        "/v1/records", params={"cluster_id": "prod-2"}, headers=auth(secret)
+    ).json()
+    assert len(page["records"]) == 3
+    assert all(r["cluster_id"] == "prod-2" for r in page["records"])
+    unfiltered = client.get("/v1/records", headers=auth(secret)).json()
+    assert len(unfiltered["records"]) == 6
+
+
 def test_read_requires_key(plane) -> None:  # type: ignore[no-untyped-def]
     client, _ = plane
     assert client.get("/v1/records").status_code == 401
