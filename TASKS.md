@@ -44,8 +44,8 @@
 - [x] Land the ingestion spine — `POST /v1/ingest/events` with `event_uuid` dedupe, forward-only PENDING→terminal transitions, copy-once org keys, `operator_audit` (`T11b.1`, `ADR-010`)
 - [x] Land pull-topology federation — `pull_clusters` + AES-256-GCM `pull_credentials`, forward-only `since_seq` sync, suspend/resume kill switch (`T11b.2`, `ADR-011`)
 - [x] Land control-actuate — pull-gated per-cluster grants with action allowlists over the SDK `/mcp` reversibility surface; every invoke audited (`T11b.3`, `ADR-012`)
-- [x] Land operator sessions & RBAC — server-side `ans_session` cookie auth (idle 12h / absolute 7d, hashed at rest), single-use bootstrap→Owner, copy-once minted secrets with forced rotation, owner/operator/auditor role gates, login lockout, session revocation on privilege change (`T11b.4`, `ADR-013`)
-- [x] Land the plane console shell — zero-build `GET /console` (strict CSP, session-authed JSON client): login/session-expired/lockout views, forced-rotation gate, fleet grid + org rollup, records drill with `since_seq` paging, org-keys mint/list, role-aware surfaces (`T11b.5`, `ADR-014`)
+- [x] Land operator sessions & RBAC — server-side `ans_session` cookie auth (idle 12h / absolute 7d, hashed at rest), single-use bootstrap→Owner, copy-once minted secrets with forced rotation, owner/operator/auditor role gates, login lockout, session revocation on privilege change, idle/absolute/sliding-window expiry tests (`T11b.4`, `ADR-013`)
+- [x] Land the plane console shell — zero-build `GET /console` (strict CSP, session-authed JSON client): login/session-expired/lockout views, forced-rotation gate, fleet grid + org rollup, records drill with `since_seq` paging, org-keys mint/list, pull-topology view with suspend/resume, role-aware surfaces (`T11b.5`, `ADR-014`)
 - [x] Ship the self-host plane image — `control-plane/Dockerfile` (repo-root context, SDK+plane wheels, non-root UID 10001, `/data` volume, `/v1/health` check, `psycopg` for `PLANE_DSN`) (`T11b.5`)
 
 ## Wave 5: External Design-Partner Validation

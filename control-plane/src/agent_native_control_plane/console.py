@@ -108,16 +108,19 @@ function shell(inner) {
     <strong>Control Plane</strong>
     <button data-v="fleet" aria-current="page">Fleet</button>
     <button data-v="keys">Org Keys</button>
+    <button data-v="pull">Pull Topology</button>
     <span class="sp"></span>
     <span class="badge" id="role-badge"></span>
     <button data-v="logout">Log out</button></nav>`);
   const keysBtn = n.querySelector('[data-v="keys"]');
-  if (me && me.role === "auditor") keysBtn.hidden = true;
+  const pullBtn = n.querySelector('[data-v="pull"]');
+  if (me && me.role === "auditor") { keysBtn.hidden = true; pullBtn.hidden = true; }
   n.querySelector('[data-v="logout"]').addEventListener("click", async () => {
     await api("/v1/auth/logout", { method: "POST" }); location.reload();
   });
   n.querySelector('[data-v="fleet"]').addEventListener("click", () => { nav = "fleet"; render(); });
   keysBtn.addEventListener("click", () => { nav = "keys"; render(); });
+  pullBtn.addEventListener("click", () => { nav = "pull"; render(); });
   n.querySelector("#role-badge").textContent = me ? me.email + " · " + me.role : "";
   app.appendChild(n);
   const main = el(`<main id="view"></main>`);
@@ -318,6 +321,48 @@ async function keysView() {
   main.innerHTML = ""; main.appendChild(wrap);
 }
 
+/* ---------- Pull topology ---------- */
+async function pullView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const r = await api("/v1/pull/clusters");
+  if (r.status === 401) return gate(r);
+  if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
+  const wrap = el("<div><h2>Pull clusters</h2></div>");
+  const pcs = r.body.pull_clusters || [];
+  if (!pcs.length) {
+    wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters
+      registered. Pull mode is for clusters that can't reach the plane — register
+      one via <span class="mono">POST /v1/pull/clusters</span> and the plane polls
+      its egress feed.</p></section>`));
+  } else {
+    const tbl = el(`<table><thead><tr><th>cluster_id</th><th>org</th><th>endpoint</th>
+      <th>status</th><th>since_seq</th><th>last poll</th><th>last error</th><th></th>
+      </tr></thead><tbody></tbody></table>`);
+    const tb = tbl.querySelector("tbody");
+    for (const p of pcs) {
+      const row = el(`<tr><td class="mono">${esc(p.cluster_id)}</td>
+        <td class="mono">${esc(p.org_id)}</td><td class="mono">${esc(p.endpoint_url)}</td>
+        <td>${esc(p.status)}</td><td>${p.since_seq}</td>
+        <td class="mut">${esc(p.last_polled_at || "never")}</td>
+        <td class="${p.last_error ? "err" : "mut"}">${esc(p.last_error || "—")}</td>
+        <td></td></tr>`);
+      const cell = row.querySelector("td:last-child");
+      const b = el(`<button>${p.status === "paused" ? "Resume" : "Suspend"}</button>`);
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        const res = await api(`/v1/pull/clusters/${encodeURIComponent(p.cluster_id)}/${p.status === "paused" ? "resume" : "suspend"}`,
+          { method: "POST" });
+        if (res.status !== 200) { cell.innerHTML = `<span class="err">${esc(errText(res))}</span>`; return; }
+        pullView();
+      });
+      cell.appendChild(b);
+      tb.appendChild(row);
+    }
+    wrap.appendChild(tbl);
+  }
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
 /* ---------- Boot / gates ---------- */
 function gate(res) {
   const code = (res.body || {}).error_code;
@@ -327,6 +372,7 @@ function gate(res) {
 
 async function render() {
   if (nav === "keys") return keysView();
+  if (nav === "pull") return pullView();
   return fleetView();
 }
 

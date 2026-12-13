@@ -8,6 +8,8 @@ revocation on privilege change.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -321,3 +323,65 @@ def test_auth_mutations_write_audit(owner_client) -> None:  # type: ignore[no-un
     store = owner_client.app.state.store  # type: ignore[attr-defined]
     actions = [row["action"] for row in store.audit_log(org_id=None, limit=50)]
     assert "operator.mint" in actions or "operator.disable" in actions
+
+
+# --- session expiry (idle 12h / absolute 7d, spec §3) -------------------------
+
+
+def _backdate_session(store: object, **fields: str) -> None:  # type: ignore[type-arg]
+    """Move the most recent session's clock fields back — the honest way to
+    exercise expiry without sleeping."""
+    conn = store._require()  # type: ignore[attr-defined]
+    sets = ", ".join(f"{k} = ?" for k in fields)
+    conn.execute(
+        f"UPDATE sessions SET {sets} WHERE rowid = "
+        "(SELECT max(rowid) FROM sessions)",
+        tuple(fields.values()),
+    )
+    conn.commit()
+
+
+def _session_field(store: object, field: str) -> str:  # type: ignore[type-arg]
+    conn = store._require()  # type: ignore[attr-defined]
+    row = conn.execute(
+        f"SELECT {field} FROM sessions ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    return str(row[field])
+
+
+def test_idle_expiry_rejects_session(plane) -> None:  # type: ignore[no-untyped-def]
+    client, store = plane
+    secret = bootstrap_owner(client)
+    secret = rotate(client, secret)
+    login(client, "owner@ex.com", secret)
+    assert client.get("/v1/auth/me").status_code == 200
+    stale = (datetime.now(UTC) - timedelta(hours=13)).isoformat()
+    _backdate_session(store, last_active_at=stale)
+    r = client.get("/v1/auth/me")
+    assert r.status_code == 401
+    assert r.json()["error_code"] == "SESSION_EXPIRED"
+
+
+def test_absolute_expiry_rejects_session(plane) -> None:  # type: ignore[no-untyped-def]
+    client, store = plane
+    secret = bootstrap_owner(client)
+    secret = rotate(client, secret)
+    login(client, "owner@ex.com", secret)
+    past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    _backdate_session(store, expires_at=past)
+    r = client.get("/v1/auth/me")
+    assert r.status_code == 401
+    assert r.json()["error_code"] == "SESSION_EXPIRED"
+
+
+def test_activity_slides_idle_window(plane) -> None:  # type: ignore[no-untyped-def]
+    client, store = plane
+    secret = bootstrap_owner(client)
+    secret = rotate(client, secret)
+    login(client, "owner@ex.com", secret)
+    stale = (datetime.now(UTC) - timedelta(hours=11)).isoformat()
+    _backdate_session(store, last_active_at=stale)
+    # within the idle window: the request succeeds and refreshes last_active_at
+    assert client.get("/v1/auth/me").status_code == 200
+    touched = datetime.fromisoformat(_session_field(store, "last_active_at"))
+    assert datetime.now(UTC) - touched < timedelta(minutes=1)
