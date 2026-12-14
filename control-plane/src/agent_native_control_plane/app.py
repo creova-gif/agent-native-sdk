@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
 
 from agent_native_control_plane.actuate import Actuator, create_actuate_router
 from agent_native_control_plane.admin import create_admin_router
@@ -99,8 +100,22 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
         return await call_next(request)
 
     @app.get("/v1/health")
-    async def health() -> dict[str, object]:
-        return {"status": "ok", "store": type(plane_store).__name__}
+    async def health() -> Response:
+        store_name = type(plane_store).__name__
+        try:
+            plane_store.list_pull_clusters()  # cheap store liveness probe
+        except Exception as exc:  # store down — the healthcheck must say so
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "degraded",
+                    "store": store_name,
+                    "error": f"{type(exc).__name__}",
+                },
+            )
+        return JSONResponse(
+            status_code=200, content={"status": "ok", "store": store_name}
+        )
 
     app.add_exception_handler(AdminAuthRequired, admin_auth_error)  # type: ignore[arg-type]
     for exc in (OperatorAuthRequired, SessionExpired, InsufficientRole, RotationRequired):

@@ -37,3 +37,23 @@ def test_console_served_unauthenticated(plane) -> None:  # type: ignore[no-untyp
     assert client.get("/console").status_code == 200
     # and the API gate the shell depends on still denies without a session
     assert client.get("/v1/auth/me").status_code == 401
+
+
+def test_health_ok(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    r = client.get("/v1/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+    assert r.json()["store"] == "SQLitePlaneStore"
+
+
+def test_health_degraded_on_store_failure(plane) -> None:  # type: ignore[no-untyped-def]
+    client, store = plane
+
+    def _boom(**kwargs):  # type: ignore[no-untyped-def]
+        raise ConnectionError("db gone")
+
+    store.list_pull_clusters = _boom  # type: ignore[method-assign]
+    r = client.get("/v1/health")
+    assert r.status_code == 503
+    assert r.json()["status"] == "degraded"
