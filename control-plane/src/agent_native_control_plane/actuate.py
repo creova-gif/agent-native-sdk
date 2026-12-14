@@ -261,6 +261,18 @@ def _status_impl(
 def create_actuate_router() -> APIRouter:
     router = APIRouter()
 
+    @router.get("/v1/actuate/actions")
+    async def list_actions(
+        request: Request,
+        _actor: Annotated[str, Depends(require_admin)],
+    ) -> object:
+        return {
+            "actions": [
+                {"action": a, "method": m, "read_only": m == "GET"}
+                for a, (m, _p) in sorted(ACTUATE_ACTIONS.items())
+            ]
+        }
+
     @router.post("/v1/actuate/clusters/{cluster_id}/grants")
     async def grant(
         request: Request,

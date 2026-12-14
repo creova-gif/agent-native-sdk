@@ -314,3 +314,22 @@ def test_invoke_on_unregistered_cluster(
     )
     assert r.status_code in (409, 502)
     assert r.json()["error_code"] == "ACTUATE_UPSTREAM_ERROR"
+
+
+def test_actions_endpoint_lists_contract(plane: Any) -> None:
+    client, _ = plane
+    r = client.get("/v1/actuate/actions", headers={"X-Admin-Token": BOOTSTRAP})
+    assert r.status_code == 200
+    actions = {a["action"]: a for a in r.json()["actions"]}
+    assert set(actions) == {
+        "rollback.preview", "rollback.record",
+        "rollback.transaction.preview", "rollback.transaction",
+        "rollback.all",
+    }
+    assert actions["rollback.preview"]["read_only"] is True
+    assert actions["rollback.all"]["read_only"] is False
+
+
+def test_actions_endpoint_requires_auth(plane: Any) -> None:
+    client, _ = plane
+    assert client.get("/v1/actuate/actions").status_code == 401

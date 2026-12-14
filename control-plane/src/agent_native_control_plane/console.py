@@ -110,6 +110,7 @@ function shell(inner) {
     <button data-v="keys">Org Keys</button>
     <button data-v="pull">Pull Topology</button>
     <button data-v="audit">Audit</button>
+    <button data-v="actuate">Actuate</button>
     <button data-v="team">Team</button>
     <span class="sp"></span>
     <span class="badge" id="role-badge"></span>
@@ -117,7 +118,8 @@ function shell(inner) {
   const keysBtn = n.querySelector('[data-v="keys"]');
   const pullBtn = n.querySelector('[data-v="pull"]');
   const teamBtn = n.querySelector('[data-v="team"]');
-  if (me && me.role === "auditor") { keysBtn.hidden = true; pullBtn.hidden = true; }
+  const actBtn = n.querySelector('[data-v="actuate"]');
+  if (me && me.role === "auditor") { keysBtn.hidden = true; pullBtn.hidden = true; actBtn.hidden = true; }
   if (me && me.role !== "owner") teamBtn.hidden = true;
   n.querySelector('[data-v="logout"]').addEventListener("click", async () => {
     await api("/v1/auth/logout", { method: "POST" }); location.reload();
@@ -127,6 +129,7 @@ function shell(inner) {
   pullBtn.addEventListener("click", () => { nav = "pull"; render(); });
   n.querySelector('[data-v="audit"]').addEventListener("click", () => { nav = "audit"; render(); });
   teamBtn.addEventListener("click", () => { nav = "team"; render(); });
+  n.querySelector('[data-v="actuate"]').addEventListener("click", () => { nav = "actuate"; render(); });
   n.querySelector("#role-badge").textContent = me ? me.email + " · " + me.role : "";
   app.appendChild(n);
   const main = el(`<main id="view"></main>`);
@@ -456,6 +459,113 @@ async function teamView() {
   main.innerHTML = ""; main.appendChild(wrap);
 }
 
+/* ---------- Actuate ---------- */
+async function actuateView(clusterId) {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const [pc, ac] = await Promise.all([
+    api("/v1/pull/clusters"), api("/v1/actuate/actions")]);
+  if (pc.status === 401) return gate(pc);
+  if (pc.status !== 200 || ac.status !== 200) {
+    main.innerHTML = `<p class="err" role="alert">${esc(errText(pc.status !== 200 ? pc : ac))}</p>`; return;
+  }
+  const clusters = pc.body.pull_clusters || [];
+  const actions = (ac.body.actions || []).map(a => a.action);
+  const wrap = el("<div><h2>Actuate grants</h2></div>");
+  if (!clusters.length) {
+    wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters —
+      actuate needs a reachable customer endpoint. Register one under
+      <strong>Pull Topology</strong> first.</p></section>`));
+    main.innerHTML = ""; main.appendChild(wrap); return;
+  }
+  const sel = el(`<select aria-label="Cluster">${clusters.map(c =>
+    `<option value="${esc(c.cluster_id)}">${esc(c.cluster_id)} (${esc(c.org_id)})</option>`).join("")}</select>`);
+  wrap.appendChild(sel);
+  const body = el("<div></div>"); wrap.appendChild(body);
+  sel.addEventListener("change", () => actuateView(sel.value));
+  if (clusterId) sel.value = clusterId;
+
+  async function grantTable() {
+    const r = await api(`/v1/actuate/clusters/${encodeURIComponent(sel.value)}/grants`);
+    if (r.status !== 200) { body.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+    body.innerHTML = "";
+    const gs = r.body.grants || [];
+    const tbl = el(`<table><thead><tr><th>grant</th><th>actions</th><th>status</th>
+      <th>created</th><th></th></tr></thead><tbody></tbody></table>`);
+    const tb = tbl.querySelector("tbody");
+    for (const g of gs) {
+      const row = el(`<tr><td class="mono">${esc(g.grant_id)}</td>
+        <td class="mono">${esc((g.allowed_actions || []).join(", "))}</td>
+        <td>${esc(g.status)}${g.revoked_at ? " <span class='mut'>@ " + esc(g.revoked_at) + "</span>" : ""}</td>
+        <td class="mut">${esc(g.created_at)}</td><td></td></tr>`);
+      const cell = row.querySelector("td:last-child");
+      if (g.status === "active" || g.status === "suspended") {
+        const t = el(`<button>${g.status === "suspended" ? "Resume" : "Suspend"}</button>`);
+        t.addEventListener("click", async () => {
+          t.disabled = true;
+          const res = await api(`/v1/actuate/grants/${encodeURIComponent(g.grant_id)}/${g.status === "suspended" ? "resume" : "suspend"}`,
+            { method: "POST" });
+          if (res.status !== 200) { cell.innerHTML = `<span class="err">${esc(errText(res))}</span>`; return; }
+          actuateView(sel.value);
+        });
+        cell.appendChild(t);
+        const rv = el(`<button>Revoke</button>`);
+        rv.addEventListener("click", async () => {
+          rv.disabled = true;
+          const res = await api(`/v1/actuate/grants/${encodeURIComponent(g.grant_id)}`,
+            { method: "DELETE" });
+          if (res.status !== 200) { cell.innerHTML = `<span class="err">${esc(errText(res))}</span>`; return; }
+          actuateView(sel.value);
+        });
+        cell.appendChild(rv);
+      }
+      tb.appendChild(row);
+    }
+    body.appendChild(tbl);
+
+    const mint = el(`<section class="card" style="cursor:default" aria-label="New grant">
+      <h2>New grant</h2>
+      <p class="mut">Encrypts the customer API key against the pull KEK;
+      <span class="mono">rollback.all</span> is off the default allowlist.</p>
+      <label>Customer API key <input id="ag-secret" type="password" autocomplete="off"></label>
+      <fieldset><legend>Allowed actions</legend><div id="ag-acts"></div></fieldset>
+      <button id="ag-go">Create grant</button><div id="ag-out"></div></section>`);
+    const acts = mint.querySelector("#ag-acts");
+    for (const a of actions) {
+      acts.appendChild(el(`<label class="mono"><input type="checkbox" value="${esc(a)}"
+        ${a === "rollback.all" ? "" : "checked"}> ${esc(a)}</label>`));
+    }
+    mint.querySelector("#ag-go").addEventListener("click", async () => {
+      const out = mint.querySelector("#ag-out");
+      const secret = mint.querySelector("#ag-secret").value;
+      const allowed = [...acts.querySelectorAll("input:checked")].map(i => i.value);
+      if (!secret || !allowed.length) { out.innerHTML = "<p class='err'>secret + at least one action required</p>"; return; }
+      const res = await api(`/v1/actuate/clusters/${encodeURIComponent(sel.value)}/grants`,
+        { method: "POST", body: JSON.stringify({ secret, allowed_actions: allowed }) });
+      if (res.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(res))}</p>`; return; }
+      out.innerHTML = `<p class="mut">Grant <span class="mono">${esc(res.body.grant.grant_id)}</span> active.</p>`;
+      grantTable();
+    });
+    body.appendChild(mint);
+
+    const inv = el(`<section class="card" style="cursor:default" aria-label="Invoke">
+      <h2>Invoke</h2>
+      <label>Action <select id="ai-action">${actions.map(a => `<option>${esc(a)}</option>`).join("")}</select></label>
+      <label>Target <input id="ai-target" placeholder="record or transaction id"></label>
+      <button id="ai-go">Invoke</button><div id="ai-out"></div></section>`);
+    inv.querySelector("#ai-go").addEventListener("click", async () => {
+      const out = inv.querySelector("#ai-out");
+      const action = inv.querySelector("#ai-action").value;
+      const target = inv.querySelector("#ai-target").value.trim() || null;
+      const res = await api(`/v1/actuate/clusters/${encodeURIComponent(sel.value)}/invoke`,
+        { method: "POST", body: JSON.stringify({ action, target }) });
+      out.innerHTML = `<pre class="mono">${esc(JSON.stringify(res.body, null, 2))}</pre>`;
+    });
+    body.appendChild(inv);
+  }
+  await grantTable();
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
 /* ---------- Boot / gates ---------- */
 function gate(res) {
   const code = (res.body || {}).error_code;
@@ -468,6 +578,7 @@ async function render() {
   if (nav === "pull") return pullView();
   if (nav === "audit") return auditView();
   if (nav === "team") return teamView();
+  if (nav === "actuate") return actuateView();
   return fleetView();
 }
 
