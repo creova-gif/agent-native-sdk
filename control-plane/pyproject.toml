@@ -42,6 +42,8 @@ ignore = ["E501"]
 # the auth router holds the whole D36 session surface — its complexity is
 # endpoint count, not branching depth
 "src/agent_native_control_plane/auth.py" = ["C901"]
+# same story for the read router — one handler per read surface
+"src/agent_native_control_plane/read.py" = ["C901"]
 
 [tool.mypy]
 python_version = "3.12"

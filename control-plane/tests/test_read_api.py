@@ -115,3 +115,26 @@ def test_read_requires_key(plane) -> None:  # type: ignore[no-untyped-def]
     assert client.get("/v1/records").status_code == 401
     assert client.get("/v1/clusters").status_code == 401
     assert client.get("/v1/orgs").status_code == 401
+
+
+def test_audit_endpoint_lists_mutations(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client, org_id="org-a")
+    r = client.get("/v1/audit", headers=auth(secret))
+    assert r.status_code == 200
+    actions = [a["action"] for a in r.json()["audit"]]
+    assert "key.mint" in actions
+    assert all(a["org_id"] in ("org-a", None) for a in r.json()["audit"])
+
+
+def test_audit_org_scope_enforced(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sb = mint_key(client, org_id="org-b")
+    r = client.get("/v1/audit?org_id=org-a", headers=auth(sb))
+    assert r.status_code == 403
+
+
+def test_audit_requires_auth(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    r = client.get("/v1/audit")
+    assert r.status_code == 401

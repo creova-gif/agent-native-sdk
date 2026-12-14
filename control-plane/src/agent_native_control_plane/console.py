@@ -109,18 +109,24 @@ function shell(inner) {
     <button data-v="fleet" aria-current="page">Fleet</button>
     <button data-v="keys">Org Keys</button>
     <button data-v="pull">Pull Topology</button>
+    <button data-v="audit">Audit</button>
+    <button data-v="team">Team</button>
     <span class="sp"></span>
     <span class="badge" id="role-badge"></span>
     <button data-v="logout">Log out</button></nav>`);
   const keysBtn = n.querySelector('[data-v="keys"]');
   const pullBtn = n.querySelector('[data-v="pull"]');
+  const teamBtn = n.querySelector('[data-v="team"]');
   if (me && me.role === "auditor") { keysBtn.hidden = true; pullBtn.hidden = true; }
+  if (me && me.role !== "owner") teamBtn.hidden = true;
   n.querySelector('[data-v="logout"]').addEventListener("click", async () => {
     await api("/v1/auth/logout", { method: "POST" }); location.reload();
   });
   n.querySelector('[data-v="fleet"]').addEventListener("click", () => { nav = "fleet"; render(); });
   keysBtn.addEventListener("click", () => { nav = "keys"; render(); });
   pullBtn.addEventListener("click", () => { nav = "pull"; render(); });
+  n.querySelector('[data-v="audit"]').addEventListener("click", () => { nav = "audit"; render(); });
+  teamBtn.addEventListener("click", () => { nav = "team"; render(); });
   n.querySelector("#role-badge").textContent = me ? me.email + " · " + me.role : "";
   app.appendChild(n);
   const main = el(`<main id="view"></main>`);
@@ -363,6 +369,93 @@ async function pullView() {
   main.innerHTML = ""; main.appendChild(wrap);
 }
 
+/* ---------- Audit ---------- */
+async function auditView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const r = await api("/v1/audit");
+  if (r.status === 401) return gate(r);
+  if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
+  const wrap = el("<div><h2>Operator audit</h2></div>");
+  const rows = r.body.audit || [];
+  if (!rows.length) {
+    wrap.appendChild(el("<p class='mut'>No audit entries yet.</p>"));
+  } else {
+    wrap.appendChild(el(`<table><thead><tr><th>seq</th><th>occurred_at</th>
+      <th>actor</th><th>action</th><th>target</th><th>org</th><th>detail</th>
+      </tr></thead><tbody>${
+      rows.map(a => `<tr><td>${a.seq}</td><td class="mut">${esc(a.occurred_at)}</td>
+        <td class="mono">${esc(a.actor)}</td><td class="mono">${esc(a.action)}</td>
+        <td class="mono">${esc(a.target)}</td><td class="mono">${esc(a.org_id || "—")}</td>
+        <td class="mono mut">${esc(a.detail_json || "")}</td></tr>`).join("")
+      }</tbody></table>`));
+  }
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
+/* ---------- Team (owner only) ---------- */
+async function teamView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const r = await api("/v1/auth/users");
+  if (r.status === 401) return gate(r);
+  if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
+  const wrap = el("<div><h2>Operators</h2></div>");
+  const tbl = el(`<table><thead><tr><th>email</th><th>role</th><th>state</th>
+    <th>created</th><th>actions</th></tr></thead><tbody></tbody></table>`);
+  const tb = tbl.querySelector("tbody");
+  for (const o of r.body.operators || []) {
+    const row = el(`<tr><td class="mono">${esc(o.email)}</td>
+      <td>${esc(o.role)}</td>
+      <td>${o.disabled_at ? "<span class='err'>disabled</span>" : (o.must_rotate ? "<span class='mut'>pending rotation</span>" : "active")}</td>
+      <td class="mut">${esc(o.created_at)}</td><td></td></tr>`);
+    const cell = row.querySelector("td:last-child");
+    if (o.operator_id !== me.operator_id) {
+      const togg = el(`<button>${o.disabled_at ? "Enable" : "Disable"}</button>`);
+      togg.addEventListener("click", async () => {
+        togg.disabled = true;
+        const res = await api(`/v1/auth/users/${encodeURIComponent(o.operator_id)}/${o.disabled_at ? "enable" : "disable"}`,
+          { method: "POST" });
+        if (res.status !== 200) { cell.innerHTML = `<span class="err">${esc(errText(res))}</span>`; return; }
+        teamView();
+      });
+      cell.appendChild(togg);
+      const sel = el(`<select aria-label="Set role"><option value="">role&hellip;</option>
+        ${["owner","operator","auditor"].filter(x => x !== o.role).map(x => `<option value="${x}">${x}</option>`).join("")}</select>`);
+      sel.addEventListener("change", async () => {
+        if (!sel.value) return;
+        const res = await api(`/v1/auth/users/${encodeURIComponent(o.operator_id)}/role`,
+          { method: "POST", body: JSON.stringify({ role: sel.value }) });
+        if (res.status !== 200) { cell.innerHTML = `<span class="err">${esc(errText(res))}</span>`; return; }
+        teamView();
+      });
+      cell.appendChild(sel);
+    } else {
+      cell.appendChild(el(`<span class="mut">(you)</span>`));
+    }
+    tb.appendChild(row);
+  }
+  wrap.appendChild(tbl);
+  const mint = el(`<section class="card" style="cursor:default" aria-label="Mint operator">
+    <h2>Mint operator credential</h2>
+    <p class="mut">Copy-once — the invitee must rotate on first login.</p>
+    <label>Email <input id="tm-email" type="email" required></label>
+    <label>Role <select id="tm-role"><option>operator</option><option>auditor</option><option>owner</option></select></label>
+    <button id="tm-go">Mint</button><div id="tm-out"></div></section>`);
+  mint.querySelector("#tm-go").addEventListener("click", async () => {
+    const out = mint.querySelector("#tm-out");
+    const email = mint.querySelector("#tm-email").value.trim();
+    const role = mint.querySelector("#tm-role").value;
+    if (!email) { out.innerHTML = "<p class='err'>email required</p>"; return; }
+    const res = await api("/v1/auth/users", { method: "POST",
+      body: JSON.stringify({ email, role }) });
+    if (res.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(res))}</p>`; return; }
+    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once — this secret cannot be retrieved again.</strong></p>
+      <p class="mono">${esc(res.body.secret)}</p></div>`;
+    tb.innerHTML = ""; teamView();
+  });
+  wrap.appendChild(mint);
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
 /* ---------- Boot / gates ---------- */
 function gate(res) {
   const code = (res.body || {}).error_code;
@@ -373,6 +466,8 @@ function gate(res) {
 async function render() {
   if (nav === "keys") return keysView();
   if (nav === "pull") return pullView();
+  if (nav === "audit") return auditView();
+  if (nav === "team") return teamView();
   return fleetView();
 }
 

@@ -198,6 +198,22 @@ def create_read_router() -> APIRouter:
             gap_markers=gaps,
         )
 
+    @router.get("/v1/audit")
+    async def list_audit(
+        request: Request,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+        org_id: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=MAX_PAGE_LIMIT),
+    ) -> dict[str, list[dict[str, object]]] | object:
+        if key is None:
+            return _unauthorized(request)
+        org = _read_org(key, org_id)
+        guard = _org_guard(key, org) if org is not None else None
+        if guard is not None:
+            return guard
+        store: PlaneStore = request.app.state.store
+        return {"audit": store.audit_log(org_id=org, limit=limit)}
+
     return router
 
 
