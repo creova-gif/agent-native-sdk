@@ -200,8 +200,13 @@ moats:
       lockout (5 fails / 15m), session revocation on privilege change,
       authenticated-actor audit attribution on key mint/revoke.
       Console shell landed 2026-12 (T11b.5, ADR-014) — zero-build
-      GET /console driving the session-authed JSON API; fleet grid,
-      records drill, org-key mint, rotation gate, role-aware views.
+      GET /console driving the session-authed JSON API with every
+      exposed surface — fleet grid + records drill (server-side
+      org/cluster filters), org keys, pull topology, actuate grants
+      + invoke, operator audit trail (new GET /v1/audit), quarantined
+      events (new GET /v1/quarantine), owner-only team management.
+      Self-host packaging landed (control-plane/Dockerfile +
+      docker-compose.yml) and the control-plane suite is CI-gated.
     evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
       tests/test_egress_t8.py, tests/test_audit_eval.py,
       src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
@@ -213,10 +218,11 @@ moats:
       docs/adr/014-console-shell-zero-build.md]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: T11b.5 continues — approvals/egress/billing views
-      need backing surfaces, dual-track billing, self-host
-      packaging; governance-history compounding begins when tenant orgs
-      keep data in the plane
+    next_milestone: T11b complete — remaining items need external
+      input; approvals view needs an approval-event wire kind added
+      to agent-sdk-egress (contract decision), billing needs a
+      provider decision, OIDC needs an external IdP, Docker image
+      build needs a running daemon to verify
 
   - id: MOAT-D1
     name: Open reversibility contract + zero-dep self-host posture
