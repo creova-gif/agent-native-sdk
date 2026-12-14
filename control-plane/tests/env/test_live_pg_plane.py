@@ -31,6 +31,7 @@ BOOTSTRAP = "live-bootstrap"
 _SCHEMA_TABLES = (
     "ingest_events", "org_keys", "operator_audit",
     "pull_credentials", "pull_clusters", "actuate_grants",
+    "operators", "sessions",
 )
 
 
@@ -246,3 +247,69 @@ def test_pg_actuate_grants(live_plane: Any) -> None:
 
     actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
     assert "actuate.grant" in actions and "actuate.revoked" in actions
+
+
+@requires_live
+def test_pg_operator_sessions(live_plane: Any) -> None:
+    """Session lifecycle on the real PG backend — bootstrap single-use,
+    login, rotate gate, and disable-kill."""
+    client, store = live_plane
+
+    # bootstrap → owner + session; second call refused
+    r = client.post(
+        "/v1/auth/bootstrap",
+        json={"email": "pg-owner@acme.dev"},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    secret = r.json()["secret"]
+    assert client.post(
+        "/v1/auth/bootstrap",
+        json={"email": "pg-second@acme.dev"},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).status_code == 409
+
+    # must_rotate gates mutations until rotated
+    assert client.post("/v1/keys", json={"org_id": "o"}).status_code == 403
+    r = client.post("/v1/auth/rotate", json={"secret": secret})
+    assert r.status_code == 200, r.text
+    owner_secret = r.json()["secret"]
+
+    # owner mints an operator; that operator logs in on PG
+    r = client.post(
+        "/v1/auth/users",
+        json={"email": "pg-op@acme.dev", "role": "operator"},
+    )
+    assert r.status_code == 200, r.text
+    op_secret = r.json()["secret"]
+    op_id = r.json()["operator"]["operator_id"]
+
+    client.cookies.clear()
+    r = client.post(
+        "/v1/auth/login",
+        json={"email": "pg-op@acme.dev", "secret": op_secret},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post("/v1/auth/rotate", json={"secret": op_secret})
+    op_secret = r.json()["secret"]
+    assert client.get("/v1/clusters").status_code == 200
+    assert client.get("/v1/auth/users").status_code == 403  # not owner
+
+    # owner disables → live session dies, login refused
+    client.cookies.clear()
+    client.post(
+        "/v1/auth/login",
+        json={"email": "pg-owner@acme.dev", "secret": owner_secret},
+    )
+    r = client.post(f"/v1/auth/users/{op_id}/disable")
+    assert r.status_code == 200
+    assert r.json()["revoked_sessions"] >= 1
+    client.cookies.clear()
+    assert client.post(
+        "/v1/auth/login",
+        json={"email": "pg-op@acme.dev", "secret": op_secret},
+    ).status_code == 401
+
+    actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
+    assert "operator.bootstrap" in actions
+    assert "operator.disable" in actions

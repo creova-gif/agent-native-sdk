@@ -2296,8 +2296,11 @@ CREATE TABLE IF NOT EXISTS operators (
     last_login_at TEXT,
     disabled_at TEXT,
     failed_attempts INTEGER NOT NULL DEFAULT 0,
-    locked_until TEXT
+    locked_until TEXT,
+    must_rotate INTEGER NOT NULL DEFAULT 1
 );
+-- pre-release drift: operators pre-dates must_rotate
+ALTER TABLE operators ADD COLUMN IF NOT EXISTS must_rotate INTEGER NOT NULL DEFAULT 1;
 
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,

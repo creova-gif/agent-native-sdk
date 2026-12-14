@@ -14,7 +14,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from agent_native_control_plane.auth import operator_from_request
+from agent_native_control_plane.auth import (
+    RotationRequired,
+    operator_from_request,
+)
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import _bearer
 from agent_native_control_plane.keys import resolve_secret, usable_for_read
@@ -34,19 +37,22 @@ MAX_PAGE_LIMIT = 1000
 
 
 async def require_read_key(request: Request) -> OrgKeyRow | OperatorRow | None:
-    """Read-principal auth — an operator session (any role, tenant-wide)
-    OR an ``ingest-read``-scoped org key (machine path, org-bound)."""
+    """Read-principal auth — an explicit ``Bearer`` org key wins over an
+    ambient session cookie (fail-closed: a presented credential governs;
+    a bad one is never rescued by the session). No header → session."""
+    secret = _bearer(request)
+    if secret is not None:
+        store: PlaneStore = request.app.state.store
+        row = resolve_secret(store, secret)
+        if row is not None and usable_for_read(row):
+            store.touch_key(row.key_id, datetime.now(UTC).isoformat())
+            return row
+        return None
     resolved = operator_from_request(request)
     if resolved is not None:
+        if resolved[1].must_rotate:
+            raise RotationRequired
         return resolved[1]
-    store: PlaneStore = request.app.state.store
-    secret = _bearer(request)
-    if secret is None:
-        return None
-    row = resolve_secret(store, secret)
-    if row is not None and usable_for_read(row):
-        store.touch_key(row.key_id, datetime.now(UTC).isoformat())
-        return row
     return None
 
 

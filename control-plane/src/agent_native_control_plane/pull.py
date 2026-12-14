@@ -316,6 +316,13 @@ async def require_admin(request: Request) -> str:
     """Mutation-surface auth — owner/operator session OR the bootstrap
     token (machine path). An auditor session is denied as
     ``INSUFFICIENT_ROLE`` (T-18), not treated as unauthenticated."""
+    if request.headers.get("x-admin-token") is not None:
+        # explicit bootstrap credential governs — a wrong one is never
+        # rescued by an ambient session cookie
+        actor = _admin_token(request)
+        if actor is None:
+            raise AdminAuthRequired
+        return actor
     resolved = operator_from_request(request)
     if resolved is not None:
         _session, operator = resolved
@@ -324,10 +331,7 @@ async def require_admin(request: Request) -> str:
         if operator.role == ROLE_AUDITOR:
             raise InsufficientRole
         return operator.email
-    actor = _admin_token(request)
-    if actor is None:
-        raise AdminAuthRequired
-    return actor
+    raise AdminAuthRequired
 
 
 def admin_auth_error(_request: Request, _exc: AdminAuthRequired) -> object:

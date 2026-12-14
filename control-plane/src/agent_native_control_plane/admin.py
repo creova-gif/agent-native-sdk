@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from agent_native_control_plane.auth import (
     ROLE_AUDITOR,
     InsufficientRole,
+    RotationRequired,
     _admin_token,
     operator_from_request,
 )
@@ -40,13 +41,17 @@ def _admin_actor(request: Request) -> str | None:
     """Authenticated admin identity — an owner/operator session (actor is
     the operator email) or the bootstrap token, matching ``require_admin``
     in ``pull``. An auditor session is denied as ``INSUFFICIENT_ROLE``."""
+    if request.headers.get("x-admin-token") is not None:
+        return _admin_token(request)  # explicit credential governs
     resolved = operator_from_request(request)
     if resolved is not None:
         _session, operator = resolved
         if operator.role == ROLE_AUDITOR:
             raise InsufficientRole
+        if operator.must_rotate:
+            raise RotationRequired
         return operator.email
-    return _admin_token(request)
+    return None
 
 
 def _info(row: OrgKeyRow) -> OrgKeyInfo:
