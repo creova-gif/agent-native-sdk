@@ -355,3 +355,31 @@ Ingest structured JSON logs (`agent_native_sdk`), probe `GET /mcp/health`, scrap
 | **Self-Healing Recovery Ratio** | `/mcp/metrics` (`agent_sdk_self_healed_total` / `agent_sdk_validation_errors_total`) or `/mcp/diagnostics` | `>= 85.0%` | `< 70.0%` over `1h` | `< 50.0%` over `1h` (inspect schema changes or broken `retry_example`) |
 | **Tenant Rate-Limit Saturation (`429`)** | `/mcp/metrics`: `rate(agent_sdk_rate_limited_total[5m])` | `0.0 / s` steady state | `>= 1.0 / s` for `5m` | `>= 10.0 / s` for `5m` (runaway agent retry loop; apply Playbook 4) |
 | **Payload Rejection Rate (`413`)** | Logs where `error_code == "PAYLOAD_TOO_LARGE"` | `< 0.1%` | `>= 5 / min` | `>= 50 / min` (abusive client or undersized `max_body_bytes`) |
+
+## 5. Control Plane Operations (`control-plane/`)
+
+The plane self-hosts as `python -m agent_native_control_plane` (port `8400`), the `control-plane/Dockerfile` image, or `control-plane/docker-compose.yml` (plane + Postgres, health-gated). `GET /v1/health` probes the store — `503 degraded` means the DB, not the process, is down.
+
+### First-run bootstrap
+
+1. Set `PLANE_BOOTSTRAP_TOKEN` (guards `POST /v1/auth/bootstrap` + the `X-Admin-Token` machine path) and `PLANE_DSN` (Postgres; default is local SQLite at `PLANE_SQLITE_PATH`).
+2. `POST /v1/auth/bootstrap` with `X-Admin-Token` — creates the first Owner and returns a copy-once `ans_op_` secret. **Single-use**: a second call fails once any operator exists.
+3. `POST /v1/auth/login` → `POST /v1/auth/rotate` — the bootstrap credential is `must_rotate`-gated; nothing else works until rotated. Mint further operators from the console **Team** view or `POST /v1/auth/users` (owner only).
+
+### Operator incidents
+
+- **Locked out**: five failed logins lock the account 15 min (`AUTH_LOCKED`, `429`). There is no unlock endpoint — the lockout row expires; an owner can `POST /v1/auth/users/{id}/logout-all` to force re-login.
+- **Lost credential**: owner mints a fresh credential via `POST /v1/auth/users` — minted secrets are `must_rotate` on first login; prior sessions die on rotation.
+- **Departing operator**: `POST /v1/auth/users/{id}/disable` — kills all sessions immediately. Role changes and rotation also revoke sessions (T-16).
+
+### Ingestion triage
+
+- **Quarantine**: events arrive `PENDING` and stay invisible to `/v1/records` until terminal; `PENDING` older than `PLANE_QUARANTINE_SECONDS` (default 300) counts into `pending_quarantined` per cluster. `GET /v1/quarantine?org_id=` lists the held events — a growing count means upstream sends never reach `COMMIT_CONFIRMED` (agent crash mid-request or outbox stall).
+- **Gap markers**: `gap_markers > 0` on a cluster means the SDK's egress buffer overflowed (stop-new) — records were dropped upstream and a `gap.marker` event marks the window for billing reconciliation.
+- **Key rotation**: `POST /v1/keys` mints a copy-once `ans_ing_` org key; `DELETE /v1/keys/{key_id}` revokes. Every mutation lands in `operator_audit` — read it via `GET /v1/audit` or the console Audit view.
+
+### Pull / actuate operations
+
+- `PLANE_PULL_MASTER_KEY` (urlsafe-b64 32B) is required before any `POST /v1/pull/clusters` or actuate grant — credentials are AES-256-GCM sealed with it; `503 PULL_SECRETS_UNAVAILABLE` means it isn't set. Rotating it requires re-registering credentials.
+- Pull kill switch: `POST /v1/pull/clusters/{id}/suspend` stops polling; actuate kill switch: `DELETE /v1/actuate/grants/{grant_id}` revokes the grant **and** its stored credential.
+- A TLS-terminating proxy must forward `X-Forwarded-Proto` correctly or session cookies downgrade off `Secure` (ADR-013).
