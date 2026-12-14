@@ -328,6 +328,10 @@ curl -sS http://localhost:8000/mcp/transactions/tx_99/preview-rollback \
 | `X-RateLimit-Limit` / `Remaining` | Response | Integer string | Reports tenant token-bucket capacity and remaining tokens when rate limiting is enabled. |
 | `Retry-After` | Response (`429`) | Seconds (`int >= 1`) | Deterministic backoff window returned on `429 RATE_LIMIT_EXCEEDED`. |
 
+## Control Plane
+
+`control-plane/` is the self-host companion service the egress outbox feeds: ingestion API for the `agent-sdk-egress/1` wire contract, org ingestion keys, operator sessions & RBAC (ADR-013), pull-topology federation, control-actuate grants over the SDK `/mcp` reversibility surface, and a zero-build operator console at `GET /console` (ADR-014). Run it with `python -m agent_native_control_plane` or the shipped image / `docker compose` — see [control-plane/README.md](control-plane/README.md).
+
 ## Reproducible Benchmark Results
 
 Run the deterministic 10-task Demo CRM benchmark, multi-store (`SQLite` WAL vs `InMemory`) profiler, and 100-request multi-tenant burst load gate locally:
@@ -374,6 +378,13 @@ agent-native-sdk/
 ├── benchmarks/
 │   ├── __init__.py
 │   └── run_benchmarks.py
+├── control-plane/
+│   ├── Dockerfile
+│   ├── docker-compose.yml
+│   ├── README.md
+│   ├── src/
+│   │   └── agent_native_control_plane/
+│   └── tests/
 ├── docs/
 │   ├── API_REFERENCE.md
 │   ├── OPERATIONS_RUNBOOK.md
@@ -383,7 +394,10 @@ agent-native-sdk/
 │   │   ├── 001-dry-run-and-self-correcting-errors.md
 │   │   ├── 002-multi-tenant-governance-and-mcp-rpc.md
 │   │   ├── 003-zero-build-governance-console-and-zero-trust-tenant-auth.md
-│   │   └── 004-pluggable-store-protocol-rate-limiting-and-fetch-transport.md
+│   │   ├── 004-pluggable-store-protocol-rate-limiting-and-fetch-transport.md
+│   │   └── 005–014 — distributed stores/JWT, routes extraction, egress
+│   │       outbox, PG/Redis atomicity, control-plane layout, pull
+│   │       topology, control-actuate, operator sessions, console shell
 │   ├── assets/
 │   │   └── gateway-flow.svg
 │   └── designs/
