@@ -138,3 +138,37 @@ def test_audit_requires_auth(plane) -> None:  # type: ignore[no-untyped-def]
     client, _ = plane
     r = client.get("/v1/audit")
     assert r.status_code == 401
+
+
+def test_quarantine_lists_pending_events(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client, org_id="org-a")
+    _seed(client, secret, 3)
+    # a PENDING event older than the quarantine window is held but
+    # invisible to /v1/records — /v1/quarantine surfaces it
+    client.post(
+        "/v1/ingest/events",
+        json=batch([event("held1", state="PENDING", record_seq=None)]),
+        headers=auth(secret),
+    )
+    r = client.get("/v1/quarantine", headers=auth(secret))
+    assert r.status_code == 200
+    held = r.json()["quarantined"]
+    assert len(held) == 1
+    assert held[0]["event_uuid"] == "held1"
+    assert held[0]["state"] == "PENDING"
+
+
+def test_quarantine_excludes_confirmed(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client, org_id="org-a")
+    _seed(client, secret, 3)
+    r = client.get("/v1/quarantine", headers=auth(secret))
+    assert r.json()["quarantined"] == []
+
+
+def test_quarantine_org_scope_enforced(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sb = mint_key(client, org_id="org-b")
+    r = client.get("/v1/quarantine?org_id=org-a", headers=auth(sb))
+    assert r.status_code == 403

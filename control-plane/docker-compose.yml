@@ -1,0 +1,44 @@
+# Self-host plane + Postgres (T11b.5 packaging).
+#   cd control-plane
+#   PLANE_BOOTSTRAP_TOKEN=$(openssl rand -hex 32) docker compose up --build
+# then bootstrap the Owner at http://127.0.0.1:8400/console → POST /v1/auth/bootstrap.
+#
+# PLANE_BOOTSTRAP_TOKEN must be set — it guards bootstrap + the machine
+# admin path. PLANE_PULL_MASTER_KEY (urlsafe-base64, 32B) is only needed
+# when registering pull clusters / actuate grants. SQLite-only mode needs
+# no compose — omit PLANE_DSN and mount the /data volume.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: plane
+      POSTGRES_USER: plane
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U plane -d plane"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  plane:
+    build:
+      context: ..
+      dockerfile: control-plane/Dockerfile
+    environment:
+      PLANE_DSN: postgresql://plane:${POSTGRES_PASSWORD}@db:5432/plane
+      PLANE_BOOTSTRAP_TOKEN: ${PLANE_BOOTSTRAP_TOKEN:?set PLANE_BOOTSTRAP_TOKEN}
+      PLANE_PULL_MASTER_KEY: ${PLANE_PULL_MASTER_KEY:-}
+      PLANE_PULL_INTERVAL_SECONDS: ${PLANE_PULL_INTERVAL_SECONDS:-0}
+      PLANE_QUARANTINE_SECONDS: ${PLANE_QUARANTINE_SECONDS:-300}
+    ports:
+      - "8400:8400"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

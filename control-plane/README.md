@@ -8,8 +8,9 @@ control-actuate grants over the SDK `/mcp` reversibility surface.
 
 Landed: ingestion spine (T11b.1, ADR-010) + pull leg (T11b.2, ADR-011)
 + control-actuate (T11b.3, ADR-012) + operator sessions & RBAC
-(T11b.4, ADR-013) + console shell (T11b.5, ADR-014).
-Billing and packaging follow.
+(T11b.4, ADR-013) + console shell & self-host packaging (T11b.5,
+ADR-014). Billing (provider decision) and the approvals wire kind
+(contract decision) remain open.
 
 ## Run
 
@@ -34,6 +35,15 @@ healthchecked on `/v1/health`. For Postgres set `PLANE_DSN` — the
 image carries `psycopg`. A TLS-terminating proxy in front must forward
 `X-Forwarded-Proto` correctly or session cookies downgrade off
 `Secure` (ADR-013).
+
+Compose quickstart (plane + Postgres):
+
+```bash
+cd control-plane
+PLANE_BOOTSTRAP_TOKEN=$(openssl rand -hex 32) \
+POSTGRES_PASSWORD=$(openssl rand -hex 24) \
+  docker compose up --build
+```
 
 Env: `PLANE_DSN` (Postgres; default local SQLite file),
 `PLANE_BOOTSTRAP_TOKEN` (required to mint org keys),
@@ -63,9 +73,22 @@ until `POST /v1/auth/rotate`; five failed logins lock the account for
 self-contained HTML page that drives the session-authed JSON API
 (`default-src 'none'` CSP, no external assets). Covers login +
 session-expired + lockout interstitials, forced rotation, fleet
-grid/org rollup, records drill with `since_seq` paging, and org-key
-mint/list; auditors see read views only. Approvals, egress, and
-billing views land with their backing surfaces.
+grid/org rollup, records drill with `since_seq` paging + server-side
+`cluster_id`/`org_id` filters, org-key mint/list, pull topology
+(suspend/resume), actuate grants + invoke, the operator audit trail,
+quarantined-event inspection, and owner-only operator management;
+auditors see read views only. Approvals and billing views land with
+their backing surfaces.
+
+## Read path
+
+Session-authed reads are tenant-wide; `ingest-read` org keys pin to
+their binding. `GET /v1/clusters`, `GET /v1/orgs`,
+`GET /v1/records?org_id=&cluster_id=&since_seq=` (org required for
+sessions, `since_seq` paging), `GET /v1/quarantine?org_id=` — PENDING
+events past the quarantine bound, invisible to `/v1/records` —
+`GET /v1/audit?org_id=` — the `operator_audit` trail — and
+`GET /v1/actuate/actions` — the actuate action contract.
 
 ## Pull topology (ADR-011)
 

@@ -110,6 +110,7 @@ function shell(inner) {
     <button data-v="keys">Org Keys</button>
     <button data-v="pull">Pull Topology</button>
     <button data-v="audit">Audit</button>
+    <button data-v="quarantine">Quarantine</button>
     <button data-v="actuate">Actuate</button>
     <button data-v="team">Team</button>
     <span class="sp"></span>
@@ -130,6 +131,7 @@ function shell(inner) {
   n.querySelector('[data-v="audit"]').addEventListener("click", () => { nav = "audit"; render(); });
   teamBtn.addEventListener("click", () => { nav = "team"; render(); });
   n.querySelector('[data-v="actuate"]').addEventListener("click", () => { nav = "actuate"; render(); });
+  n.querySelector('[data-v="quarantine"]').addEventListener("click", () => { nav = "quarantine"; render(); });
   n.querySelector("#role-badge").textContent = me ? me.email + " · " + me.role : "";
   app.appendChild(n);
   const main = el(`<main id="view"></main>`);
@@ -566,6 +568,47 @@ async function actuateView(clusterId) {
   main.innerHTML = ""; main.appendChild(wrap);
 }
 
+/* ---------- Quarantine ---------- */
+async function quarantineView(orgId) {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const og = await api("/v1/orgs");
+  if (og.status === 401) return gate(og);
+  if (og.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(og))}</p>`; return; }
+  const orgs = (og.body.orgs || []).map(o => o.org_id);
+  const wrap = el("<div><h2>Quarantined events</h2></div>");
+  if (!orgs.length) {
+    wrap.appendChild(el("<p class='mut'>No orgs yet.</p>"));
+    main.innerHTML = ""; main.appendChild(wrap); return;
+  }
+  wrap.appendChild(el(`<p class="mut">PENDING events older than the quarantine
+    window — held until their egress stream reaches a terminal state.</p>`));
+  const sel = el(`<select aria-label="Org">${orgs.map(o =>
+    `<option value="${esc(o)}">${esc(o)}</option>`).join("")}</select>`);
+  wrap.appendChild(sel);
+  const body = el("<div></div>"); wrap.appendChild(body);
+  sel.addEventListener("change", () => quarantineView(sel.value));
+  if (orgId) sel.value = orgId;
+
+  const r = await api(`/v1/quarantine?org_id=${encodeURIComponent(sel.value)}`);
+  if (r.status === 401) return gate(r);
+  if (r.status !== 200) { body.innerHTML = `<p class="err">${esc(errText(r))}</p>`; main.innerHTML = ""; main.appendChild(wrap); return; }
+  const rows = r.body.quarantined || [];
+  if (!rows.length) {
+    body.appendChild(el("<p class='mut'>Nothing held.</p>"));
+  } else {
+    body.appendChild(el(`<table><thead><tr><th>event</th><th>kind</th>
+      <th>cluster</th><th>occurred_at</th><th>idempotency_key</th><th>payload</th>
+      </tr></thead><tbody>${
+      rows.map(q => `<tr><td class="mono">${esc(q.event_uuid)}</td>
+        <td class="mono">${esc(q.kind)}</td><td class="mono">${esc(q.cluster_id)}</td>
+        <td class="mut">${esc(q.occurred_at)}</td>
+        <td class="mono">${esc(q.idempotency_key || "—")}</td>
+        <td class="mono mut">${esc(JSON.stringify(q.payload || {}).slice(0, 120))}</td></tr>`).join("")
+      }</tbody></table>`));
+  }
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
 /* ---------- Boot / gates ---------- */
 function gate(res) {
   const code = (res.body || {}).error_code;
@@ -579,6 +622,7 @@ async function render() {
   if (nav === "audit") return auditView();
   if (nav === "team") return teamView();
   if (nav === "actuate") return actuateView();
+  if (nav === "quarantine") return quarantineView();
   return fleetView();
 }
 

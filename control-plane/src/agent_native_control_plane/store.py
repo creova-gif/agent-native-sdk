@@ -213,6 +213,10 @@ class PlaneStore(Protocol):
 
     def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int: ...
 
+    def list_quarantined(
+        self, *, org_id: str, quarantine_before: str, limit: int
+    ) -> list[EventRow]: ...
+
     def count_gap_markers(self, *, org_id: str) -> int: ...
 
     def audit_log(self, *, org_id: str | None, limit: int) -> list[dict[str, Any]]: ...
@@ -821,6 +825,19 @@ class SQLitePlaneStore:
             (org_id, quarantine_before),
         ).fetchone()
         return int(row["n"])
+
+    def list_quarantined(
+        self, *, org_id: str, quarantine_before: str, limit: int
+    ) -> list[EventRow]:
+        rows = self._require().execute(
+            "SELECT event_uuid, kind, state, org_id, cluster_id, "
+            "cluster_instance_id, idempotency_key, record_seq, occurred_at, "
+            "payload_json FROM ingest_events "
+            "WHERE org_id = ? AND state = 'PENDING' AND occurred_at < ? "
+            "ORDER BY occurred_at LIMIT ?",
+            (org_id, quarantine_before, limit),
+        ).fetchall()
+        return [_event_row(dict(r)) for r in rows]
 
     def count_gap_markers(self, *, org_id: str) -> int:
         row = self._require().execute(
@@ -1653,6 +1670,20 @@ class PostgresPlaneStore:
                 (org_id, quarantine_before),
             )
             return int(cur.fetchone()[0])
+
+    def list_quarantined(
+        self, *, org_id: str, quarantine_before: str, limit: int
+    ) -> list[EventRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT event_uuid, kind, state, org_id, cluster_id, "
+                "cluster_instance_id, idempotency_key, record_seq, "
+                "occurred_at, payload_json FROM ingest_events "
+                "WHERE org_id = %s AND state = 'PENDING' AND occurred_at < %s "
+                "ORDER BY occurred_at LIMIT %s",
+                (org_id, quarantine_before, limit),
+            )
+            return [_event_row(r) for r in cur.fetchall()]
 
     def count_gap_markers(self, *, org_id: str) -> int:
         with self._conn().cursor() as cur:

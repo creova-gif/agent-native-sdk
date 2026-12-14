@@ -198,6 +198,50 @@ def create_read_router() -> APIRouter:
             gap_markers=gaps,
         )
 
+    @router.get("/v1/quarantine")
+    async def list_quarantined(
+        request: Request,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+        org_id: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=MAX_PAGE_LIMIT),
+    ) -> dict[str, list[PlaneRecord]] | object:
+        if key is None:
+            return _unauthorized(request)
+        org = _read_org(key, org_id)
+        if org is None:
+            return typed_error(
+                400, "ORG_REQUIRED",
+                "Session-authed reads must pass ?org_id= — quarantine is "
+                "org-scoped.",
+                retryable=False,
+            )
+        guard = _org_guard(key, org)
+        if guard is not None:
+            return guard
+        store: PlaneStore = request.app.state.store
+        rows = store.list_quarantined(
+            org_id=org,
+            quarantine_before=_quarantine_before(request),
+            limit=limit,
+        )
+        return {
+            "quarantined": [
+                PlaneRecord(
+                    event_uuid=r.event_uuid,
+                    org_id=r.org_id,
+                    cluster_id=r.cluster_id,
+                    cluster_instance_id=r.cluster_instance_id,
+                    kind=r.kind,
+                    state=r.state,
+                    idempotency_key=r.idempotency_key,
+                    record_seq=r.record_seq,
+                    occurred_at=r.occurred_at,
+                    payload=r.payload,
+                )
+                for r in rows
+            ]
+        }
+
     @router.get("/v1/audit")
     async def list_audit(
         request: Request,
