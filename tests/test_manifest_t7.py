@@ -9,8 +9,9 @@ the HTTP surface.
 from __future__ import annotations
 
 import json
+from collections.abc import Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -30,8 +31,9 @@ from agent_native_sdk import (
     verify_export_files,
     write_export_files,
 )
+from agent_native_sdk.manifest import ManifestStore
 from agent_native_sdk.manifest import main as manifest_cli_main
-from agent_native_sdk.store import IdempotencyStore
+from agent_native_sdk.store import IdempotencyStore, RecordRangePage
 
 ORG_A = "org_a"
 ORG_B = "org_b"
@@ -42,17 +44,17 @@ def _spec(tools: list[str]) -> dict[str, Any]:
 
 
 @pytest.fixture(params=["memory", "sqlite"])
-def manifest_store(request: pytest.FixtureRequest):
+def manifest_store(request: pytest.FixtureRequest) -> Generator[ManifestStore, None, None]:
     store = InMemoryManifestStore() if request.param == "memory" else SQLiteManifestStore(":memory:")
     yield store
     store.close()
 
 
-def _registry(store) -> ManifestRegistry:
+def _registry(store: ManifestStore) -> ManifestRegistry:
     return ManifestRegistry(store)
 
 
-def test_publish_supersedes_and_lists(manifest_store) -> None:
+def test_publish_supersedes_and_lists(manifest_store: ManifestStore) -> None:
     reg = _registry(manifest_store)
     reg.publish(org_id=ORG_A, name="tools", version="1.0.0", spec=_spec(["a"]), actor="ci")
     reg.publish(org_id=ORG_A, name="tools", version="1.1.0", spec=_spec(["a", "b"]), actor="ci")
@@ -65,7 +67,7 @@ def test_publish_supersedes_and_lists(manifest_store) -> None:
     assert [v.version for v in versions] == ["1.0.0", "1.1.0"]
 
 
-def test_publish_version_conflict_rejected(manifest_store) -> None:
+def test_publish_version_conflict_rejected(manifest_store: ManifestStore) -> None:
     reg = _registry(manifest_store)
     reg.publish(org_id=ORG_A, name="tools", version="1.0.0", spec=_spec(["a"]))
     with pytest.raises(ManifestError) as exc:
@@ -73,7 +75,7 @@ def test_publish_version_conflict_rejected(manifest_store) -> None:
     assert exc.value.error_code == "MANIFEST_VERSION_CONFLICT" and exc.value.status_code == 409
 
 
-def test_publish_validates_version_and_name(manifest_store) -> None:
+def test_publish_validates_version_and_name(manifest_store: ManifestStore) -> None:
     reg = _registry(manifest_store)
     for bad in ["1.2", "v1.0.0", "1.0.0/../etc", "1.0.0;rm", ""]:
         with pytest.raises(ManifestError):
@@ -82,7 +84,7 @@ def test_publish_validates_version_and_name(manifest_store) -> None:
         reg.publish(org_id=ORG_A, name="../escape", version="1.0.0", spec={})
 
 
-def test_rollback_restores_prior_version(manifest_store) -> None:
+def test_rollback_restores_prior_version(manifest_store: ManifestStore) -> None:
     reg = _registry(manifest_store)
     reg.publish(org_id=ORG_A, name="tools", version="1.0.0", spec=_spec(["a"]))
     reg.publish(org_id=ORG_A, name="tools", version="2.0.0", spec=_spec(["a", "b"]))
@@ -93,7 +95,7 @@ def test_rollback_restores_prior_version(manifest_store) -> None:
     assert reg.get_version(ORG_A, "tools", "2.0.0").state == "SUPERSEDED"  # type: ignore[union-attr]
 
 
-def test_rollback_unknown_and_current_rejected(manifest_store) -> None:
+def test_rollback_unknown_and_current_rejected(manifest_store: ManifestStore) -> None:
     reg = _registry(manifest_store)
     reg.publish(org_id=ORG_A, name="tools", version="1.0.0", spec={})
     with pytest.raises(ManifestError) as exc:
@@ -104,14 +106,14 @@ def test_rollback_unknown_and_current_rejected(manifest_store) -> None:
     assert exc2.value.error_code == "MANIFEST_ALREADY_CURRENT"
 
 
-def test_manifest_org_isolation(manifest_store) -> None:
+def test_manifest_org_isolation(manifest_store: ManifestStore) -> None:
     reg = _registry(manifest_store)
     reg.publish(org_id=ORG_A, name="tools", version="1.0.0", spec=_spec(["a"]))
     assert reg.current(ORG_B, "tools") is None
     assert reg.list_versions(ORG_B, "tools") == []
 
 
-def test_diff_reports_added_removed_changed(manifest_store) -> None:
+def test_diff_reports_added_removed_changed(manifest_store: ManifestStore) -> None:
     reg = _registry(manifest_store)
     reg.publish(org_id=ORG_A, name="tools", version="1.0.0", spec=_spec(["a", "b"]))
     reg.publish(
@@ -223,7 +225,9 @@ class _FlakyRangeStore(InMemoryIdempotencyStore):
         self._calls = 0
         self._fail_on_call = fail_on_call
 
-    def iter_records_range(self, org_id: str, seq_lo: int, seq_hi: int, *, limit: int = 500):
+    def iter_records_range(
+        self, org_id: str, seq_lo: int, seq_hi: int, *, limit: int = 500
+    ) -> RecordRangePage:
         self._calls += 1
         if self._calls > self._fail_on_call:
             raise RuntimeError("store read failed mid-range")
@@ -252,7 +256,7 @@ def test_iter_lines_and_record_only_on_completion() -> None:
 
     # aborted stream → no manifest recorded
     export_id, lines = exporter.iter_lines_and_record(org_id=ORG_A, seq_lo=1, seq_hi=10, actor="a")
-    it = iter(lines)
+    it = cast(Generator[bytes, None, None], iter(lines))
     assert next(it).endswith(b"\n")
     it.close()
     assert manifests.list_events(ORG_A, kind="export") == []

@@ -8,36 +8,36 @@ from __future__ import annotations
 
 import pytest
 
-from agent_native_sdk.eval_harness import run_watermark_eval
+from agent_native_sdk.eval_harness import WatermarkEvalResult, run_watermark_eval
 
 
 @pytest.fixture(scope="module")
-def eval_result() -> object:
+def eval_result() -> WatermarkEvalResult:
     return run_watermark_eval()
 
 
-def test_all_backends_correct(eval_result: object) -> None:
-    assert eval_result.all_correct is True  # type: ignore[attr-defined]
+def test_all_backends_correct(eval_result: WatermarkEvalResult) -> None:
+    assert eval_result.all_correct is True
 
 
-def test_at_least_two_backends(eval_result: object) -> None:
-    assert eval_result.backends_exercised >= 2  # type: ignore[attr-defined]
+def test_at_least_two_backends(eval_result: WatermarkEvalResult) -> None:
+    assert eval_result.backends_exercised >= 2
 
 
-def test_no_inflight_exported(eval_result: object) -> None:
-    for b in eval_result.backends:  # type: ignore[attr-defined]
-        assert b.export_inflight_emitted == 0  # type: ignore[attr-defined]
-        assert b.inflight_rows_seen == 1  # type: ignore[attr-defined]
+def test_no_inflight_exported(eval_result: WatermarkEvalResult) -> None:
+    for b in eval_result.backends:
+        assert b.export_inflight_emitted == 0
+        assert b.inflight_rows_seen == 1
 
 
-def test_quiesced_sweep_complete(eval_result: object) -> None:
-    for b in eval_result.backends:  # type: ignore[attr-defined]
-        assert b.quiesced_complete is True  # type: ignore[attr-defined]
-        assert b.concurrent_commits == 48  # type: ignore[attr-defined]
+def test_quiesced_sweep_complete(eval_result: WatermarkEvalResult) -> None:
+    for b in eval_result.backends:
+        assert b.quiesced_complete is True
+        assert b.concurrent_commits == 48
 
 
-def test_raw_watermark_limitation_measured(eval_result: object) -> None:
+def test_raw_watermark_limitation_measured(eval_result: WatermarkEvalResult) -> None:
     # Store-level pages do not re-emit below-watermark commits — a
     # documented protocol property, not a pass/fail gate.
-    for b in eval_result.backends:  # type: ignore[attr-defined]
-        assert b.raw_watermark_lost == 1  # type: ignore[attr-defined]
+    for b in eval_result.backends:
+        assert b.raw_watermark_lost == 1

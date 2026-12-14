@@ -209,8 +209,8 @@ def test_reconcile_confirms_committed_and_aborts_missing() -> None:
     missing_key = q.append_record_pending(org_id=ORG, idempotency_key="lost", payload={})
     assert committed_key and missing_key
 
-    def lookup(org_id: str, key: str) -> Any:
-        if key == "done":
+    def lookup(org_id: str, idempotency_key: str) -> Any:
+        if idempotency_key == "done":
             return _record(seq=99)
         return None
 

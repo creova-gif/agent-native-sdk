@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from agent_native_sdk.eval_report import (
     EVAL_REPORT_SCHEMA_VERSION,
@@ -117,7 +117,7 @@ def _fake_report(**overrides: Any) -> SimpleNamespace:
 
 
 def _dim(card: Any, name: str) -> EvalDimension:
-    return next(d for d in card.dimensions if d.name == name)
+    return cast(EvalDimension, next(d for d in card.dimensions if d.name == name))
 
 
 class TestDeterminism:

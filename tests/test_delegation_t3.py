@@ -16,7 +16,12 @@ from pydantic import BaseModel
 
 from agent_native_sdk import AgentNativeSDK, agent_action
 from agent_native_sdk.jwt_auth import JWTVerifier
-from agent_native_sdk.store import InMemoryIdempotencyStore, SQLiteIdempotencyStore, StoredIdempotencyRecord
+from agent_native_sdk.store import (
+    IdempotencyStore,
+    InMemoryIdempotencyStore,
+    SQLiteIdempotencyStore,
+    StoredIdempotencyRecord,
+)
 
 SECRET = "t3_delegate_secret"
 ORG = "org_t3"
@@ -53,13 +58,13 @@ def _jwt(org: str = ORG, **extra: Any) -> str:
     )
 
 
-def _make_store(kind: str) -> Any:
+def _make_store(kind: str) -> IdempotencyStore:
     if kind == "sqlite":
         return SQLiteIdempotencyStore(":memory:")
     return InMemoryIdempotencyStore()
 
 
-def _commit_record(store: Any, key: str = "k1") -> StoredIdempotencyRecord:
+def _commit_record(store: IdempotencyStore, key: str = "k1") -> StoredIdempotencyRecord:
     outcome = store.reserve_execution(
         org_id=ORG,
         idempotency_key=key,
