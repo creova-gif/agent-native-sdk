@@ -197,6 +197,7 @@ def issue_session(request: Request, response: Response, operator_id: str) -> Ses
     """Create a server-side session and set the cookie. ``Secure`` binds
     to the request scheme — https in production, plain for ASGI tests."""
     store: PlaneStore = request.app.state.store
+    store.prune_sessions(before=_now().isoformat())
     token = _new_session_token()
     salt = secrets.token_hex(16)
     expires = (_now() + timedelta(seconds=SESSION_ABSOLUTE_SECONDS)).isoformat()

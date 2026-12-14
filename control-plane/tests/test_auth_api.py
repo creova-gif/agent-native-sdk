@@ -385,3 +385,36 @@ def test_activity_slides_idle_window(plane) -> None:  # type: ignore[no-untyped-
     assert client.get("/v1/auth/me").status_code == 200
     touched = datetime.fromisoformat(_session_field(store, "last_active_at"))
     assert datetime.now(UTC) - touched < timedelta(minutes=1)
+
+
+def test_login_prunes_dead_sessions(plane) -> None:  # type: ignore[no-untyped-def]
+    client, store = plane
+    secret = bootstrap_owner(client)
+    secret = rotate(client, secret)
+    login(client, "owner@ex.com", secret)
+    # plant a dead session (expired) and a revoked one
+    past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    _backdate_session(store, expires_at=past)
+    store.create_session(
+        session_id="ss_dead", prefix="ans_sess_dead", operator_id="op_x",
+        token_hash="h", salt="s", expires_at=past,
+    )
+    conn = store._require()  # type: ignore[attr-defined]
+    conn.execute(
+        "UPDATE sessions SET revoked_at = ? WHERE session_id = 'ss_dead'",
+        (past,),
+    )
+    conn.commit()
+    n_dead = conn.execute(
+        "SELECT COUNT(*) AS n FROM sessions WHERE expires_at < ? OR "
+        "revoked_at IS NOT NULL", (datetime.now(UTC).isoformat(),)
+    ).fetchone()["n"]
+    assert n_dead == 2
+    # next login sweeps them
+    login(client, "owner@ex.com", secret)
+    n_dead = conn.execute(
+        "SELECT COUNT(*) AS n FROM sessions WHERE expires_at < ? OR "
+        "revoked_at IS NOT NULL", (datetime.now(UTC).isoformat(),)
+    ).fetchone()["n"]
+    assert n_dead == 0
+    assert client.get("/v1/auth/me").status_code == 200

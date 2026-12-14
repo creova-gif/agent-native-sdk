@@ -308,6 +308,12 @@ class PlaneStore(Protocol):
         except_session_id: str | None = None,
     ) -> int: ...
 
+    def prune_sessions(self, *, before: str) -> int:
+        """Drop expired + revoked session rows — they can never resolve
+        again, and an unbounded sessions table is operational debt.
+        Called lazily on login. Returns the rowcount."""
+        ...
+
     def set_operator_role(
         self, operator_id: str, *, role: str, actor: str
     ) -> bool: ...
@@ -1369,6 +1375,17 @@ class SQLitePlaneStore:
                 raise
             return cur.rowcount
 
+    def prune_sessions(self, *, before: str) -> int:
+        with self._lock:
+            conn = self._require()
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE expires_at < ? OR "
+                "(revoked_at IS NOT NULL AND revoked_at < ?)",
+                (before, before),
+            )
+            conn.commit()
+            return cur.rowcount
+
     def set_operator_role(
         self, operator_id: str, *, role: str, actor: str
     ) -> bool:
@@ -2137,6 +2154,16 @@ class PostgresPlaneStore:
                     (actor, "session.revoke_all", operator_id, None, revoked_at,
                      json.dumps({"revoked": cur.rowcount})),
                 )
+            return int(cur.rowcount)
+
+    def prune_sessions(self, *, before: str) -> int:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "DELETE FROM sessions WHERE expires_at < %s OR "
+                "(revoked_at IS NOT NULL AND revoked_at < %s)",
+                (before, before),
+            )
             return int(cur.rowcount)
 
     def set_operator_role(
