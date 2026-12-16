@@ -20,6 +20,8 @@ from typing import Final
 
 from fastapi import APIRouter, Response
 
+from agent_native_control_plane import __version__
+
 _CSP: Final[str] = (
     "default-src 'none'; "
     "style-src 'unsafe-inline'; "
@@ -38,42 +40,112 @@ _PAGE: Final[str] = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentNative Control Plane</title>
 <style>
-:root { color-scheme: light dark; --acc:#2563eb; --err:#b91c1c; --ok:#047857;
-  --mut:#6b7280; --bd:#d1d5db; }
+/* AgentNative design system (Paper file tokens) — dark console register.
+   IBM Plex declared first with graceful fallback: the strict CSP forbids
+   external fonts, so installed-local families win when present. */
+:root {
+  --bg:#0B100E; --surface:#141C18; --surface2:#1C2620; --border:#26332C;
+  --ink:#E8EDE9; --ink2:#B7C2BB; --muted:#8B9890; --faint:#5F6D65;
+  --acc:#3FB6D4; --acc-ink:#9ADCE9; --acc-deep:#0E7490;
+  --ok:#3FB97F; --err:#F26D6D; --warn:#E0A04B; --info:#7EA6F5; --prev:#C4B0F5;
+  --r-sm:6px; --r-md:10px; --r-lg:16px;
+  color-scheme: dark;
+}
 * { box-sizing: border-box; }
-body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif;
-  max-width: 72rem; margin-inline:auto; padding:1rem; }
-h1 { font-size:1.4rem; } h2 { font-size:1.1rem; }
-nav { display:flex; gap:.5rem; align-items:center; border-bottom:1px solid var(--bd);
-  padding-bottom:.75rem; margin-bottom:1rem; flex-wrap:wrap; }
-nav button { background:none; border:none; padding:.4rem .7rem; cursor:pointer;
-  border-radius:.375rem; font:inherit; color:inherit; }
-nav button[aria-current] { background:var(--acc); color:#fff; }
-nav .sp { flex:1; }
-.badge { font-size:.75rem; border:1px solid var(--bd); border-radius:999px;
-  padding:.15rem .6rem; color:var(--mut); }
-.card { border:1px solid var(--bd); border-radius:.5rem; padding:1rem;
-  margin-bottom:.75rem; cursor:pointer; }
-.card:hover { border-color:var(--acc); }
-.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(20rem,1fr)); gap:.75rem; }
-table { width:100%; border-collapse:collapse; font-size:.85rem; }
-th, td { text-align:left; padding:.4rem .5rem; border-bottom:1px solid var(--bd);
-  vertical-align:top; word-break:break-all; }
-th { color:var(--mut); font-weight:600; }
-input, select { padding:.45rem .6rem; border:1px solid var(--bd); border-radius:.375rem;
-  font:inherit; width:100%; margin-bottom:.5rem; background:transparent; color:inherit; }
-button.act { background:var(--acc); border:none; color:#fff; padding:.5rem 1rem;
-  border-radius:.375rem; cursor:pointer; font:inherit; }
-button.act:disabled { opacity:.5; cursor:default; }
-.mut { color:var(--mut); } .err { color:var(--err); } .ok { color:var(--ok); }
-.mono { font-family: ui-monospace, monospace; font-size:.8rem; }
-.secret-box { border:1px dashed var(--err); border-radius:.375rem; padding:.75rem;
-  margin:.5rem 0; }
-.notice { border-left:3px solid var(--acc); padding:.5rem .75rem; margin:.75rem 0;
-  background: color-mix(in srgb, var(--acc) 8%, transparent); }
-.warn { border-left-color: var(--err); background: color-mix(in srgb, var(--err) 8%, transparent); }
+html, body { height:100%; }
+body { margin:0; background:var(--bg); color:var(--ink);
+  font:400 14px/1.55 "IBM Plex Sans","IBM Plex",system-ui,-apple-system,"Segoe UI",sans-serif; }
+#app { display:grid; grid-template-columns:224px minmax(0,1fr); min-height:100vh; }
+.mono, code, pre { font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace; }
+/* ---------- sidebar ---------- */
+.side { display:flex; flex-direction:column; border-right:1px solid var(--border);
+  padding:14px 12px; position:sticky; top:0; height:100vh; }
+.brand { display:flex; gap:10px; align-items:center; padding:6px 8px 20px; }
+.mark { width:18px; height:18px; border-radius:5px; background:var(--acc-deep); flex:none;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14); }
+.brand b { font-size:13px; font-weight:600; letter-spacing:.01em; line-height:1.25; }
+.brand small { display:block; color:var(--muted); font-size:11px; font-weight:400;
+  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+.sec { font-size:10.5px; letter-spacing:.14em; color:var(--faint); margin:16px 8px 6px;
+  text-transform:uppercase; font-weight:600; }
+.side nav { display:flex; flex-direction:column; gap:2px; margin-bottom:4px; }
+.side nav button { text-align:left; background:none; border:none; color:var(--ink2);
+  font:inherit; font-size:13px; padding:7px 10px; border-radius:8px; cursor:pointer; }
+.side nav button:hover { background:var(--surface); color:var(--ink); }
+.side nav button[aria-current] { background:var(--surface2); color:var(--ink); }
+.foot { margin-top:auto; padding:12px 8px 2px; border-top:1px solid var(--border);
+  color:var(--faint); font-size:11px; line-height:1.7;
+  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+/* ---------- topbar ---------- */
+.wrap { display:flex; flex-direction:column; min-width:0; }
+.top { display:flex; align-items:center; gap:12px; height:54px; padding:0 24px;
+  border-bottom:1px solid var(--border); flex:none; }
+.crumbs { color:var(--muted); font-size:13px;
+  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+.crumbs b { color:var(--ink2); font-weight:500; }
+.sp { flex:1; }
+.chip { display:inline-flex; align-items:center; gap:7px; border:1px solid var(--border);
+  border-radius:999px; padding:4px 12px; font-size:12px; color:var(--ink2);
+  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+.dot { width:7px; height:7px; border-radius:50%; background:var(--muted);
+  display:inline-block; flex:none; }
+.dot.ok { background:var(--ok); } .dot.err { background:var(--err); }
+.dot.warn { background:var(--warn); } .dot.prev { background:var(--prev); }
+.dot.info { background:var(--info); }
+.avatar { width:30px; height:30px; border-radius:50%; background:var(--surface2);
+  border:1px solid var(--border); display:grid; place-items:center; font-size:11px;
+  color:var(--ink2); font-weight:600; }
+/* ---------- main ---------- */
+main { padding:28px 32px 72px; max-width:1120px; width:100%; }
+h1 { font-size:26px; font-weight:600; letter-spacing:-.015em; margin:0 0 22px; }
+h2 { font-size:15px; font-weight:600; margin:26px 0 12px; }
+table { width:100%; border-collapse:collapse; font-size:13px; }
+th { text-align:left; color:var(--faint); font-weight:500; font-size:11px;
+  letter-spacing:.08em; text-transform:uppercase; padding:10px 16px 10px 0;
+  border-bottom:1px solid var(--border); }
+td { padding:12px 16px 12px 0; border-bottom:1px solid var(--border);
+  vertical-align:top; color:var(--ink2); word-break:break-word; }
+td.mono { color:var(--acc-ink); }
+.mut { color:var(--muted); } .err { color:var(--err); } .ok { color:var(--ok); }
+.card { background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--r-md); padding:16px 18px; margin-bottom:12px; cursor:pointer; }
+.card:hover { border-color:#3A5548; }
+.card h2 { margin-top:0; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
+.notice { border-left:2px solid var(--acc); padding:10px 14px; margin:14px 0;
+  background:rgba(63,182,212,.06); border-radius:0 var(--r-sm) var(--r-sm) 0; }
+.warn { border-left-color:var(--warn); background:rgba(224,160,75,.07); }
+.secret-box { border:1px dashed var(--warn); border-radius:var(--r-sm);
+  padding:12px 14px; margin:10px 0; background:rgba(224,160,75,.05);
+  word-break:break-all; }
+input, select { background:var(--surface); border:1px solid var(--border);
+  color:var(--ink); border-radius:var(--r-sm); padding:8px 10px; font:inherit;
+  font-size:13px; width:100%; margin:4px 0 12px; }
+input[type=checkbox], input[type=radio] { width:auto; margin:0 8px 0 0; }
+input:focus, select:focus { outline:1px solid var(--acc); border-color:var(--acc); }
+label { display:block; font-size:12px; color:var(--muted); }
+fieldset { border:1px solid var(--border); border-radius:var(--r-sm); margin:0 0 12px; }
+legend { font-size:12px; color:var(--muted); padding:0 6px; }
+button { font:inherit; font-size:13px; cursor:pointer; border-radius:var(--r-sm);
+  border:1px solid var(--border); background:var(--surface); color:var(--ink2);
+  padding:7px 12px; }
+button:hover { color:var(--ink); border-color:#3A5548; }
+button.act { background:var(--acc-deep); border-color:transparent; color:#fff;
+  font-weight:500; }
+button.act:hover { background:var(--acc); color:#062630; }
+button:disabled { opacity:.45; cursor:default; }
+.pill { display:inline-flex; align-items:center; gap:7px; font-size:12.5px; }
+.badge { font-size:11px; border:1px solid var(--border); border-radius:999px;
+  padding:2px 10px; color:var(--muted);
+  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+pre { background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--r-sm); padding:12px; overflow:auto; font-size:12px; }
+.centered { grid-column: 1 / -1; align-self: start; max-width:400px;
+  width:100%; margin:9vh auto 0; }
+.centered .brand { padding:0 0 22px; }
 [hidden] { display:none !important; }
-.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden;
+  clip:rect(0 0 0 0); }
 </style>
 </head>
 <body>
@@ -81,6 +153,7 @@ button.act:disabled { opacity:.5; cursor:default; }
 <div id="app" aria-live="polite">Loading&hellip;</div>
 <script>
 "use strict";
+const PLANE_VERSION = "__PLANE_VERSION__";
 const app = document.getElementById("app");
 let me = null, nav = "fleet";
 
@@ -102,49 +175,81 @@ function esc(s) { const d = document.createElement("div"); d.textContent = s == 
 function el(html) { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
 
 /* ---------- Chrome ---------- */
+function initials(email) {
+  const base = (email || "?").split("@")[0];
+  return base.slice(0, 2).toUpperCase();
+}
+function statusPill(s) {
+  const cls = /confirm|commit|^active$|healthy/i.test(s) ? "ok"
+    : /roll|abort|error|fail|disable|revoked|denied/i.test(s) ? "err"
+    : /paus|pend|preview|quarantin|suspend/i.test(s) ? "warn"
+    : "";
+  return `<span class="pill"><span class="dot ${cls}"></span>${esc(s)}</span>`;
+}
+const NAV_ITEMS = [
+  { sec: "Govern", items: [
+    ["fleet", "Fleet"], ["keys", "Org keys"], ["pull", "Pull topology"],
+    ["actuate", "Actuate"], ["team", "Team"]] },
+  { sec: "Observe", items: [["audit", "Audit"], ["quarantine", "Quarantine"]] },
+];
+function visibleNav() {
+  const isAud = me && me.role === "auditor";
+  const isOwner = me && me.role === "owner";
+  return NAV_ITEMS.map(s => ({ sec: s.sec, items: s.items.filter(([v]) =>
+    !(isAud && (v === "keys" || v === "pull" || v === "actuate"))
+      && !(!isOwner && v === "team")) }));
+}
 function shell(inner) {
   app.innerHTML = "";
-  const n = el(`<nav aria-label="Primary">
-    <strong>Control Plane</strong>
-    <button data-v="fleet" aria-current="page">Fleet</button>
-    <button data-v="keys">Org Keys</button>
-    <button data-v="pull">Pull Topology</button>
-    <button data-v="audit">Audit</button>
-    <button data-v="quarantine">Quarantine</button>
-    <button data-v="actuate">Actuate</button>
-    <button data-v="team">Team</button>
+  const side = el(`<div class="side">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>
+      <b>agent-native-sdk<small>control plane</small></b></div></div>`);
+  for (const s of visibleNav()) {
+    side.appendChild(el(`<p class="sec">${s.sec}</p>`));
+    const n = el(`<nav aria-label="${s.sec}"></nav>`);
+    for (const [v, label] of s.items) {
+      const b = el(`<button data-v="${v}">${label}</button>`);
+      if (v === nav) b.setAttribute("aria-current", "page");
+      b.addEventListener("click", () => { nav = v; render(); });
+      n.appendChild(b);
+    }
+    side.appendChild(n);
+  }
+  side.appendChild(el(`<div class="foot">${esc(PLANE_VERSION)} · WCAG 2.1 AA</div>`));
+  const wrap = el(`<div class="wrap"><header class="top">
+    <span class="crumbs"><b>/console</b> · ${esc(nav)}</span>
     <span class="sp"></span>
-    <span class="badge" id="role-badge"></span>
-    <button data-v="logout">Log out</button></nav>`);
-  const keysBtn = n.querySelector('[data-v="keys"]');
-  const pullBtn = n.querySelector('[data-v="pull"]');
-  const teamBtn = n.querySelector('[data-v="team"]');
-  const actBtn = n.querySelector('[data-v="actuate"]');
-  if (me && me.role === "auditor") { keysBtn.hidden = true; pullBtn.hidden = true; actBtn.hidden = true; }
-  if (me && me.role !== "owner") teamBtn.hidden = true;
-  n.querySelector('[data-v="logout"]').addEventListener("click", async () => {
+    <span class="chip" id="health-chip"><span class="dot"></span>connecting</span>
+    <span class="chip">${esc(me.email)} · ${esc(me.role)}</span>
+    <span class="avatar" aria-hidden="true">${esc(initials(me.email))}</span>
+    <button id="lo" title="Log out">Log out</button></header>
+    <main id="view"></main></div>`);
+  wrap.querySelector("#lo").addEventListener("click", async () => {
     await api("/v1/auth/logout", { method: "POST" }); location.reload();
   });
-  n.querySelector('[data-v="fleet"]').addEventListener("click", () => { nav = "fleet"; render(); });
-  keysBtn.addEventListener("click", () => { nav = "keys"; render(); });
-  pullBtn.addEventListener("click", () => { nav = "pull"; render(); });
-  n.querySelector('[data-v="audit"]').addEventListener("click", () => { nav = "audit"; render(); });
-  teamBtn.addEventListener("click", () => { nav = "team"; render(); });
-  n.querySelector('[data-v="actuate"]').addEventListener("click", () => { nav = "actuate"; render(); });
-  n.querySelector('[data-v="quarantine"]').addEventListener("click", () => { nav = "quarantine"; render(); });
-  n.querySelector("#role-badge").textContent = me ? me.email + " · " + me.role : "";
-  app.appendChild(n);
-  const main = el(`<main id="view"></main>`);
+  app.appendChild(side);
+  app.appendChild(wrap);
+  const main = wrap.querySelector("#view");
   main.appendChild(inner);
-  app.appendChild(main);
+  api("/v1/health").then(r => {
+    const c = wrap.querySelector("#health-chip");
+    if (!c) return;
+    const ok = r.status === 200 && (r.body || {}).status !== "degraded";
+    c.innerHTML = `<span class="dot ${ok ? "ok" : "warn"}"></span>${ok ? "healthy" : "degraded"}`;
+  }).catch(() => {});
   return main;
 }
 
 /* ---------- Login / rotate ---------- */
+function brandHead() {
+  return `<div class="brand"><span class="mark" aria-hidden="true"></span>
+    <b>agent-native-sdk<small>control plane</small></b></div>`;
+}
 function loginView(kind) {
   app.innerHTML = "";
-  const v = el(`<main class="card" style="max-width:26rem;margin:4rem auto;cursor:default">
-    <h1 style="font-size:1.2rem">Control Plane sign-in</h1>
+  const v = el(`<main class="card centered" style="cursor:default">
+    ${brandHead()}
+    <h1 style="font-size:20px">Sign in</h1>
     <p id="li-note" class="mut"></p>
     <form id="lf">
       <label>Email <input name="email" type="email" required autocomplete="username"></label>
@@ -168,8 +273,9 @@ function loginView(kind) {
 
 function rotateView() {
   app.innerHTML = "";
-  const v = el(`<main class="card" style="max-width:26rem;margin:4rem auto;cursor:default">
-    <h1 style="font-size:1.2rem">Rotate credential</h1>
+  const v = el(`<main class="card centered" style="cursor:default">
+    ${brandHead()}
+    <h1 style="font-size:20px">Rotate credential</h1>
     <p class="warn notice">This credential must be rotated before continuing —
     an admin-held secret does not authorize work.</p>
     <form id="rf">
@@ -204,7 +310,7 @@ async function fleetView() {
     return;
   }
   const clusters = cl.body.clusters, orgs = og.body.orgs;
-  const wrap = el("<div></div>");
+  const wrap = el("<div><h1>Fleet</h1></div>");
   if (!clusters.length) {
     wrap.appendChild(el(`<section class="notice" aria-label="Connect a cluster">
       <h2>Connect your first cluster</h2>
@@ -223,7 +329,7 @@ async function fleetView() {
         <h2 class="mono" style="font-size:1rem">${esc(c.cluster_id)}</h2>
         <p class="mut">${esc(c.cluster_instance_id)}</p>
         <p>${c.committed_records} records · ${c.events_total} events
-        ${c.pending_quarantined ? ` · <span class="err">${c.pending_quarantined} quarantined</span>` : ""}</p>
+        ${c.pending_quarantined ? ` · ${statusPill(c.pending_quarantined + " quarantined")}` : ""}</p>
         <p class="mut">${esc(c.last_event_at || "no events yet")}</p></div>`));
     }
     g.addEventListener("click", (e) => {
@@ -233,11 +339,11 @@ async function fleetView() {
       if (e.key === "Enter") { const card = e.target.closest("[data-cl]"); if (card) drill(card.dataset.cl); }
     });
     wrap.appendChild(el("<h2>Clusters</h2>")); wrap.appendChild(g);
-    wrap.appendChild(el(`<h2>Orgs</h2><table><thead><tr><th>org_id</th><th>records</th>
+    wrap.appendChild(el(`<div><h2>Orgs</h2><table><thead><tr><th>org_id</th><th>records</th>
       <th>events</th><th>clusters</th></tr></thead><tbody>${
       orgs.map(o => `<tr><td class="mono">${esc(o.org_id)}</td><td>${o.committed_records}</td>
         <td>${o.events_total}</td><td class="mono">${esc(o.clusters.join(", "))}</td></tr>`).join("")
-      }</tbody></table>`));
+      }</tbody></table></div>`));
   }
   main.innerHTML = ""; main.appendChild(wrap);
 }
@@ -278,7 +384,7 @@ async function drill(clusterId) {
   let org = mine[0].org_id;
   const back = el(`<p><button class="act" id="bk">&larr; Fleet</button>
     <button class="act" id="more" style="margin-left:.5rem">Load more</button></p>`);
-  const head = el(`<h2>Records — <span class="mono">${esc(clusterId)}</span></h2>`);
+  const head = el(`<h1>Records <span class="mono" style="font-size:.7em;color:var(--acc-ink)">${esc(clusterId)}</span></h1>`);
   const selWrap = el("<p></p>");
   if (mine.length > 1) {
     const sel = el(`<label>Org <select id="osel">${
@@ -306,7 +412,7 @@ async function drill(clusterId) {
     const tb = tbl.querySelector("tbody");
     for (const x of r.body.records) tb.appendChild(el(`<tr><td>${x.record_seq ?? ""}</td>
       <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
-      <td>${esc(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
+      <td>${statusPill(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
     since = r.body.next_since_seq || since;
     status.textContent = r.body.quarantined_pending
       ? r.body.quarantined_pending + " event(s) pending in quarantine (recent ingest)" : "";
@@ -322,7 +428,7 @@ async function keysView() {
   if (r.status === 401) return gate(r);
   if (r.status === 403) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
   if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
-  const wrap = el("<div><h2>Org keys</h2></div>");
+  const wrap = el("<div><h1>Org keys</h1></div>");
   wrap.appendChild(el(`<table><thead><tr><th>key_id</th><th>org</th><th>scopes</th>
     <th>created</th><th>revoked</th></tr></thead><tbody>${
     r.body.keys.map(k => `<tr><td class="mono">${esc(k.key_id)}</td><td class="mono">${esc(k.org_id)}</td>
@@ -338,7 +444,7 @@ async function pullView() {
   const r = await api("/v1/pull/clusters");
   if (r.status === 401) return gate(r);
   if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
-  const wrap = el("<div><h2>Pull clusters</h2></div>");
+  const wrap = el("<div><h1>Pull topology</h1></div>");
   const pcs = r.body.pull_clusters || [];
   if (!pcs.length) {
     wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters
@@ -353,7 +459,7 @@ async function pullView() {
     for (const p of pcs) {
       const row = el(`<tr><td class="mono">${esc(p.cluster_id)}</td>
         <td class="mono">${esc(p.org_id)}</td><td class="mono">${esc(p.endpoint_url)}</td>
-        <td>${esc(p.status)}</td><td>${p.since_seq}</td>
+        <td>${statusPill(p.status)}</td><td>${p.since_seq}</td>
         <td class="mut">${esc(p.last_polled_at || "never")}</td>
         <td class="${p.last_error ? "err" : "mut"}">${esc(p.last_error || "—")}</td>
         <td></td></tr>`);
@@ -380,7 +486,7 @@ async function auditView() {
   const r = await api("/v1/audit");
   if (r.status === 401) return gate(r);
   if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
-  const wrap = el("<div><h2>Operator audit</h2></div>");
+  const wrap = el("<div><h1>Operator audit</h1></div>");
   const rows = r.body.audit || [];
   if (!rows.length) {
     wrap.appendChild(el("<p class='mut'>No audit entries yet.</p>"));
@@ -403,14 +509,14 @@ async function teamView() {
   const r = await api("/v1/auth/users");
   if (r.status === 401) return gate(r);
   if (r.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(r))}</p>`; return; }
-  const wrap = el("<div><h2>Operators</h2></div>");
+  const wrap = el("<div><h1>Operators</h1></div>");
   const tbl = el(`<table><thead><tr><th>email</th><th>role</th><th>state</th>
     <th>created</th><th>actions</th></tr></thead><tbody></tbody></table>`);
   const tb = tbl.querySelector("tbody");
   for (const o of r.body.operators || []) {
     const row = el(`<tr><td class="mono">${esc(o.email)}</td>
       <td>${esc(o.role)}</td>
-      <td>${o.disabled_at ? "<span class='err'>disabled</span>" : (o.must_rotate ? "<span class='mut'>pending rotation</span>" : "active")}</td>
+      <td>${statusPill(o.disabled_at ? "disabled" : (o.must_rotate ? "pending rotation" : "active"))}</td>
       <td class="mut">${esc(o.created_at)}</td><td></td></tr>`);
     const cell = row.querySelector("td:last-child");
     if (o.operator_id !== me.operator_id) {
@@ -472,7 +578,7 @@ async function actuateView(clusterId) {
   }
   const clusters = pc.body.pull_clusters || [];
   const actions = (ac.body.actions || []).map(a => a.action);
-  const wrap = el("<div><h2>Actuate grants</h2></div>");
+  const wrap = el("<div><h1>Actuate grants</h1></div>");
   if (!clusters.length) {
     wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters —
       actuate needs a reachable customer endpoint. Register one under
@@ -497,7 +603,7 @@ async function actuateView(clusterId) {
     for (const g of gs) {
       const row = el(`<tr><td class="mono">${esc(g.grant_id)}</td>
         <td class="mono">${esc((g.allowed_actions || []).join(", "))}</td>
-        <td>${esc(g.status)}${g.revoked_at ? " <span class='mut'>@ " + esc(g.revoked_at) + "</span>" : ""}</td>
+        <td>${statusPill(g.status)}${g.revoked_at ? " <span class='mut'>@ " + esc(g.revoked_at) + "</span>" : ""}</td>
         <td class="mut">${esc(g.created_at)}</td><td></td></tr>`);
       const cell = row.querySelector("td:last-child");
       if (g.status === "active" || g.status === "suspended") {
@@ -575,7 +681,7 @@ async function quarantineView(orgId) {
   if (og.status === 401) return gate(og);
   if (og.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(og))}</p>`; return; }
   const orgs = (og.body.orgs || []).map(o => o.org_id);
-  const wrap = el("<div><h2>Quarantined events</h2></div>");
+  const wrap = el("<div><h1>Quarantined events</h1></div>");
   if (!orgs.length) {
     wrap.appendChild(el("<p class='mut'>No orgs yet.</p>"));
     main.innerHTML = ""; main.appendChild(wrap); return;
@@ -645,7 +751,7 @@ def create_console_router() -> APIRouter:
     @router.get("/console", include_in_schema=False)
     async def console() -> Response:
         return Response(
-            content=_PAGE,
+            content=_PAGE.replace("__PLANE_VERSION__", __version__),
             media_type="text/html",
             headers={
                 "Content-Security-Policy": _CSP,
