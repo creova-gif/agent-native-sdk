@@ -10,8 +10,10 @@ Views implemented (spec §4): Login (§4.1 incl. session-expired
 interstitial + lockout envelope), Fleet grid (§4.3) with the
 empty-fleet connect panel (§4.2 lite — org-key mint + copy-once warning),
 Records drill (§4.6 paging), Org Keys (§4.7 mint/list for
-owner/operator; hidden for auditor), forced-rotation gate, and
-logout. Approvals/Billing views follow with their backing surfaces.
+owner/operator; hidden for auditor), Billing (§4.9/§4.10 — license
+state + entitlement usage, install/uninstall, monthly usage, webhook
+history; owner-only), forced-rotation gate, and logout. Approvals
+follows with its backing surface.
 """
 
 from __future__ import annotations
@@ -189,15 +191,15 @@ function statusPill(s) {
 const NAV_ITEMS = [
   { sec: "Govern", items: [
     ["fleet", "Fleet"], ["keys", "Org keys"], ["pull", "Pull topology"],
-    ["actuate", "Actuate"], ["team", "Team"]] },
+    ["actuate", "Actuate"], ["billing", "Billing"], ["team", "Team"]] },
   { sec: "Observe", items: [["audit", "Audit"], ["quarantine", "Quarantine"]] },
 ];
 function visibleNav() {
   const isAud = me && me.role === "auditor";
   const isOwner = me && me.role === "owner";
   return NAV_ITEMS.map(s => ({ sec: s.sec, items: s.items.filter(([v]) =>
-    !(isAud && (v === "keys" || v === "pull" || v === "actuate"))
-      && !(!isOwner && v === "team")) }));
+    !(isAud && (v === "keys" || v === "pull" || v === "actuate" || v === "billing"))
+      && !(!isOwner && (v === "team" || v === "billing"))) }));
 }
 function shell(inner) {
   app.innerHTML = "";
@@ -674,6 +676,102 @@ async function actuateView(clusterId) {
   main.innerHTML = ""; main.appendChild(wrap);
 }
 
+/* ---------- Billing ---------- */
+async function billingView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const [lic, use, evs] = await Promise.all([
+    api("/v1/billing/license"), api("/v1/billing/usage"), api("/v1/billing/events")]);
+  if (lic.status === 401) return gate(lic);
+  const wrap = el("<div><h1>Billing</h1></div>");
+  if (lic.status === 403) {
+    wrap.appendChild(el(`<section class="notice"><p class="mut">Billing is
+      owner-scope — this role cannot see entitlement or usage data.</p></section>`));
+    main.innerHTML = ""; main.appendChild(wrap); return;
+  }
+  if (lic.status !== 200) {
+    main.innerHTML = `<p class="err" role="alert">${esc(errText(lic))}</p>`; return;
+  }
+  const L = lic.body || {};
+
+  const card = el(`<section class="card" style="cursor:default" aria-label="License">
+    <h2>Flat license</h2></section>`);
+  if (L.state === "none") {
+    card.appendChild(el(`<p class="mut">No license installed — self-host
+      flat track (offline-signed, no phone-home).</p>`));
+  } else {
+    card.appendChild(el(`<p>${statusPill(L.state)} <span class="mono">${esc(L.license_id)}</span>
+      <span class="mut">· expires ${esc(L.expires_at)} · scope ${esc(L.org_scope)}</span></p>`));
+    card.appendChild(el(`<div class="grid">
+      <div class="card" style="cursor:default"><b>Seats</b><p class="mut">${L.seats_used} / ${L.seats} used</p></div>
+      <div class="card" style="cursor:default"><b>Clusters</b><p class="mut">${L.clusters_used} / ${L.clusters} used</p></div>
+    </div>`));
+    if (L.state === "grace") {
+      card.appendChild(el(`<div class="notice"><p><strong>Grace window</strong> —
+        the license expired less than 14 days ago. Install a renewal to
+        stay entitled.</p></div>`));
+    }
+    const un = el(`<button>Uninstall license</button>`);
+    un.addEventListener("click", async () => {
+      un.disabled = true;
+      const res = await api("/v1/billing/license", { method: "DELETE" });
+      if (res.status !== 200) { card.appendChild(el(`<p class="err">${esc(errText(res))}</p>`)); return; }
+      billingView();
+    });
+    card.appendChild(un);
+  }
+  wrap.appendChild(card);
+
+  const inst = el(`<section class="card" style="cursor:default" aria-label="Install license">
+    <h2>Install license</h2>
+    <p class="mut">Paste the <span class="mono">ans_lic_</span> key issued
+    for this deployment — verified offline against the configured
+    verifier key.</p>
+    <label>License key <input id="bl-key" autocomplete="off" placeholder="ans_lic_…"></label>
+    <button id="bl-go">Verify &amp; install</button><div id="bl-out"></div></section>`);
+  inst.querySelector("#bl-go").addEventListener("click", async () => {
+    const out = inst.querySelector("#bl-out");
+    const key = inst.querySelector("#bl-key").value.trim();
+    if (!key) { out.innerHTML = "<p class='err'>license key required</p>"; return; }
+    const res = await api("/v1/billing/license",
+      { method: "POST", body: JSON.stringify({ license_key: key }) });
+    if (res.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(res))}</p>`; return; }
+    billingView();
+  });
+  wrap.appendChild(inst);
+
+  const useCard = el(`<section class="card" style="cursor:default" aria-label="Usage">
+    <h2>Metered usage</h2></section>`);
+  if (use.status === 200 && (use.body.rows || []).length) {
+    const U = use.body;
+    useCard.appendChild(el(`<p class="mut">${esc(U.month)} — derived from
+      ingested events (deduped).</p>`));
+    useCard.appendChild(el(`<table><thead><tr><th>org</th><th>events</th>
+      <th>committed records</th></tr></thead><tbody>${
+      U.rows.map(r => `<tr><td class="mono">${esc(r.org_id)}</td>
+        <td>${r.events_total}</td><td>${r.committed_records}</td></tr>`).join("")
+      }</tbody></table>`));
+  } else {
+    useCard.appendChild(el(`<p class="mut">No usage this month.</p>`));
+  }
+  wrap.appendChild(useCard);
+
+  if (evs.status === 200 && (evs.body.length || evs.body.events)) {
+    const rows = Array.isArray(evs.body) ? evs.body : (evs.body.events || []);
+    if (rows.length) {
+      wrap.appendChild(el(`<section class="card" style="cursor:default" aria-label="Billing events">
+        <h2>Webhook events</h2>
+        <table><thead><tr><th>event</th><th>type</th><th>live</th><th>received</th>
+        </tr></thead><tbody>${
+        rows.map(e => `<tr><td class="mono">${esc(e.event_id)}</td>
+          <td class="mono">${esc(e.event_type)}</td>
+          <td>${e.livemode ? "live" : "test"}</td>
+          <td class="mut">${esc(e.received_at)}</td></tr>`).join("")
+        }</tbody></table></section>`));
+    }
+  }
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
 /* ---------- Quarantine ---------- */
 async function quarantineView(orgId) {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
@@ -728,6 +826,7 @@ async function render() {
   if (nav === "audit") return auditView();
   if (nav === "team") return teamView();
   if (nav === "actuate") return actuateView();
+  if (nav === "billing") return billingView();
   if (nav === "quarantine") return quarantineView();
   return fleetView();
 }

@@ -179,6 +179,47 @@ class ActuateInvokeResult(BaseModel):
     error: str | None = None
 
 
+class LicenseInfo(BaseModel):
+    """Installed flat-license state + entitlement usage (spec §4.9).
+
+    ``state`` is derived: ``none`` | ``active`` | ``grace`` | ``expired``."""
+
+    state: str
+    license_id: str | None = None
+    org_scope: str | None = None
+    seats: int | None = None
+    clusters: int | None = None
+    expires_at: str | None = None
+    installed_at: str | None = None
+    installed_by: str | None = None
+    seats_used: int = 0
+    clusters_used: int = 0
+
+
+class UsageLine(BaseModel):
+    org_id: str
+    events_total: int
+    committed_records: int
+
+
+class UsagePeriod(BaseModel):
+    """Metered usage for one calendar month (spec §4.10/§7.7)."""
+
+    month: str
+    rows: list[UsageLine]
+
+
+class BillingEventInfo(BaseModel):
+    """A deduped billing-provider webhook event — payload stays server-
+    side; only the envelope is listed."""
+
+    event_id: str
+    provider: str
+    event_type: str
+    livemode: bool
+    received_at: str
+
+
 __all__ = [
     "EGRESS_SCHEMA_VERSION",
     "MAX_BATCH_EVENTS",
@@ -195,6 +236,10 @@ __all__ = [
     "OrgKeyInfo",
     "ActuateGrantInfo",
     "ActuateInvokeResult",
+    "BillingEventInfo",
+    "LicenseInfo",
+    "UsageLine",
+    "UsagePeriod",
     "PollStats",
     "PullClusterInfo",
     "ClusterSummary",

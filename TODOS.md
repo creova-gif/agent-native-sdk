@@ -19,8 +19,17 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   admin (ADR-011). **T11b.3 control-actuate landed (2026-12):** per-cluster
   invoke grants with action allowlist over the SDK `/mcp` actuate
   surface, encrypted customer-key storage, suspend/resume/revoke, full
-  invoke audit (ADR-012). Remaining:
-  UI, operator sessions (D36), dual-track billing, self-host packaging. **Demand-gated
+  invoke audit (ADR-012). **T11b.4/.5 landed (2026-12):** operator
+  sessions + RBAC (D36 — bootstrap/login/lockout/idle+absolute expiry,
+  must_rotate, owner-only team admin; ADR-013) and the zero-build
+  `/console` shell over all read/actuate surfaces (ADR-014), plus
+  Dockerfile + compose self-host packaging. **T11b.6 dual-track
+  billing landed (2026-12):** offline Ed25519 license keys
+  (install/get/uninstall, grace states, verify-only public key —
+  no phone-home, per TD-3a primary track) + event-derived monthly
+  usage rollup + signed Stripe webhook ingress with replay dedupe
+  (ADR-015); owner-only console Billing view. **EXP-A server
+  surface complete.** **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

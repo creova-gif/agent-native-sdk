@@ -50,7 +50,10 @@ Env: `PLANE_DSN` (Postgres; default local SQLite file),
 `PLANE_QUARANTINE_SECONDS` (default 300),
 `PLANE_PULL_MASTER_KEY` (urlsafe-b64 32-byte key — required to register
 pull clusters; generate with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`),
-`PLANE_PULL_INTERVAL_SECONDS` (>0 enables the background pull loop).
+`PLANE_PULL_INTERVAL_SECONDS` (>0 enables the background pull loop),
+`PLANE_LICENSE_PUBLIC_KEY` (urlsafe-b64 Ed25519 verify key — required
+to install license keys), `PLANE_STRIPE_WEBHOOK_SECRET` (`whsec_...` —
+required for the Stripe webhook ingress).
 
 ## Operator sessions (ADR-013, spec §3 D36)
 
@@ -76,9 +79,9 @@ session-expired + lockout interstitials, forced rotation, fleet
 grid/org rollup, records drill with `since_seq` paging + server-side
 `cluster_id`/`org_id` filters, org-key mint/list, pull topology
 (suspend/resume), actuate grants + invoke, the operator audit trail,
-quarantined-event inspection, and owner-only operator management;
-auditors see read views only. Approvals and billing views land with
-their backing surfaces.
+quarantined-event inspection, owner-only operator management, and an
+owner-only Billing view; auditors see read views only. The approvals
+view lands with its backing surface.
 
 ## Read path
 
@@ -89,6 +92,34 @@ sessions, `since_seq` paging), `GET /v1/quarantine?org_id=` — PENDING
 events past the quarantine bound, invisible to `/v1/records` —
 `GET /v1/audit?org_id=` — the `operator_audit` trail — and
 `GET /v1/actuate/actions` — the actuate action contract.
+
+## Dual-track billing (ADR-015, spec §4.9/§4.10/§7.7)
+
+**Flat track (primary, TD-3a):** an offline Ed25519-signed license key
+(`ans_lic_<b64url-payload>.<b64url-sig>`; payload carries
+`license_id`, `org_scope`, `seats`, `clusters`, `issued_at`,
+`expires_at`). `POST /v1/billing/license` verifies against
+`PLANE_LICENSE_PUBLIC_KEY` — fully offline, no phone-home — and
+installs the single active license (409 on duplicate);
+`GET /v1/billing/license` reports `none|active|grace|expired` plus
+seats/clusters *used* vs. entitled (14-day grace window);
+`DELETE` revokes. License state is reported, never enforced — billing
+is commercial telemetry, not a kill switch. Issuance is a separate
+operator-side tool; the plane cannot mint entitlement.
+
+**Metered track:** `GET /v1/billing/usage?month=YYYY-MM` aggregates
+`ingest_events` per org (`events_total`, `committed_records`) — usage
+is derived from the dedupe table, no separate metering pipeline.
+`POST /v1/billing/stripe-webhook` authenticates on
+`Stripe-Signature` alone (`t=,v1=` HMAC-SHA256 over `t.payload`, 300 s
+timestamp tolerance — the caller is Stripe, not a session), persists
+verified events to `billing_events`, and dedupes replays by
+`event_id`. Payloads stay server-side.
+
+All billing routes require an owner session or `X-Admin-Token`
+(`403 INSUFFICIENT_ROLE` for operator/auditor); the Stripe webhook is
+signature-authed instead. `license.install`/`license.revoke` and every
+webhook event are audit-logged.
 
 ## Pull topology (ADR-011)
 

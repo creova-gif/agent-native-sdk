@@ -31,7 +31,7 @@ BOOTSTRAP = "live-bootstrap"
 _SCHEMA_TABLES = (
     "ingest_events", "org_keys", "operator_audit",
     "pull_credentials", "pull_clusters", "actuate_grants",
-    "operators", "sessions",
+    "operators", "sessions", "licenses", "billing_events",
 )
 
 
@@ -313,3 +313,94 @@ def test_pg_operator_sessions(live_plane: Any) -> None:
     actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
     assert "operator.bootstrap" in actions
     assert "operator.disable" in actions
+
+
+@requires_live
+def test_pg_billing_license_usage_webhook(live_plane: Any) -> None:
+    """License lifecycle + usage rollup + Stripe webhook dedupe on the
+    real PG backend."""
+    import hashlib
+    import hmac
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from agent_native_control_plane.billing import (
+        generate_issuer_keypair,
+        issue_license,
+    )
+
+    client, store = live_plane
+    priv, pub = generate_issuer_keypair()
+    os.environ["PLANE_LICENSE_PUBLIC_KEY"] = pub
+    os.environ["PLANE_STRIPE_WEBHOOK_SECRET"] = "whsec_pgtest"
+
+    # install a license as admin-token actor
+    expires = (datetime.now(UTC) + timedelta(days=365)).isoformat()
+    key = issue_license(
+        priv, org_id="live-org", seats=10, clusters=5, expires_at=expires
+    )
+    r = client.post(
+        "/v1/billing/license",
+        json={"license_key": key},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    lic = r.json()
+    assert lic["state"] == "active"
+    assert lic["org_scope"] == "live-org" and lic["seats"] == 10
+
+    got = client.get(
+        "/v1/billing/license", headers={"X-Admin-Token": BOOTSTRAP}
+    ).json()
+    assert got["license_id"] == lic["license_id"]
+
+    # usage rollup across ingested events
+    secret = _mint(client)
+    h = {"Authorization": f"Bearer {secret}"}
+    r = client.post(
+        "/v1/ingest/events",
+        json={
+            "schema_version": "agent-sdk-egress/1",
+            "cluster_instance_id": "pg-inst",
+            "batch_id": "b-bill",
+            "events": [_ev(uuid.uuid4().hex), _ev(uuid.uuid4().hex)],
+        },
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    usage = client.get(
+        "/v1/billing/usage", headers={"X-Admin-Token": BOOTSTRAP}
+    ).json()
+    assert usage["rows"], usage
+    assert usage["rows"][0]["committed_records"] >= 1
+
+    # signed Stripe webhook — insert + replay dedupe on PG
+    event_id = "evt_pg_1"
+    payload = json.dumps({
+        "id": event_id,
+        "type": "invoice.paid",
+        "data": {"object": {"id": "in_1"}},
+    }).encode()
+    ts = int(datetime.now(UTC).timestamp())
+    sig = hmac.new(
+        b"whsec_pgtest", f"{ts}.".encode() + payload, hashlib.sha256
+    ).hexdigest()
+    headers = {"Stripe-Signature": f"t={ts},v1={sig}"}
+    r = client.post("/v1/billing/stripe-webhook", content=payload, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"received": True, "deduped": False}
+    r = client.post("/v1/billing/stripe-webhook", content=payload, headers=headers)
+    assert r.json()["deduped"] is True
+
+    events = client.get(
+        "/v1/billing/events", headers={"X-Admin-Token": BOOTSTRAP}
+    ).json()
+    assert any(e["event_id"] == event_id for e in events)
+
+    # uninstall revokes the license row
+    r = client.delete(
+        "/v1/billing/license", headers={"X-Admin-Token": BOOTSTRAP}
+    )
+    assert r.status_code == 200, r.text
+    row = store.get_license()
+    assert row is None or row.revoked_at is not None

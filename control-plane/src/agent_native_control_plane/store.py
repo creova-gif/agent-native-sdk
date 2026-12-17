@@ -168,6 +168,47 @@ class SessionRow:
     revoked_at: str | None = None
 
 
+@dataclass(slots=True)
+class LicenseRow:
+    """An installed flat-track license (spec §4.9/D16) — Ed25519-signed
+    entitlement verified offline at install time; state (active/grace/
+    expired) is derived from ``expires_at`` at read time."""
+
+    license_id: str
+    org_scope: str
+    seats: int
+    clusters: int
+    expires_at: str
+    payload_json: str
+    signature: str
+    installed_at: str
+    installed_by: str
+    revoked_at: str | None = None
+
+
+@dataclass(slots=True)
+class BillingEventRow:
+    """A deduped billing-provider webhook event (spec §7.7) — raw payload
+    retained for reconciliation; ``event_id`` is the dedupe key."""
+
+    event_id: str
+    provider: str
+    event_type: str
+    livemode: int
+    payload_json: str
+    received_at: str
+
+
+@dataclass(slots=True)
+class UsageRow:
+    """Metered usage derived from ingest events (spec §7.7) — dedupe by
+    ``event_uuid`` upstream means counts are honest by construction."""
+
+    org_id: str
+    events_total: int
+    committed_records: int
+
+
 @runtime_checkable
 class PlaneStore(Protocol):
     """Persistence contract the ingestion + read routers depend on."""
@@ -323,6 +364,26 @@ class PlaneStore(Protocol):
         must_rotate: int, actor: str,
     ) -> bool: ...
 
+    def install_license(
+        self, *, license_id: str, org_scope: str, seats: int, clusters: int,
+        expires_at: str, payload_json: str, signature: str, actor: str,
+    ) -> LicenseRow | None: ...
+
+    def get_license(self) -> LicenseRow | None: ...
+
+    def revoke_license(self, license_id: str, *, actor: str) -> bool: ...
+
+    def put_billing_event(
+        self, *, event_id: str, provider: str, event_type: str,
+        livemode: int, payload_json: str,
+    ) -> bool: ...
+
+    def list_billing_events(
+        self, *, provider: str | None = None, limit: int = 100
+    ) -> list[BillingEventRow]: ...
+
+    def billing_usage(self, *, start: str, end: str) -> list[UsageRow]: ...
+
 
 _SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
@@ -426,6 +487,28 @@ CREATE TABLE IF NOT EXISTS sessions (
     revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_operator ON sessions (operator_id);
+
+CREATE TABLE IF NOT EXISTS licenses (
+    license_id TEXT PRIMARY KEY,
+    org_scope TEXT NOT NULL,
+    seats INTEGER NOT NULL,
+    clusters INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    installed_at TEXT NOT NULL,
+    installed_by TEXT NOT NULL,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS billing_events (
+    event_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    livemode INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
 """
 
 _EVENT_COLS = (
@@ -577,6 +660,51 @@ _PULL_CLUSTER_COLS = (
     "last_polled_at, last_error, created_at"
 )
 
+
+
+
+_LICENSE_COLS = (
+    "license_id, org_scope, seats, clusters, expires_at, payload_json, "
+    "signature, installed_at, installed_by, revoked_at"
+)
+
+_BILLING_EVENT_COLS = (
+    "event_id, provider, event_type, livemode, payload_json, received_at"
+)
+
+
+def _license_row(r: Any) -> LicenseRow:
+    row = (
+        dict(zip(_LICENSE_COLS.split(", "), r, strict=True))
+        if not isinstance(r, dict) else r
+    )
+    return LicenseRow(
+        license_id=row["license_id"],
+        org_scope=row["org_scope"],
+        seats=row["seats"],
+        clusters=row["clusters"],
+        expires_at=row["expires_at"],
+        payload_json=row["payload_json"],
+        signature=row["signature"],
+        installed_at=row["installed_at"],
+        installed_by=row["installed_by"],
+        revoked_at=row["revoked_at"],
+    )
+
+
+def _billing_event_row(r: Any) -> BillingEventRow:
+    row = (
+        dict(zip(_BILLING_EVENT_COLS.split(", "), r, strict=True))
+        if not isinstance(r, dict) else r
+    )
+    return BillingEventRow(
+        event_id=row["event_id"],
+        provider=row["provider"],
+        event_type=row["event_type"],
+        livemode=row["livemode"],
+        payload_json=row["payload_json"],
+        received_at=row["received_at"],
+    )
 
 class SQLitePlaneStore:
     """SQLite plane store — deterministic dev/test lane + self-host-lite.
@@ -1444,6 +1572,119 @@ class SQLitePlaneStore:
             return cur.rowcount > 0
 
 
+    def install_license(
+        self, *, license_id: str, org_scope: str, seats: int, clusters: int,
+        expires_at: str, payload_json: str, signature: str, actor: str,
+    ) -> LicenseRow | None:
+        at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                dup = conn.execute(
+                    "SELECT 1 FROM licenses WHERE license_id = ?", (license_id,)
+                ).fetchone()
+                if dup is not None:
+                    conn.rollback()
+                    return None
+                conn.execute(
+                    f"INSERT INTO licenses ({_LICENSE_COLS}) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                    (
+                        license_id, org_scope, seats, clusters, expires_at,
+                        payload_json, signature, at, actor,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        actor, "license.install", license_id, None, at,
+                        json.dumps({"expires_at": expires_at, "org_scope": org_scope}),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return self.get_license()
+
+    def get_license(self) -> LicenseRow | None:
+        row = self._require().execute(
+            f"SELECT {_LICENSE_COLS} FROM licenses WHERE revoked_at IS NULL "
+            "ORDER BY installed_at DESC LIMIT 1"
+        ).fetchone()
+        return _license_row(dict(row)) if row else None
+
+    def revoke_license(self, license_id: str, *, actor: str) -> bool:
+        at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE licenses SET revoked_at = ? "
+                    "WHERE license_id = ? AND revoked_at IS NULL",
+                    (at, license_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, org_id, "
+                        "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "license.revoke", license_id, None, at, "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def put_billing_event(
+        self, *, event_id: str, provider: str, event_type: str,
+        livemode: int, payload_json: str,
+    ) -> bool:
+        cur = self._require().execute(
+            f"INSERT OR IGNORE INTO billing_events ({_BILLING_EVENT_COLS}) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (event_id, provider, event_type, livemode, payload_json, _utcnow()),
+        )
+        return cur.rowcount > 0
+
+    def list_billing_events(
+        self, *, provider: str | None = None, limit: int = 100
+    ) -> list[BillingEventRow]:
+        if provider is None:
+            rows = self._require().execute(
+                f"SELECT {_BILLING_EVENT_COLS} FROM billing_events "
+                "ORDER BY received_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = self._require().execute(
+                f"SELECT {_BILLING_EVENT_COLS} FROM billing_events "
+                "WHERE provider = ? ORDER BY received_at DESC LIMIT ?",
+                (provider, limit),
+            ).fetchall()
+        return [_billing_event_row(dict(r)) for r in rows]
+
+    def billing_usage(self, *, start: str, end: str) -> list[UsageRow]:
+        rows = self._require().execute(
+            "SELECT org_id, COUNT(*) AS events_total, "
+            "SUM(CASE WHEN state = ? THEN 1 ELSE 0 END) AS committed "
+            "FROM ingest_events WHERE ingested_at >= ? AND ingested_at < ? "
+            "GROUP BY org_id ORDER BY org_id",
+            (STATE_COMMIT_CONFIRMED, start, end),
+        ).fetchall()
+        return [
+            UsageRow(
+                org_id=r["org_id"],
+                events_total=r["events_total"],
+                committed_records=r["committed"],
+            )
+            for r in rows
+        ]
+
+
 class PostgresPlaneStore:
     """Postgres plane store — production lane (``[pg]`` extra).
 
@@ -2210,6 +2451,123 @@ class PostgresPlaneStore:
         return bool(cur.rowcount > 0)
 
 
+    def install_license(
+        self, *, license_id: str, org_scope: str, seats: int, clusters: int,
+        expires_at: str, payload_json: str, signature: str, actor: str,
+    ) -> LicenseRow | None:
+        at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur:
+            cur.execute("BEGIN")
+            try:
+                cur.execute(
+                    "SELECT 1 FROM licenses WHERE license_id = %s", (license_id,)
+                )
+                if cur.fetchone() is not None:
+                    cur.execute("ROLLBACK")
+                    return None
+                cur.execute(
+                    f"INSERT INTO licenses ({_LICENSE_COLS}) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)",
+                    (
+                        license_id, org_scope, seats, clusters, expires_at,
+                        payload_json, signature, at, actor,
+                    ),
+                )
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (
+                        actor, "license.install", license_id, None, at,
+                        json.dumps({"expires_at": expires_at, "org_scope": org_scope}),
+                    ),
+                )
+                cur.execute("COMMIT")
+            except Exception:
+                cur.execute("ROLLBACK")
+                raise
+        return self.get_license()
+
+    def get_license(self) -> LicenseRow | None:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"SELECT {_LICENSE_COLS} FROM licenses WHERE revoked_at IS NULL "
+                "ORDER BY installed_at DESC LIMIT 1"
+            )
+            row = cur.fetchone()
+        return _license_row(row) if row else None
+
+    def revoke_license(self, license_id: str, *, actor: str) -> bool:
+        at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur:
+            cur.execute("BEGIN")
+            try:
+                cur.execute(
+                    "UPDATE licenses SET revoked_at = %s "
+                    "WHERE license_id = %s AND revoked_at IS NULL",
+                    (at, license_id),
+                )
+                ok = bool(cur.rowcount > 0)
+                if ok:
+                    cur.execute(
+                        "INSERT INTO operator_audit (actor, action, target, org_id, "
+                        "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                        (actor, "license.revoke", license_id, None, at, "{}"),
+                    )
+                cur.execute("COMMIT")
+            except Exception:
+                cur.execute("ROLLBACK")
+                raise
+        return ok
+
+    def put_billing_event(
+        self, *, event_id: str, provider: str, event_type: str,
+        livemode: int, payload_json: str,
+    ) -> bool:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"INSERT INTO billing_events ({_BILLING_EVENT_COLS}) "
+                "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                (event_id, provider, event_type, livemode, payload_json, _utcnow()),
+            )
+            return bool(cur.rowcount > 0)
+
+    def list_billing_events(
+        self, *, provider: str | None = None, limit: int = 100
+    ) -> list[BillingEventRow]:
+        with self._conn().cursor() as cur:
+            if provider is None:
+                cur.execute(
+                    f"SELECT {_BILLING_EVENT_COLS} FROM billing_events "
+                    "ORDER BY received_at DESC LIMIT %s",
+                    (limit,),
+                )
+            else:
+                cur.execute(
+                    f"SELECT {_BILLING_EVENT_COLS} FROM billing_events "
+                    "WHERE provider = %s ORDER BY received_at DESC LIMIT %s",
+                    (provider, limit),
+                )
+            rows = cur.fetchall()
+        return [_billing_event_row(r) for r in rows]
+
+    def billing_usage(self, *, start: str, end: str) -> list[UsageRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT org_id, COUNT(*) AS events_total, "
+                "SUM(CASE WHEN state = %s THEN 1 ELSE 0 END) AS committed "
+                "FROM ingest_events WHERE ingested_at >= %s AND ingested_at < %s "
+                "GROUP BY org_id ORDER BY org_id",
+                (STATE_COMMIT_CONFIRMED, start, end),
+            )
+            rows = cur.fetchall()
+        return [
+            UsageRow(org_id=r[0], events_total=r[1], committed_records=r[2])
+            for r in rows
+        ]
+
+
 _PG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ingest_events (
     seq BIGSERIAL PRIMARY KEY,
@@ -2314,6 +2672,28 @@ CREATE TABLE IF NOT EXISTS sessions (
     revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_operator ON sessions (operator_id);
+
+CREATE TABLE IF NOT EXISTS licenses (
+    license_id TEXT PRIMARY KEY,
+    org_scope TEXT NOT NULL,
+    seats BIGINT NOT NULL,
+    clusters BIGINT NOT NULL,
+    expires_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    installed_at TEXT NOT NULL,
+    installed_by TEXT NOT NULL,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS billing_events (
+    event_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    livemode BIGINT NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
 """
 
 
@@ -2336,9 +2716,12 @@ def new_key_material() -> tuple[str, str]:
 
 
 __all__ = [
+    "BillingEventRow",
     "ClusterRow",
     "EventRow",
     "EventStats",
+    "LicenseRow",
+    "UsageRow",
     "OrgKeyRow",
     "OrgRow",
     "ActuateGrantRow",
