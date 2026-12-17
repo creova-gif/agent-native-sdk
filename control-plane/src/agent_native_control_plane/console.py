@@ -8,7 +8,9 @@ governance-console posture.
 
 Views implemented (spec §4): Login (§4.1 incl. session-expired
 interstitial + lockout envelope), Fleet grid (§4.3) with the
-empty-fleet connect panel (§4.2 lite — org-key mint + copy-once warning),
+empty-fleet connect ceremony (§4.2 — topology note, copy-once key mint,
+config snippet, listening wait state with 60 s dead-air diagnostic +
+test-event affordance, first-event payoff deep-link),
 Records drill (§4.6 paging), Org Keys (§4.7 mint/list for
 owner/operator; hidden for auditor), Billing (§4.9/§4.10 — license
 state + entitlement usage, install/uninstall, monthly usage, webhook
@@ -193,7 +195,8 @@ function statusPill(s) {
 }
 const NAV_ITEMS = [
   { sec: "Govern", items: [
-    ["fleet", "Fleet"], ["approvals", "Approvals"], ["keys", "Org keys"],
+    ["fleet", "Fleet"], ["connect", "Connect"],
+    ["approvals", "Approvals"], ["keys", "Org keys"],
     ["pull", "Pull topology"],
     ["actuate", "Actuate"], ["billing", "Billing"], ["team", "Team"]] },
   { sec: "Observe", items: [["audit", "Audit"], ["quarantine", "Quarantine"],
@@ -203,7 +206,7 @@ function visibleNav() {
   const isAud = me && me.role === "auditor";
   const isOwner = me && me.role === "owner";
   return NAV_ITEMS.map(s => ({ sec: s.sec, items: s.items.filter(([v]) =>
-    !(isAud && (v === "keys" || v === "pull" || v === "actuate" || v === "billing"))
+    !(isAud && (v === "keys" || v === "pull" || v === "actuate" || v === "billing" || v === "connect"))
       && !(!isOwner && (v === "team" || v === "billing"))) }));
 }
 function shell(inner) {
@@ -319,15 +322,11 @@ async function fleetView() {
   const clusters = cl.body.clusters, orgs = og.body.orgs;
   const wrap = el("<div><h1>Fleet</h1></div>");
   if (!clusters.length) {
-    wrap.appendChild(el(`<section class="notice" aria-label="Connect a cluster">
-      <h2>Connect your first cluster</h2>
-      <ol><li>Mint a per-org ingestion key below (copy-once).</li>
-      <li>Set it on the SDK: <span class="mono">AGENT_SDK_EGRESS_KEY</span> +
-      <span class="mono">AGENT_SDK_EGRESS_URL</span>.</li>
-      <li>The cluster card appears when the first egress batch lands.</li></ol>
-      ${me.role === "auditor" ? "<p class='mut'>Auditors cannot mint keys — ask an owner/operator.</p>" : ""}
-      </section>`));
-    if (me.role !== "auditor") wrap.appendChild(mintPanel("org-a"));
+    if (me.role !== "auditor") return connectView();
+    wrap.appendChild(el(`<section class="notice" aria-label="Empty fleet">
+      <h2>No clusters yet</h2>
+      <p class='mut'>Auditors cannot mint keys — ask an owner/operator to run
+      the connect ceremony.</p></section>`));
   } else {
     const g = el(`<div class="grid" role="list"></div>`);
     for (const c of clusters) {
@@ -353,6 +352,132 @@ async function fleetView() {
       }</tbody></table></div>`));
   }
   main.innerHTML = ""; main.appendChild(wrap);
+}
+
+/* ---------- Connect ceremony (§4.2, D31) ---------- */
+function connectView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const wrap = el("<div><h1>Connect a cluster</h1></div>");
+  wrap.appendChild(el(`<p class="mut">The identity contract is asymmetric:
+    <code>cluster_id</code> lives at the SDK (the wire identity); the plane
+    name is a display label. Push is the default — the SDK flushes its egress
+    outbox here; pull means this plane polls a reachable instance instead
+    (run that under Pull topology).</p>`));
+
+  // 2 · org-key mint (copy-once)
+  const mint = el(`<section class="card" style="cursor:default">
+    <h2>1 · Mint an ingestion key</h2>
+    <form id="cc-mint"><label>Org id
+      <input name="org_id" required pattern="[A-Za-z0-9_.\-]{1,128}" value="org-a"></label>
+    <button class="act" type="submit">Mint key</button></form>
+    <div id="cc-out"></div></section>`);
+  wrap.appendChild(mint);
+  const steps = el("<div></div>");
+  wrap.appendChild(steps);
+  mint.querySelector("#cc-mint").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const org = new FormData(e.target).get("org_id");
+    const r = await api("/v1/keys", { method: "POST",
+      body: JSON.stringify({ org_id: org }) });
+    const out = mint.querySelector("#cc-out");
+    if (r.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+    const secret = r.body.secret;
+    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once — this key
+      cannot be retrieved again.</strong> It binds to
+      <span class="mono">X-Org-Id: ${esc(org)}</span>; a key minted for
+      <span class="mono">"default"</span> reports under the ungrouped org.</p>
+      <p class="mono">${esc(secret)}</p></div>`;
+    mint.querySelector("button").disabled = true;
+    ceremonyAfterMint(steps, org, secret);
+  });
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
+function ceremonyAfterMint(steps, org, secret) {
+  // 3 · config snippet — identity at the SDK (D25)
+  steps.innerHTML = "";
+  steps.appendChild(el(`<section class="card" style="cursor:default">
+    <h2>2 · Configure the SDK</h2>
+    <pre class="mono" style="white-space:pre-wrap">AgentNativeSDK(
+    app_name="your-app",
+    egress_db_path="./sdk_egress_queue.db",
+    cluster_id="prod-1",          # wire identity — pick a stable id
+)
+# env
+AGENT_SDK_EGRESS_URL=${esc(location.origin)}
+AGENT_SDK_EGRESS_KEY=${esc(secret.slice(0, 12))}…  # the key above</pre>
+    <p class="mut">Poll the plane when ready — or leave this open and the
+    listener below catches the first batch.</p></section>`));
+
+  // 4 · listening wait state — elapsed timer + dead-air diagnostic
+  const wait = el(`<section class="card" style="cursor:default">
+    <h2>3 · Listening for the first event</h2>
+    <p id="cc-timer"><span class="dot warn"></span> waiting — 0s elapsed</p>
+    <div id="cc-dead"></div>
+    <p><button class="act" id="cc-skip">Skip to fleet</button></p></section>`);
+  steps.appendChild(wait);
+  const t0 = Date.now();
+  const timer = wait.querySelector("#cc-timer");
+  const dead = wait.querySelector("#cc-dead");
+  let timerId = setInterval(async () => {
+    const secs = Math.floor((Date.now() - t0) / 1000);
+    timer.innerHTML = `<span class="dot warn"></span> waiting — ${secs}s elapsed`;
+    if (secs >= 60 && !dead.innerHTML) {
+      dead.innerHTML = `<p class="mut">No events yet — check:</p>
+        <ul class="mut"><li><code>egress_db_path</code> set on the SDK?</li>
+        <li><code>AGENT_SDK_EGRESS_URL</code> points at this plane?</li>
+        <li>the key scoped <code>ingest-write</code> for <code>${esc(org)}</code>?</li>
+        <li>the SDK process is running and committed a keyed mutation?</li></ul>
+        <p><button class="act" id="cc-test">Send test event</button>
+        <span class="mut" id="cc-test-out"></span></p>`;
+      dead.querySelector("#cc-test").addEventListener("click", async () => {
+        const tr = await fetch("/v1/ingest/events", { method: "POST",
+          headers: { "content-type": "application/json",
+            "authorization": `Bearer ${secret}` },
+          body: JSON.stringify({
+            schema_version: "agent-sdk-egress/1",
+            cluster_instance_id: "connect-ceremony",
+            batch_id: "connect-test-" + Date.now(),
+            events: [{
+              event_uuid: crypto.randomUUID(),
+              schema_version: "agent-sdk-egress/1",
+              kind: "record.committed",
+              state: "COMMIT_CONFIRMED",
+              org_id: org,
+              cluster_instance_id: "connect-ceremony",
+              cluster_id: "connect-test",
+              occurred_at: new Date().toISOString(),
+              idempotency_key: "connect-test",
+              record_seq: 1,
+              payload: { action_name: "connect_test",
+                note: "sent by the connect ceremony" },
+            }]}) });
+        dead.querySelector("#cc-test-out").textContent =
+          tr.ok ? " sent." : ` ${tr.status} ${await tr.text()}`;
+      });
+    }
+    const cr = await api(`/v1/clusters?org_id=${encodeURIComponent(org)}`);
+    if (cr.status === 200 && (cr.body.clusters || []).length) {
+      clearInterval(timerId);
+      payoff(steps, cr.body.clusters[0], org);
+    }
+  }, 4000);
+  wait.querySelector("#cc-skip").addEventListener("click", () => {
+    clearInterval(timerId); nav = "fleet"; render();
+  });
+}
+
+function payoff(steps, cluster, org) {
+  // 5–6 · first-event confirmation + cluster identity echo
+  steps.appendChild(el(`<section class="card" style="cursor:default" aria-live="polite">
+    <h2>${statusPill("connected")} First batch received</h2>
+    <p><b class="mono">${esc(cluster.cluster_id)}</b> reported
+      ${cluster.events_total} event(s) — the wire identity is
+      <code>cluster_id</code>; set a display name at the SDK, not here.</p>
+    <p><button class="act" id="cc-drill">View first records</button></p>
+    </section>`));
+  steps.querySelector("#cc-drill").addEventListener("click", () =>
+    drill(cluster.cluster_id));
 }
 
 function mintPanel(orgId) {
@@ -955,6 +1080,7 @@ async function render() {
   if (nav === "quarantine") return quarantineView();
   if (nav === "approvals") return approvalsView();
   if (nav === "egress") return egressView();
+  if (nav === "connect") return connectView();
   return fleetView();
 }
 
