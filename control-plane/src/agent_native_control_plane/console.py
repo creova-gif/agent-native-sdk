@@ -219,7 +219,8 @@ const NAV_ITEMS = [
     ["pull", "Pull topology"],
     ["actuate", "Actuate"], ["billing", "Billing"], ["team", "Team"]] },
   { sec: "Observe", items: [["audit", "Audit"], ["quarantine", "Quarantine"],
-    ["egress", "Egress"]] },
+    ["egress", "Egress"], ["alerts", "Alerts"]] },
+  { sec: "System", items: [["settings", "Settings"]] },
 ];
 function visibleNav() {
   const isAud = me && me.role === "auditor";
@@ -1206,7 +1207,149 @@ async function render() {
   if (nav === "approvals") return approvalsView();
   if (nav === "egress") return egressView();
   if (nav === "connect") return connectView();
+  if (nav === "alerts") return alertsView();
+  if (nav === "settings") return settingsView();
   return fleetView();
+}
+
+/* ---------- Alerts (§5.3 triage) ---------- */
+async function alertsView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const r = await api("/v1/alerts");
+  if (r.status === 401) return gate(r);
+  if (r.status !== 200) { main.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+  const alerts = r.body.alerts || [];
+  const wrap = el("<div><h1>Alerts</h1></div>");
+  if (!alerts.length) {
+    wrap.appendChild(el(`<p class="mut">No alerts — conditions evaluated are
+      gap markers, quarantine backlog, approval TTL &lt;120s, pull loss,
+      stale clusters, billing failures.</p>`));
+  } else {
+    const tbl = el(`<table><thead><tr><th>condition</th><th>cluster</th>
+      <th>org</th><th>detail</th><th>state</th><th>fired</th><th></th></tr></thead>
+      <tbody></tbody></table>`);
+    const tb = tbl.querySelector("tbody");
+    for (const a of alerts) {
+      const tr = el(`<tr><td>${statusPill(a.condition)}</td>
+        <td class="mono">${esc(a.cluster_id || "—")}</td>
+        <td class="mono">${esc(a.org_id || "—")}</td>
+        <td>${esc(a.detail)}</td><td>${statusPill(a.state)}</td>
+        <td class="mono">${esc(ago(a.fired_at))}</td><td></td></tr>`);
+      const cell = tr.lastElementChild;
+      const go = el(`<button class="act">Open</button>`);
+      go.addEventListener("click", () => {
+        if (a.deep_link === "cluster" && a.cluster_id) drill(a.cluster_id);
+        else if (a.deep_link === "egress") { nav = "egress"; render(); }
+        else if (a.deep_link === "approvals") { nav = "approvals"; render(); }
+        else if (a.deep_link === "billing") { nav = "billing"; render(); }
+      });
+      cell.appendChild(go);
+      if (a.state === "open") {
+        const ack = el(`<button class="act" style="margin-left:.4rem;opacity:.7">Ack</button>`);
+        ack.addEventListener("click", async () => {
+          const ar = await api(`/v1/alerts/${encodeURIComponent(a.alert_id)}/ack`,
+            { method: "POST" });
+          if (ar.status === 200) alertsView();
+        });
+        cell.appendChild(ack);
+      }
+      tb.appendChild(tr);
+    }
+    wrap.appendChild(tbl);
+  }
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
+/* ---------- Settings (§4.11) ---------- */
+async function settingsView() {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const wrap = el("<div><h1>Settings</h1></div>");
+  // operator profile + session
+  wrap.appendChild(el(`<section class="card" style="cursor:default">
+    <h2>Operator</h2>
+    <p>${esc(me.email)} · ${statusPill(me.role)}</p>
+    <p class="mut">Server-side session — idle 12h, absolute 7d. Role changes
+    revoke sessions.</p></section>`));
+  // data residency (§7.2) — honest display of the local store
+  wrap.appendChild(el(`<section class="card" style="cursor:default">
+    <h2>Data residency</h2>
+    <p class="mut">Self-hosted — governance metadata stays in this deployment's
+    store (SQLite/Postgres per PLANE_DSN). Raw snapshots never leave the
+    customer VPC (§7.4 redacted-minimal pull envelope).</p></section>`));
+  // alert destinations (owner-only per §7.3)
+  if (me.role === "owner") {
+    const dsec = el(`<section class="card" style="cursor:default">
+      <h2>Alert destinations</h2><div id="dest-list"></div>
+      <form id="dest-add"><label>Webhook URL (https only — §7.3 SSRF rules)
+        <input name="url" required placeholder="https://hooks.example.dev/x"></label>
+      <button class="act" type="submit">Add destination</button>
+      <p class="mut" id="dest-msg"></p></form></section>`);
+    wrap.appendChild(dsec);
+    const list = dsec.querySelector("#dest-list");
+    const msg = dsec.querySelector("#dest-msg");
+    async function dests() {
+      const r = await api("/v1/alerts/destinations");
+      if (r.status !== 200) { list.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+      const ds = r.body.destinations || [];
+      list.innerHTML = ds.length ? "" : `<p class="mut">No destinations —
+        alerts render here and on the Alerts view only.</p>`;
+      for (const d of ds) {
+        const row = el(`<p class="mono" style="font-size:.85rem">
+          ${statusPill(d.enabled ? "enabled" : "disabled")} ${esc(d.url)} </p>`);
+        const tog = el(`<button class="act">${d.enabled ? "Disable" : "Enable"}</button>`);
+        tog.addEventListener("click", async () => {
+          await api(`/v1/alerts/destinations/${d.dest_id}/toggle`, { method: "POST" });
+          dests();
+        });
+        const del = el(`<button class="act" style="margin-left:.4rem;opacity:.7">Remove</button>`);
+        del.addEventListener("click", async () => {
+          await api(`/v1/alerts/destinations/${d.dest_id}`, { method: "DELETE" });
+          dests();
+        });
+        row.appendChild(tog); row.appendChild(del);
+        list.appendChild(row);
+      }
+    }
+    dsec.querySelector("#dest-add").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = new FormData(e.target).get("url");
+      const r = await api("/v1/alerts/destinations",
+        { method: "POST", body: JSON.stringify({ url }) });
+      if (r.status === 200) { e.target.reset(); msg.textContent = ""; dests(); }
+      else msg.innerHTML = `<span class="err">${esc(errText(r))}</span>`;
+    });
+    dests();
+    // danger zone (§7.2)
+    const dz = el(`<section class="card" style="cursor:default;border-color:var(--err)">
+      <h2>Danger zone</h2>
+      <p class="mut">Delete an org's tenant data — ingest events, keys, pull
+      registrations + credentials, actuate grants, alerts. Audit-logged as
+      <code>tenant.delete</code>. Irreversible.</p>
+      <form id="dz-form"><label>Org id to delete
+        <input name="org_id" required></label>
+      <label>Type the org id to confirm
+        <input name="confirm" required></label>
+      <button class="act" type="submit" style="background:var(--err)">Delete org data</button>
+      <p id="dz-msg"></p></form></section>`);
+    wrap.appendChild(dz);
+    dz.querySelector("#dz-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const r = await api("/v1/admin/delete-org-data", { method: "POST",
+        body: JSON.stringify({ org_id: fd.get("org_id"), confirm: fd.get("confirm") }) });
+      const m = dz.querySelector("#dz-msg");
+      m.innerHTML = r.status === 200
+        ? `<span class="mut">deleted: ${esc(JSON.stringify(r.body.deleted))}</span>`
+        : `<span class="err">${esc(errText(r))}</span>`;
+    });
+  } else {
+    wrap.appendChild(el(`<p class="mut">Alert destinations and the danger
+      zone are owner-only (§7.3).</p>`));
+  }
+  // audit export
+  wrap.appendChild(el(`<p><a class="mono" href="/v1/audit?limit=1000" download
+    style="color:var(--acc-ink)">Export operator audit log →</a></p>`));
+  main.innerHTML = ""; main.appendChild(wrap);
 }
 
 /* ---------- Keyboard map (§5.10, D34) ---------- */

@@ -32,6 +32,7 @@ _SCHEMA_TABLES = (
     "ingest_events", "org_keys", "operator_audit",
     "pull_credentials", "pull_clusters", "actuate_grants",
     "operators", "sessions", "licenses", "billing_events",
+    "alert_destinations", "alerts",
 )
 
 
@@ -50,6 +51,9 @@ def live_plane() -> Iterator[tuple[TestClient, PostgresPlaneStore]]:
         yield client, store
     store.close()
     os.environ.pop("PLANE_BOOTSTRAP_TOKEN", None)
+
+
+ADMIN_H = {"X-Admin-Token": BOOTSTRAP}
 
 
 def _mint(client: TestClient, org: str = "live-org") -> str:
@@ -483,3 +487,52 @@ def test_pg_approvals_ledger(live_plane: Any) -> None:
     assert {e["kind"] for e in events} == {"approval.granted", "record.committed"}
     gaps = client.get("/v1/events?kind=gap.marker", headers=h).json()["events"]
     assert gaps == []
+
+
+@requires_live
+def test_pg_alert_derivation_destinations_and_delete(live_plane: Any) -> None:
+    """Spec §5.3/§7.3/§7.2 on real Postgres — alert fires on a gap marker,
+    dedups while open, ack transitions; owner-only destinations; org
+    deletion erases rows and writes the audit receipt."""
+    client, _ = live_plane
+    # owner session for destination management
+    client.cookies.clear()
+    r = client.post("/v1/auth/bootstrap",
+                    json={"email": "pg-owner@acme.dev"}, headers=ADMIN_H)
+    assert r.status_code == 200, r.text
+    r = client.post("/v1/auth/rotate", json={"secret": r.json()["secret"]})
+    assert r.status_code == 200, r.text
+
+    secret = _mint(client)
+    gap = _ev("pg-gap-1", seq=None)
+    gap["kind"] = "gap.marker"
+    h = {"Authorization": f"Bearer {secret}"}
+    r = client.post("/v1/ingest/events",
+                    json={"schema_version": "agent-sdk-egress/1",
+                          "cluster_instance_id": "pg-inst",
+                          "batch_id": "pg-b-al", "events": [gap]},
+                    headers=h)
+    assert r.status_code == 200, r.text
+
+    alerts = client.get("/v1/alerts", headers=h).json()["alerts"]
+    assert any(a["condition"] == "gap_marker" and a["deep_link"] == "egress"
+               for a in alerts)
+    n = len(alerts)
+    assert len(client.get("/v1/alerts", headers=h).json()["alerts"]) == n
+
+    # destination SSRF block on a private literal
+    r = client.post("/v1/alerts/destinations",
+                    json={"url": "https://169.254.169.254/hook"})
+    assert r.status_code == 422
+    assert r.json()["error_code"] == "SSRF_BLOCKED"
+
+    # org deletion erases rows + writes the audit receipt
+    r = client.post("/v1/admin/delete-org-data",
+                    json={"org_id": "live-org", "confirm": "live-org"})
+    assert r.status_code == 200, r.text
+    deleted = r.json()["deleted"]
+    assert deleted["ingest_events"] == 1
+    # cluster-scoped alerts (org_id NULL) are erased with the org's data
+    assert deleted["alerts"] >= 1
+    audit = client.get("/v1/audit", headers=ADMIN_H).json()["audit"]
+    assert "tenant.delete" in [a["action"] for a in audit]

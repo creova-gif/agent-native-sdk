@@ -23,6 +23,12 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "connectView" in body
     assert "ceremonyAfterMint" in body
     assert "dead-air" in body or "dead" in body
+    # alerts surface (spec 5.3) + settings view (spec 4.11)
+    assert "/v1/alerts" in body
+    assert "alertsView" in body
+    assert "settingsView" in body
+    assert "/v1/alerts/destinations" in body
+    assert "deep_link" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

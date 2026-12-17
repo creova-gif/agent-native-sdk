@@ -7,6 +7,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Alert system** (`control-plane`, T11b.8, ADR-017, spec §5.3 + §7.3 + §4.11):
+  alerts are derived rows — `evaluate_alerts` folds plane data into an
+  `alerts` table with structural `dedup_key`s (`condition:cluster:org`),
+  run on ingest and again at `GET /v1/alerts` read time. Conditions:
+  `gap_marker`/`quarantine_backlog` (→ egress), `approval_ttl` <120 s
+  (→ approvals), `pull_loss` (→ cluster), `stale_cluster` >1 h (→
+  cluster), `billing_failure` <24 h (→ billing) — every row stamps the
+  §5.3 `deep_link` surface. The spec's `delegation_*` conditions are
+  skipped (no `delegation` wire kinds exist — honest derivation only).
+  Webhook delivery via `Alerter` (lazy shared `httpx.AsyncClient`):
+  fire-and-forget from the read path, 3 attempts with exponential
+  backoff, `delivered_at` dedup; SSRF per §7.3 — https-only,
+  resolve-and-block private/loopback/link-local/reserved at registration
+  (`SSRF_BLOCKED` 422) *and* re-resolve at send (rebind defense);
+  `ALLOW_PRIVATE_WEBHOOKS=true` opts out for customer-VPC self-hosts.
+  Destinations CRUD is owner-only (`require_owner`) and audited.
+  `POST /v1/admin/delete-org-data` — org-scoped danger-zone deletion,
+  type-the-org-id confirmation, erases pull credentials + registrations,
+  actuate grants, ingest events, keys, and alerts in one transaction,
+  with a `tenant.delete` audit receipt (§7.2 gap: hard delete, no
+  soft-delete recovery window — documented in ADR-017). Console gains an Alerts triage surface (open/acked, deep-link
+  routing) and the §4.11 Settings view (profile, destinations CRUD,
+  residency, danger zone). Live-PG lane covers derivation, SSRF block,
+  and deletion receipts on real Postgres.
 - **Keyboard map (spec §5.10, D34)** — `Cmd/Ctrl+K` command palette over
   clusters, org→cluster pairs, and views; `J`/`K` row selection across
   tables and fleet cards; `Enter` opens the selection; `/` focuses the

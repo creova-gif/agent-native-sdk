@@ -34,7 +34,14 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   `GET /v1/approvals` derives pending/consumed/expired from
   `ingest_events` (consumed wins over expired); console Approvals
   view — expiry-ordered TTL countdowns (ADR-016). **EXP-A server
-  surface complete.** **Demand-gated
+  surface complete.** **T11b.8 alert system landed (2026-12):**
+  derived alerts (`alerts` table, dedup-keyed upserts over gap
+  markers/quarantine/approval-TTL/pull-loss/stale/billing-failure),
+  SSRF-guarded webhook destinations (https-only, resolve-at-register
+  + re-resolve-at-send, `ALLOW_PRIVATE_WEBHOOKS` VPC opt-out),
+  owner-only destination CRUD + org-scoped danger-zone deletion with
+  `tenant.delete` audit receipt, and the console Alerts triage +
+  Settings views (ADR-017). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

@@ -11,6 +11,7 @@ stats, not retried forever.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -111,6 +112,15 @@ def create_ingest_router() -> APIRouter:
             cluster_instance_id=batch.cluster_instance_id,
             events=batch.events,
         )
+        # spec §5.3 — evaluate alert conditions on new data; delivery is
+        # fire-and-forget (bounded retry inside Alerter.deliver). Inline
+        # import: alerts → read → ingest is a genuine cycle.
+        from agent_native_control_plane.alerts import evaluate_alerts
+
+        evaluate_alerts(store, now_ts=datetime.now(UTC).timestamp())
+        alerter = getattr(request.app.state, "alerter", None)
+        if alerter is not None:
+            asyncio.create_task(alerter.deliver())
         return IngestResult(
             batch_id=batch.batch_id,
             received=len(batch.events),

@@ -210,6 +210,38 @@ class UsageRow:
 
 
 @dataclass(slots=True)
+class AlertDestinationRow:
+    """A webhook alert destination (spec §7.3) — https-only, SSRF-checked
+    at registration and again at send time."""
+
+    dest_id: str
+    url: str
+    enabled: int
+    created_by: str
+    created_at: str
+
+
+@dataclass(slots=True)
+class AlertRow:
+    """A derived alert (spec §5.3) — conditions evaluated over plane data;
+    ``dedup_key`` suppresses repeats while open or within the 5-min window;
+    ``deep_link`` names the console surface the alert resolves to."""
+
+    alert_id: str
+    condition: str
+    dedup_key: str
+    org_id: str | None
+    cluster_id: str | None
+    detail: str
+    state: str
+    deep_link: str
+    fired_at: str
+    acked_at: str | None = None
+    acked_by: str | None = None
+    delivered_at: str | None = None
+
+
+@dataclass(slots=True)
 class ApprovalRow:
     """A dry-run approval grant derived from ``approval.granted`` egress
     events, correlated to consumption via ``record.committed`` payloads
@@ -335,6 +367,44 @@ class PlaneStore(Protocol):
         self, *, actor: str, action: str, cluster_id: str, org_id: str,
         detail: dict[str, Any],
     ) -> None: ...
+
+    def create_destination(
+        self, *, dest_id: str, url: str, actor: str,
+    ) -> AlertDestinationRow: ...
+
+    def list_destinations(self) -> list[AlertDestinationRow]: ...
+
+    def set_destination_enabled(
+        self, dest_id: str, *, enabled: int, actor: str
+    ) -> bool: ...
+
+    def delete_destination(self, dest_id: str, *, actor: str) -> bool: ...
+
+    def upsert_alert(
+        self, *, alert_id: str, condition: str, dedup_key: str,
+        org_id: str | None, cluster_id: str | None, detail: str,
+        deep_link: str, fired_at: str, now_ts: float,
+    ) -> AlertRow | None:
+        """Insert the alert when no open alert shares ``dedup_key`` and the
+        last firing for it is outside the 5-minute dedup window (§7.3).
+        Returns the new row when fired, else ``None``."""
+        ...
+
+    def list_alerts(
+        self, *, state: str | None = None, limit: int = 100
+    ) -> list[AlertRow]: ...
+
+    def ack_alert(self, alert_id: str, *, actor: str) -> bool: ...
+
+    def mark_alert_delivered(self, alert_id: str) -> None: ...
+
+    def delete_org_data(self, *, org_id: str, actor: str) -> dict[str, int]:
+        """Danger-zone tenant deletion (spec §4.11/§7.2) — erases an org's
+        ingest events, keys, pull registrations + credentials, actuate
+        grants, and alerts (both org-scoped and cluster-scoped NULL-org
+        rows for the org's clusters), and writes a deletion receipt to
+        ``operator_audit``. Returns per-table row counts."""
+        ...
 
     def count_operators(self) -> int: ...
 
@@ -462,6 +532,31 @@ CREATE TABLE IF NOT EXISTS operator_audit (
     occurred_at TEXT NOT NULL,
     detail_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS alert_destinations (
+    dest_id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS alerts (
+    alert_id TEXT PRIMARY KEY,
+    condition TEXT NOT NULL,
+    dedup_key TEXT NOT NULL,
+    org_id TEXT,
+    cluster_id TEXT,
+    detail TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    deep_link TEXT NOT NULL,
+    fired_at TEXT NOT NULL,
+    acked_at TEXT,
+    acked_by TEXT,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_dedup ON alerts (dedup_key);
+CREATE INDEX IF NOT EXISTS idx_alerts_state ON alerts (state);
 
 CREATE TABLE IF NOT EXISTS pull_credentials (
     cred_id TEXT PRIMARY KEY,
@@ -702,6 +797,11 @@ _LICENSE_COLS = (
     "signature, installed_at, installed_by, revoked_at"
 )
 
+_DEST_COLS = "dest_id, url, enabled, created_by, created_at"
+_ALERT_COLS = (
+    "alert_id, condition, dedup_key, org_id, cluster_id, detail, state, "
+    "deep_link, fired_at, acked_at, acked_by, delivered_at"
+)
 _BILLING_EVENT_COLS = (
     "event_id, provider, event_type, livemode, payload_json, received_at"
 )
@@ -739,6 +839,33 @@ def _billing_event_row(r: Any) -> BillingEventRow:
         payload_json=row["payload_json"],
         received_at=row["received_at"],
     )
+
+
+def _dest_row(r: Any) -> AlertDestinationRow:
+    row = (
+        dict(zip(_DEST_COLS.split(", "), r, strict=True))
+        if not isinstance(r, dict) else r
+    )
+    return AlertDestinationRow(
+        dest_id=row["dest_id"], url=row["url"], enabled=int(row["enabled"]),
+        created_by=row["created_by"], created_at=row["created_at"],
+    )
+
+
+def _alert_row(r: Any) -> AlertRow:
+    row = (
+        dict(zip(_ALERT_COLS.split(", "), r, strict=True))
+        if not isinstance(r, dict) else r
+    )
+    return AlertRow(
+        alert_id=row["alert_id"], condition=row["condition"],
+        dedup_key=row["dedup_key"], org_id=row["org_id"],
+        cluster_id=row["cluster_id"], detail=row["detail"],
+        state=row["state"], deep_link=row["deep_link"],
+        fired_at=row["fired_at"], acked_at=row["acked_at"],
+        acked_by=row["acked_by"], delivered_at=row["delivered_at"],
+    )
+
 
 class SQLitePlaneStore:
     """SQLite plane store — deterministic dev/test lane + self-host-lite.
@@ -1331,6 +1458,195 @@ class SQLitePlaneStore:
             except Exception:
                 conn.rollback()
                 raise
+
+    def create_destination(
+        self, *, dest_id: str, url: str, actor: str,
+    ) -> AlertDestinationRow:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO alert_destinations (dest_id, url, enabled, "
+                    "created_by, created_at) VALUES (?, ?, 1, ?, ?)",
+                    (dest_id, url, actor, _utcnow()),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return AlertDestinationRow(
+            dest_id=dest_id, url=url, enabled=1,
+            created_by=actor, created_at=_utcnow(),
+        )
+
+    def list_destinations(self) -> list[AlertDestinationRow]:
+        rows = self._require().execute(
+            f"SELECT {_DEST_COLS} FROM alert_destinations ORDER BY created_at"
+        ).fetchall()
+        return [_dest_row(dict(r)) for r in rows]
+
+    def set_destination_enabled(
+        self, dest_id: str, *, enabled: int, actor: str
+    ) -> bool:
+        with self._lock:
+            conn = self._require()
+            cur = conn.execute(
+                "UPDATE alert_destinations SET enabled = ? WHERE dest_id = ?",
+                (enabled, dest_id),
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def delete_destination(self, dest_id: str, *, actor: str) -> bool:
+        with self._lock:
+            conn = self._require()
+            cur = conn.execute(
+                "DELETE FROM alert_destinations WHERE dest_id = ?", (dest_id,)
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def upsert_alert(
+        self, *, alert_id: str, condition: str, dedup_key: str,
+        org_id: str | None, cluster_id: str | None, detail: str,
+        deep_link: str, fired_at: str, now_ts: float,
+    ) -> AlertRow | None:
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT alert_id, state, fired_at FROM alerts "
+                    "WHERE dedup_key = ? ORDER BY fired_at DESC LIMIT 1",
+                    (dedup_key,),
+                ).fetchone()
+                if row is not None:
+                    if row["state"] == "open":
+                        conn.rollback()
+                        return None
+                    try:
+                        last = datetime.fromisoformat(
+                            row["fired_at"].replace("Z", "+00:00")
+                        ).timestamp()
+                    except ValueError:
+                        last = 0.0
+                    if now_ts - last < 300:
+                        conn.rollback()
+                        return None
+                conn.execute(
+                    f"INSERT INTO alerts ({_ALERT_COLS}) VALUES "
+                    "(?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, NULL, NULL)",
+                    (alert_id, condition, dedup_key, org_id, cluster_id,
+                     detail, deep_link, fired_at),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return AlertRow(
+            alert_id=alert_id, condition=condition, dedup_key=dedup_key,
+            org_id=org_id, cluster_id=cluster_id, detail=detail,
+            state="open", deep_link=deep_link, fired_at=fired_at,
+        )
+
+    def list_alerts(
+        self, *, state: str | None = None, limit: int = 100
+    ) -> list[AlertRow]:
+        if state is None:
+            rows = self._require().execute(
+                f"SELECT {_ALERT_COLS} FROM alerts "
+                "ORDER BY fired_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        else:
+            rows = self._require().execute(
+                f"SELECT {_ALERT_COLS} FROM alerts WHERE state = ? "
+                "ORDER BY fired_at DESC LIMIT ?", (state, limit)
+            ).fetchall()
+        return [_alert_row(dict(r)) for r in rows]
+
+    def ack_alert(self, alert_id: str, *, actor: str) -> bool:
+        with self._lock:
+            conn = self._require()
+            cur = conn.execute(
+                "UPDATE alerts SET state = 'acked', acked_at = ?, "
+                "acked_by = ? WHERE alert_id = ? AND state = 'open'",
+                (_utcnow(), actor, alert_id),
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def mark_alert_delivered(self, alert_id: str) -> None:
+        with self._lock:
+            conn = self._require()
+            conn.execute(
+                "UPDATE alerts SET delivered_at = ? WHERE alert_id = ?",
+                (_utcnow(), alert_id),
+            )
+            conn.commit()
+
+    def delete_org_data(self, *, org_id: str, actor: str) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cred_ids = [
+                    r["cred_id"] for r in conn.execute(
+                        "SELECT cred_id FROM pull_clusters WHERE org_id = ?",
+                        (org_id,),
+                    ).fetchall()
+                ] + [
+                    r["cred_id"] for r in conn.execute(
+                        "SELECT cred_id FROM actuate_grants WHERE org_id = ?",
+                        (org_id,),
+                    ).fetchall()
+                ]
+                for cid in cred_ids:
+                    cur = conn.execute(
+                        "DELETE FROM pull_credentials WHERE cred_id = ?",
+                        (cid,),
+                    )
+                    counts["pull_credentials"] = (
+                        counts.get("pull_credentials", 0) + cur.rowcount
+                    )
+                # cluster-scoped alerts carry org_id NULL — collect the
+                # org's cluster ids before ingest_events is erased
+                cluster_ids = [
+                    r["cluster_id"] for r in conn.execute(
+                        "SELECT DISTINCT cluster_id FROM ingest_events "
+                        "WHERE org_id = ?", (org_id,),
+                    ).fetchall()
+                ]
+                for table in (
+                    "ingest_events", "org_keys", "pull_clusters",
+                    "actuate_grants",
+                ):
+                    cur = conn.execute(
+                        f"DELETE FROM {table} WHERE org_id = ?", (org_id,)
+                    )
+                    counts[table] = cur.rowcount
+                cur = conn.execute(
+                    "DELETE FROM alerts WHERE org_id = ?", (org_id,)
+                )
+                counts["alerts"] = cur.rowcount
+                for cid2 in cluster_ids:
+                    cur = conn.execute(
+                        "DELETE FROM alerts WHERE org_id IS NULL "
+                        "AND cluster_id = ?", (cid2,),
+                    )
+                    counts["alerts"] += cur.rowcount
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (actor, "tenant.delete", org_id, org_id, _utcnow(),
+                     json.dumps({"deleted": counts}, sort_keys=True)),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return counts
 
     def count_operators(self) -> int:
         row = self._require().execute(
@@ -2351,6 +2667,173 @@ class PostgresPlaneStore:
                 ),
             )
 
+
+    def create_destination(
+        self, *, dest_id: str, url: str, actor: str,
+    ) -> AlertDestinationRow:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "INSERT INTO alert_destinations (dest_id, url, enabled, "
+                "created_by, created_at) VALUES (%s, %s, 1, %s, %s)",
+                (dest_id, url, actor, _utcnow()),
+            )
+        return AlertDestinationRow(
+            dest_id=dest_id, url=url, enabled=1,
+            created_by=actor, created_at=_utcnow(),
+        )
+
+    def list_destinations(self) -> list[AlertDestinationRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                f"SELECT {_DEST_COLS} FROM alert_destinations ORDER BY created_at"
+            )
+            rows = cur.fetchall()
+        return [_dest_row(r) for r in rows]
+
+    def set_destination_enabled(
+        self, dest_id: str, *, enabled: int, actor: str
+    ) -> bool:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE alert_destinations SET enabled = %s WHERE dest_id = %s",
+                (enabled, dest_id),
+            )
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    def delete_destination(self, dest_id: str, *, actor: str) -> bool:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "DELETE FROM alert_destinations WHERE dest_id = %s", (dest_id,)
+            )
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    def upsert_alert(
+        self, *, alert_id: str, condition: str, dedup_key: str,
+        org_id: str | None, cluster_id: str | None, detail: str,
+        deep_link: str, fired_at: str, now_ts: float,
+    ) -> AlertRow | None:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "SELECT alert_id, state, fired_at FROM alerts "
+                "WHERE dedup_key = %s ORDER BY fired_at DESC LIMIT 1",
+                (dedup_key,),
+            )
+            row = cur.fetchone()
+            if row is not None:
+                if row[1] == "open":
+                    return None
+                try:
+                    last = datetime.fromisoformat(
+                        str(row[2]).replace("Z", "+00:00")
+                    ).timestamp()
+                except ValueError:
+                    last = 0.0
+                if now_ts - last < 300:
+                    return None
+            cur.execute(
+                f"INSERT INTO alerts ({_ALERT_COLS}) VALUES "
+                "(%s, %s, %s, %s, %s, %s, 'open', %s, %s, NULL, NULL, NULL)",
+                (alert_id, condition, dedup_key, org_id, cluster_id,
+                 detail, deep_link, fired_at),
+            )
+        return AlertRow(
+            alert_id=alert_id, condition=condition, dedup_key=dedup_key,
+            org_id=org_id, cluster_id=cluster_id, detail=detail,
+            state="open", deep_link=deep_link, fired_at=fired_at,
+        )
+
+    def list_alerts(
+        self, *, state: str | None = None, limit: int = 100
+    ) -> list[AlertRow]:
+        with self._conn().cursor() as cur:
+            if state is None:
+                cur.execute(
+                    f"SELECT {_ALERT_COLS} FROM alerts "
+                    "ORDER BY fired_at DESC LIMIT %s", (limit,)
+                )
+            else:
+                cur.execute(
+                    f"SELECT {_ALERT_COLS} FROM alerts WHERE state = %s "
+                    "ORDER BY fired_at DESC LIMIT %s", (state, limit)
+                )
+            rows = cur.fetchall()
+        return [_alert_row(r) for r in rows]
+
+    def ack_alert(self, alert_id: str, *, actor: str) -> bool:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE alerts SET state = 'acked', acked_at = %s, "
+                "acked_by = %s WHERE alert_id = %s AND state = 'open'",
+                (_utcnow(), actor, alert_id),
+            )
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    def mark_alert_delivered(self, alert_id: str) -> None:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE alerts SET delivered_at = %s WHERE alert_id = %s",
+                (_utcnow(), alert_id),
+            )
+
+    def delete_org_data(self, *, org_id: str, actor: str) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "SELECT cred_id FROM pull_clusters WHERE org_id = %s",
+                (org_id,),
+            )
+            cred_ids = [r[0] for r in cur.fetchall()]
+            cur.execute(
+                "SELECT cred_id FROM actuate_grants WHERE org_id = %s",
+                (org_id,),
+            )
+            cred_ids += [r[0] for r in cur.fetchall()]
+            for cid in cred_ids:
+                cur.execute(
+                    "DELETE FROM pull_credentials WHERE cred_id = %s", (cid,)
+                )
+                counts["pull_credentials"] = (
+                    counts.get("pull_credentials", 0) + cur.rowcount
+                )
+            # cluster-scoped alerts carry org_id NULL — collect the
+            # org's cluster ids before ingest_events is erased
+            cur.execute(
+                "SELECT DISTINCT cluster_id FROM ingest_events "
+                "WHERE org_id = %s", (org_id,),
+            )
+            cluster_ids = [r[0] for r in cur.fetchall()]
+            for table in (
+                "ingest_events", "org_keys", "pull_clusters",
+                "actuate_grants",
+            ):
+                cur.execute(
+                    f"DELETE FROM {table} WHERE org_id = %s", (org_id,)
+                )
+                counts[table] = cur.rowcount
+            cur.execute(
+                "DELETE FROM alerts WHERE org_id = %s", (org_id,)
+            )
+            counts["alerts"] = cur.rowcount
+            for cid2 in cluster_ids:
+                cur.execute(
+                    "DELETE FROM alerts WHERE org_id IS NULL "
+                    "AND cluster_id = %s", (cid2,),
+                )
+                counts["alerts"] += cur.rowcount
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (actor, "tenant.delete", org_id, org_id, _utcnow(),
+                 json.dumps({"deleted": counts}, sort_keys=True)),
+            )
+        return counts
     def count_operators(self) -> int:
         with self._conn().cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM operators")
@@ -2864,6 +3347,31 @@ CREATE TABLE IF NOT EXISTS licenses (
     revoked_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS alert_destinations (
+    dest_id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    enabled BIGINT NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS alerts (
+    alert_id TEXT PRIMARY KEY,
+    condition TEXT NOT NULL,
+    dedup_key TEXT NOT NULL,
+    org_id TEXT,
+    cluster_id TEXT,
+    detail TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    deep_link TEXT NOT NULL,
+    fired_at TEXT NOT NULL,
+    acked_at TEXT,
+    acked_by TEXT,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_dedup ON alerts (dedup_key);
+CREATE INDEX IF NOT EXISTS idx_alerts_state ON alerts (state);
+
 CREATE TABLE IF NOT EXISTS billing_events (
     event_id TEXT PRIMARY KEY,
     provider TEXT NOT NULL,
@@ -2894,6 +3402,8 @@ def new_key_material() -> tuple[str, str]:
 
 
 __all__ = [
+    "AlertDestinationRow",
+    "AlertRow",
     "BillingEventRow",
     "ClusterRow",
     "EventRow",
