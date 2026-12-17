@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Keyboard map (spec §5.10, D34)** — `Cmd/Ctrl+K` command palette over
+  clusters, org→cluster pairs, and views; `J`/`K` row selection across
+  tables and fleet cards; `Enter` opens the selection; `/` focuses the
+  page's filter input; `Esc` closes overlays; `Cmd/Ctrl+Z` opens a
+  rollback-preview modal on the selected record (spec §5.6 diff format —
+  side-by-side JSON or field-level fallback with a non-JSON badge —
+  pull-gated with the spec's disabled state on push clusters).
 - **Cluster Detail view (spec §4.5)** — fleet cards drill into a real
   cluster detail: health header (topology badge, last-ingest age, buffer
   state, quarantined + gap-marker counts, pull-credential status with

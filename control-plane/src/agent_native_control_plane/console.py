@@ -145,6 +145,17 @@ button:disabled { opacity:.45; cursor:default; }
 .badge { font-size:11px; border:1px solid var(--border); border-radius:999px;
   padding:2px 10px; color:var(--muted);
   font-family:"IBM Plex Mono",ui-monospace,monospace; }
+.kbd-sel { outline:2px solid var(--acc); outline-offset:-2px; }
+.kpal { position:fixed; inset:0; background:rgba(4,8,6,.6); z-index:60;
+  display:flex; align-items:flex-start; justify-content:center; padding-top:14vh; }
+.kpal>div { background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--r-md); width:min(560px,92vw); padding:14px;
+  max-height:70vh; overflow:auto; }
+.kpal li { list-style:none; padding:7px 10px; border-radius:var(--r-sm);
+  cursor:pointer; }
+.kpal li.on, .kpal li:hover { background:var(--surface2); }
+.diff { display:grid; grid-template-columns:1fr 1fr; gap:.6rem; }
+.diff pre { max-height:38vh; overflow:auto; font-size:.74rem; margin:0; }
 pre { background:var(--surface); border:1px solid var(--border);
   border-radius:var(--r-sm); padding:12px; overflow:auto; font-size:12px; }
 .centered { grid-column: 1 / -1; align-self: start; max-width:400px;
@@ -519,6 +530,7 @@ function mintPanel(orgId) {
 
 /* ---------- Records drill ---------- */
 /* ---------- Cluster detail (§4.5) — Records pane pages per §4.6 ---------- */
+let curCluster = null, curPull = null;
 async function drill(clusterId) {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
   const [cl, og, pc] = await Promise.all([
@@ -531,6 +543,7 @@ async function drill(clusterId) {
   const mine = og.body.orgs.filter(o => o.clusters.includes(clusterId));
   const pull = pc.status === 200
     ? (pc.body.clusters || []).find(c => c.cluster_id === clusterId) : null;
+  curCluster = clusterId; curPull = pull;
   if (!row && !mine.length) {
     main.innerHTML = `<p class="mut">Cluster <span class="mono">${esc(clusterId)}</span> has no data yet.</p>`;
     return;
@@ -609,7 +622,9 @@ async function drill(clusterId) {
       if (r.status === 401) return gate(r);
       if (r.status !== 200) { status.innerHTML = `<span class="err">${esc(errText(r))}</span>`; return; }
       const tb = tbl.querySelector("tbody");
-      for (const x of r.body.records) tb.appendChild(el(`<tr><td>${x.record_seq ?? ""}</td>
+      for (const x of r.body.records) tb.appendChild(el(`<tr tabindex="0"
+        data-ik="${esc(x.idempotency_key || "")}">
+        <td>${x.record_seq ?? ""}</td>
         <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
         <td>${statusPill(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
       since = r.body.next_since_seq || since;
@@ -1193,6 +1208,152 @@ async function render() {
   if (nav === "connect") return connectView();
   return fleetView();
 }
+
+/* ---------- Keyboard map (§5.10, D34) ---------- */
+function typing() {
+  const t = document.activeElement;
+  return t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
+}
+function kbdRows() {
+  return [...document.querySelectorAll("tbody tr, .card[data-cl]")];
+}
+function selRow() { return document.querySelector(".kbd-sel"); }
+function moveSel(dir) {
+  const rows = kbdRows();
+  if (!rows.length) return;
+  const cur = rows.indexOf(selRow());
+  const next = cur < 0 ? (dir > 0 ? 0 : rows.length - 1)
+    : Math.min(rows.length - 1, Math.max(0, cur + dir));
+  if (selRow()) selRow().classList.remove("kbd-sel");
+  rows[next].classList.add("kbd-sel");
+  rows[next].scrollIntoView({ block: "nearest" });
+}
+
+let palette = null;
+async function openPalette() {
+  closeOverlays();
+  const [cl, og] = await Promise.all([api("/v1/clusters"), api("/v1/orgs")]);
+  if (cl.status !== 200 || og.status !== 200) return;
+  const items = [];
+  for (const c of cl.body.clusters || [])
+    items.push({ label: "cluster " + c.cluster_id, go: () => drill(c.cluster_id) });
+  for (const o of og.body.orgs || [])
+    for (const c of o.clusters)
+      items.push({ label: o.org_id + " → " + c,
+        go: () => drill(c) });
+  const views = ["fleet", "approvals", "keys", "pull", "actuate",
+    "billing", "team", "audit", "quarantine", "egress", "connect"];
+  for (const v of views) items.push({ label: "view " + v,
+    go: () => { nav = v; render(); } });
+  palette = el(`<div class="kpal" role="dialog" aria-label="Command palette">
+    <div><input type="text" placeholder="clusters, orgs, views&hellip;"
+      aria-label="Search" style="width:100%">
+    <ul style="margin:.6rem 0 0;padding:0"></ul></div></div>`);
+  const input = palette.querySelector("input"), ul = palette.querySelector("ul");
+  let pick = 0;
+  function list(q) {
+    const hits = items.filter(i => i.label.toLowerCase().includes(q)).slice(0, 12);
+    ul.innerHTML = "";
+    hits.forEach((it, i) => {
+      const li = el(`<li class="${i === pick ? "on" : ""}">${esc(it.label)}</li>`);
+      li.addEventListener("click", () => { closeOverlays(); it.go(); });
+      li._go = it.go; ul.appendChild(li);
+    });
+  }
+  input.addEventListener("input", () => { pick = 0; list(input.value.toLowerCase()); });
+  input.addEventListener("keydown", (e) => {
+    const lis = [...ul.children];
+    if (e.key === "ArrowDown" || e.key === "j" && e.ctrlKey) { pick = Math.min(pick + 1, lis.length - 1); list(input.value.toLowerCase()); }
+    else if (e.key === "ArrowUp" || e.key === "k" && e.ctrlKey) { pick = Math.max(pick - 1, 0); list(input.value.toLowerCase()); }
+    else if (e.key === "Enter" && lis[pick]) { closeOverlays(); lis[pick]._go(); }
+    else if (e.key === "Escape") closeOverlays();
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  });
+  palette.addEventListener("click", (e) => { if (e.target === palette) closeOverlays(); });
+  document.body.appendChild(palette); list(""); input.focus();
+}
+
+function closeOverlays() {
+  if (palette) { palette.remove(); palette = null; }
+  const m = document.querySelector(".kpal"); if (m) m.remove();
+}
+
+/* Cmd+Z — rollback preview (§5.10; preview always available to render,
+   actuation pull-gated). §5.6: side-by-side JSON, field table fallback. */
+async function previewModal(ik) {
+  if (!ik) return;
+  closeOverlays();
+  const grants = curPull
+    ? await api(`/v1/actuate/clusters/${encodeURIComponent(curCluster)}/grants`)
+    : { status: 0 };
+  const cover = grants.status === 200 && (grants.body.grants || []).find(
+    g => g.status === "active" && (g.allowed_actions || []).includes("rollback.preview"));
+  const box = el(`<div class="kpal" role="dialog" aria-label="Rollback preview">
+    <div><h2 style="margin-top:0">Rollback preview
+      <span class="mono mut" style="font-size:.75em">${esc(ik)}</span></h2>
+      <div id="pv-body"><p class="mut">Loading&hellip;</p></div>
+      <p><button class="act" id="pv-close">Close</button></p></div></div>`);
+  box.querySelector("#pv-close").addEventListener("click", closeOverlays);
+  box.addEventListener("click", (e) => { if (e.target === box) closeOverlays(); });
+  document.body.appendChild(box);
+  const body = box.querySelector("#pv-body");
+  if (!cover) {
+    body.innerHTML = `<p class="mut">Preview unavailable — rollback previews are
+      pull-gated: this cluster is ${curPull ? "pull " + esc(curPull.status)
+        : "push topology"} and has no active <code>rollback.preview</code>
+      grant.</p>`;
+    return;
+  }
+  const r = await api(`/v1/actuate/clusters/${encodeURIComponent(curCluster)}/invoke`,
+    { method: "POST", body: JSON.stringify({ action: "rollback.preview", target: ik }) });
+  if (r.status !== 200) {
+    body.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return;
+  }
+  const prev = r.body.result || r.body;
+  const pre = prev.pre_state_snapshot ?? prev.snapshot ?? null;
+  const post = prev.proposed ?? prev.post_state ?? prev.payload ?? null;
+  if (pre && post && typeof pre === "object" && typeof post === "object") {
+    body.innerHTML = `<div class="diff">
+      <div><p class="mut">before</p><pre>${esc(JSON.stringify(pre, null, 2))}</pre></div>
+      <div><p class="mut">after</p><pre>${esc(JSON.stringify(post, null, 2))}</pre></div>
+    </div>`;
+  } else {
+    const rows = Object.entries(prev.preview || prev).filter(([, v]) =>
+      typeof v !== "object" || v === null).slice(0, 20);
+    body.innerHTML = `<p><span class="pill"><span class="dot warn"></span>
+      non-JSON snapshot</span></p>
+      <table><tbody>${rows.map(([k, v]) =>
+        `<tr><td class="mono">${esc(String(k))}</td><td>${esc(String(v))}</td></tr>`).join("")}
+      </tbody></table>`;
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  const meta = e.metaKey || e.ctrlKey;
+  if (meta && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
+  if (e.key === "Escape") { closeOverlays(); return; }
+  if (typing() || meta || e.altKey) return;
+  if (e.key === "/" ) {
+    const f = document.querySelector("input:not([type=checkbox]):not([type=password])");
+    if (f) { e.preventDefault(); f.focus(); }
+    return;
+  }
+  if (e.key === "j" || e.key === "J") { moveSel(1); return; }
+  if (e.key === "k" || e.key === "K") { moveSel(-1); return; }
+  if (e.key === "Enter") {
+    const r = selRow();
+    if (r && r.dataset && r.dataset.cl) drill(r.dataset.cl);
+    return;
+  }
+});
+/* Cmd+Z (rollback preview) binds separately: the main handler returns early
+   on meta chords. */
+document.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+  const r = selRow();
+  if (r && r.dataset && r.dataset.ik) { e.preventDefault(); previewModal(r.dataset.ik); }
+});
 
 (async function boot() {
   const r = await api("/v1/auth/me");
