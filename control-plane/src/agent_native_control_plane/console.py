@@ -182,15 +182,16 @@ function initials(email) {
   return base.slice(0, 2).toUpperCase();
 }
 function statusPill(s) {
-  const cls = /confirm|commit|^active$|healthy/i.test(s) ? "ok"
-    : /roll|abort|error|fail|disable|revoked|denied/i.test(s) ? "err"
+  const cls = /confirm|commit|^active$|healthy|consum/i.test(s) ? "ok"
+    : /roll|abort|error|fail|disable|revoked|denied|expir/i.test(s) ? "err"
     : /paus|pend|preview|quarantin|suspend/i.test(s) ? "warn"
     : "";
   return `<span class="pill"><span class="dot ${cls}"></span>${esc(s)}</span>`;
 }
 const NAV_ITEMS = [
   { sec: "Govern", items: [
-    ["fleet", "Fleet"], ["keys", "Org keys"], ["pull", "Pull topology"],
+    ["fleet", "Fleet"], ["approvals", "Approvals"], ["keys", "Org keys"],
+    ["pull", "Pull topology"],
     ["actuate", "Actuate"], ["billing", "Billing"], ["team", "Team"]] },
   { sec: "Observe", items: [["audit", "Audit"], ["quarantine", "Quarantine"]] },
 ];
@@ -813,6 +814,49 @@ async function quarantineView(orgId) {
   main.innerHTML = ""; main.appendChild(wrap);
 }
 
+async function approvalsView(state) {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const r = await api("/v1/approvals" + (state ? `?state=${state}` : ""));
+  if (r.status === 401) return gate(r);
+  const wrap = el("<div><h1>Approvals</h1></div>");
+  if (r.status !== 200) {
+    wrap.appendChild(el(`<p class="err" role="alert">${esc(errText(r))}</p>`));
+    main.innerHTML = ""; main.appendChild(wrap); return;
+  }
+  wrap.appendChild(el(`<p class="mut">Dry-run approval grants — expiry-ordered;
+    amber under 120s remaining. A grant shows <b>consumed</b> when a committed
+    record carries its request fingerprint.</p>`));
+  const sel = el(`<select aria-label="State"><option value="">all states</option>
+    <option>pending</option><option>consumed</option><option>expired</option></select>`);
+  if (state) sel.value = state;
+  sel.addEventListener("change", () => approvalsView(sel.value || undefined));
+  wrap.appendChild(sel);
+  const rows = r.body.approvals || [];
+  if (!rows.length) {
+    wrap.appendChild(el(`<p class="mut">No approvals — this queue fills when
+      agents dry-run gated mutations. <a href="#" id="ap-rec">View records</a></p>`));
+  } else {
+    wrap.appendChild(el(`<table><thead><tr><th>status</th><th>action</th>
+      <th>org</th><th>cluster</th><th>fingerprint</th><th>TTL</th>
+      <th>granted</th><th>consumed</th></tr></thead><tbody>${
+      rows.map(a => {
+        const ttl = Math.floor(a.ttl_remaining_seconds);
+        const ttlCls = a.state === "pending" && ttl < 120 ? "warn" : "";
+        const exp = a.state === "expired" ? " style='text-decoration:line-through'" : "";
+        return `<tr><td>${statusPill(a.state)}</td>
+        <td${exp}><b>${esc(a.action_name)}</b> <span class="mut">${esc(a.method)} ${esc(a.path)}</span></td>
+        <td class="mono">${esc(a.org_id)}</td><td class="mono">${esc(a.cluster_id)}</td>
+        <td class="mono mut" title="${esc(a.request_fingerprint)}">${esc(a.request_fingerprint.slice(0, 12))}…</td>
+        <td${ttlCls ? ` class="${ttlCls}"` : ""}>${a.state === "expired" ? "expired" : ttl + "s"}</td>
+        <td class="mut">${esc(a.granted_at)}</td>
+        <td class="mut">${esc(a.consumed_at || "—")}</td></tr>`;
+      }).join("")}</tbody></table>`));
+  }
+  const rec = wrap.querySelector("#ap-rec");
+  if (rec) rec.addEventListener("click", (e) => { e.preventDefault(); nav = "records"; render(); });
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
 /* ---------- Boot / gates ---------- */
 function gate(res) {
   const code = (res.body || {}).error_code;
@@ -828,6 +872,7 @@ async function render() {
   if (nav === "actuate") return actuateView();
   if (nav === "billing") return billingView();
   if (nav === "quarantine") return quarantineView();
+  if (nav === "approvals") return approvalsView();
   return fleetView();
 }
 

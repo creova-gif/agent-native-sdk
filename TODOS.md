@@ -28,7 +28,12 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   (install/get/uninstall, grace states, verify-only public key —
   no phone-home, per TD-3a primary track) + event-derived monthly
   usage rollup + signed Stripe webhook ingress with replay dedupe
-  (ADR-015); owner-only console Billing view. **EXP-A server
+  (ADR-015); owner-only console Billing view. **T11b.7 approval
+  ledger landed (2026-12):** `approval.granted` egress kind +
+  `request_fingerprint` correlation on `record.committed`;
+  `GET /v1/approvals` derives pending/consumed/expired from
+  `ingest_events` (consumed wins over expired); console Approvals
+  view — expiry-ordered TTL countdowns (ADR-016). **EXP-A server
   surface complete.** **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates

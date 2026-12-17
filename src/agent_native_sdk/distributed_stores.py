@@ -631,8 +631,8 @@ class PostgresIdempotencyStore:
         )
         return records[0] if records else None
 
-    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> None:
-        self.save_dry_run_approval(request_fingerprint, org_id=org_id)
+    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
+        return self.save_dry_run_approval(request_fingerprint, org_id=org_id)
 
     def save_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
         org = normalize_org_id(org_id)
@@ -1423,8 +1423,8 @@ class RedisIdempotencyStore:
         parsed: dict[str, Any] = json.loads(text)
         return _envelope_to_record(parsed)
 
-    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> None:
-        self.save_dry_run_approval(request_fingerprint, org_id=org_id)
+    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
+        return self.save_dry_run_approval(request_fingerprint, org_id=org_id)
 
     def save_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
         org = normalize_org_id(org_id)

@@ -69,6 +69,7 @@ _TRANSITIONABLE_STATES = (STATE_PENDING, STATE_COMMIT_CONFIRMED, STATE_ABORTED, 
 
 _KIND_RECORD_COMMITTED = "record.committed"
 _KIND_GAP_MARKER = "gap.marker"
+_KIND_APPROVAL_GRANTED = "approval.granted"
 
 
 def _utcnow() -> str:
@@ -318,6 +319,24 @@ class EgressQueue:
             idempotency_key=idempotency_key,
             occurred_at=occurred_at,
             state=STATE_PENDING,
+        )
+
+    def append_approval_granted(
+        self,
+        *,
+        org_id: str,
+        payload: dict[str, Any],
+        occurred_at: str | None = None,
+    ) -> str | None:
+        """Settled ``approval.granted`` event for a recorded dry-run approval —
+        emitted COMMIT_CONFIRMED: the grant is a fact the moment it lands in the
+        approval store, with no pending/commit lifecycle to guard."""
+        return self.append(
+            _KIND_APPROVAL_GRANTED,
+            org_id=org_id,
+            payload=payload,
+            occurred_at=occurred_at,
+            state=STATE_COMMIT_CONFIRMED,
         )
 
     def _transition(self, event_uuid: str, new_state: str, *, record_seq: int | None = None) -> bool:

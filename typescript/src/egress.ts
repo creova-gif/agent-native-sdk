@@ -24,6 +24,7 @@ export const EGRESS_STATE_FLUSHED = "FLUSHED";
 export const EGRESS_STATE_ABORTED = "ABORTED";
 
 const KIND_RECORD_COMMITTED = "record.committed";
+const KIND_APPROVAL_GRANTED = "approval.granted";
 const KIND_GAP_MARKER = "gap.marker";
 const TRANSITIONABLE_STATES = new Set([
   EGRESS_STATE_PENDING,
@@ -242,6 +243,21 @@ export class EgressQueue {
       payload: opts.payload,
       occurredAt: opts.occurredAt,
       state: EGRESS_STATE_PENDING,
+    });
+  }
+
+  appendApprovalGranted(opts: {
+    orgId: string;
+    payload: Record<string, unknown>;
+    occurredAt?: string;
+  }): string | undefined {
+    // Settled grant event — COMMIT_CONFIRMED immediately: the approval row is
+    // a fact the moment it lands, with no pending/commit lifecycle to guard.
+    return this.append(KIND_APPROVAL_GRANTED, {
+      orgId: opts.orgId,
+      payload: opts.payload,
+      occurredAt: opts.occurredAt,
+      state: EGRESS_STATE_COMMIT_CONFIRMED,
     });
   }
 

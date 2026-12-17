@@ -404,3 +404,76 @@ def test_pg_billing_license_usage_webhook(live_plane: Any) -> None:
     assert r.status_code == 200, r.text
     row = store.get_license()
     assert row is None or row.revoked_at is not None
+
+
+@requires_live
+def test_pg_approvals_ledger(live_plane: Any) -> None:
+    """Approval derivation on the real PG backend — granted/consumed/expired
+    states fold correctly over ingest_events (jsonb payload extraction)."""
+    import time
+
+    client, _store = live_plane
+    secret = _mint(client, "org-a")
+    h = {"Authorization": f"Bearer {secret}"}
+    exp_future = time.time() + 300.0
+    exp_past = time.time() - 30.0
+
+    def grant(uuid: str, fp: str, exp: float) -> dict[str, object]:
+        return {
+            "event_uuid": uuid,
+            "schema_version": "agent-sdk-egress/1",
+            "kind": "approval.granted",
+            "state": "COMMIT_CONFIRMED",
+            "org_id": "org-a",
+            "cluster_instance_id": "inst-1",
+            "cluster_id": "prod-1",
+            "occurred_at": "2026-12-12T00:00:00+00:00",
+            "idempotency_key": f"key-{uuid}",
+            "record_seq": None,
+            "payload": {
+                "request_fingerprint": fp,
+                "expires_at": exp,
+                "action_name": "refund_charge",
+                "method": "POST",
+                "path": "/charges/c_1/refund",
+                "actor_sub": "agent-7",
+            },
+        }
+
+    def consumed(uuid: str, fp: str) -> dict[str, object]:
+        return {
+            "event_uuid": uuid,
+            "schema_version": "agent-sdk-egress/1",
+            "kind": "record.committed",
+            "state": "COMMIT_CONFIRMED",
+            "org_id": "org-a",
+            "cluster_instance_id": "inst-1",
+            "cluster_id": "prod-1",
+            "occurred_at": "2026-12-12T00:00:01+00:00",
+            "idempotency_key": f"key-{uuid}",
+            "record_seq": 1,
+            "payload": {"action_name": "refund_charge", "request_fingerprint": fp},
+        }
+
+    r = client.post(
+        "/v1/ingest/events",
+        json={
+            "schema_version": "agent-sdk-egress/1",
+            "cluster_instance_id": "inst-1",
+            "batch_id": "b-ap",
+            "events": [
+                grant("pg-a1", "fp-pend", exp_future),
+                grant("pg-a2", "fp-exp", exp_past),
+                grant("pg-a3", "fp-cons", exp_past),
+                consumed("pg-r1", "fp-cons"),
+            ],
+        },
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+
+    rows = client.get("/v1/approvals", headers=h).json()["approvals"]
+    states = {r["request_fingerprint"]: r["state"] for r in rows}
+    assert states == {"fp-pend": "pending", "fp-exp": "expired", "fp-cons": "consumed"}
+    consumed_row = next(r for r in rows if r["request_fingerprint"] == "fp-cons")
+    assert consumed_row["consumed_at"] is not None

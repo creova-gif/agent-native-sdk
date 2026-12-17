@@ -9,6 +9,7 @@ flush/ack/release loop.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -517,3 +518,67 @@ def test_egress_metrics_counters(tmp_path: Path) -> None:
     stats2 = q.stats()
     assert stats2["flushed_total"] >= 2  # record event + gap marker
     q.close()
+
+
+def _egress_rows(q: EgressQueue) -> list[dict[str, Any]]:
+    rows = q._conn.execute(
+        "SELECT kind, state, payload_json FROM egress_events ORDER BY created_at"
+    ).fetchall()
+    return [
+        {"kind": r["kind"], "state": r["state"], "payload": json.loads(r["payload_json"])}
+        for r in rows
+    ]
+
+
+def test_sdk_dry_run_emits_approval_granted(tmp_path: Path) -> None:
+    app = FastAPI()
+    sdk = AgentNativeSDK(
+        app_name="EgressApproval",
+        store=InMemoryIdempotencyStore(dry_run_ttl_seconds=300.0),
+        egress_db_path=str(tmp_path / "q.db"),
+    )
+
+    @app.post("/refund")
+    @agent_action(
+        name="refund_charge",
+        description="Refund a charge.",
+        require_dry_run=True,
+        snapshot_fn=lambda payload: {"amount": payload["amount"]},
+        rollback_fn=lambda _p, _s, _r: {},
+    )
+    async def refund(body: ChargeBody) -> dict[str, Any]:
+        return {"refunded": body.amount}
+
+    sdk.mount(app)
+    client = TestClient(app)
+
+    dry = client.post("/refund", json={"amount": 7.0}, headers={"X-Dry-Run": "true"})
+    assert dry.status_code == 200
+
+    assert sdk.egress_queue is not None
+    rows = _egress_rows(sdk.egress_queue)
+    grants = [r for r in rows if r["kind"] == "approval.granted"]
+    assert len(grants) == 1
+    grant = grants[0]
+    assert grant["state"] == STATE_COMMIT_CONFIRMED
+    assert grant["payload"]["action_name"] == "refund_charge"
+    assert grant["payload"]["method"] == "POST"
+    assert grant["payload"]["path"] == "/refund"
+    assert isinstance(grant["payload"]["request_fingerprint"], str)
+    assert grant["payload"]["expires_at"] > 0
+
+    live = client.post(
+        "/refund",
+        json={"amount": 7.0},
+        headers={"Idempotency-Key": "refund-1"},
+    )
+    assert live.status_code == 200
+
+    rows = _egress_rows(sdk.egress_queue)
+    committed = [r for r in rows if r["kind"] == "record.committed" and r["state"] == STATE_COMMIT_CONFIRMED]
+    assert len(committed) == 1
+    assert (
+        committed[0]["payload"]["request_fingerprint"]
+        == grant["payload"]["request_fingerprint"]
+    )
+    sdk.close()

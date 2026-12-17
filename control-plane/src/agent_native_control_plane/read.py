@@ -22,6 +22,7 @@ from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import _bearer
 from agent_native_control_plane.keys import resolve_secret, usable_for_read
 from agent_native_control_plane.models import (
+    ApprovalInfo,
     ClusterSummary,
     OrgSummary,
     PlaneRecord,
@@ -243,6 +244,50 @@ def create_read_router() -> APIRouter:
                     record_seq=r.record_seq,
                     occurred_at=r.occurred_at,
                     payload=r.payload,
+                )
+                for r in rows
+            ]
+        }
+
+    @router.get("/v1/approvals")
+    async def list_approvals(
+        request: Request,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+        org_id: str | None = Query(default=None),
+        state: str | None = Query(default=None, pattern="^(pending|consumed|expired)$"),
+    ) -> dict[str, list[ApprovalInfo]] | object:
+        """Dry-run approval queue (spec §4.4) — expiry-ordered, org is a
+        *filter* not a boundary: sessions see the tenant-wide queue,
+        org keys pin to their binding."""
+        if key is None:
+            return _unauthorized(request)
+        org = _read_org(key, org_id)
+        guard = _org_guard(key, org) if org is not None else None
+        if guard is not None:
+            return guard
+        store: PlaneStore = request.app.state.store
+        now = datetime.now(UTC).timestamp()
+        rows = store.list_approvals(org_id=org, now=now)
+        if state is not None:
+            rows = [r for r in rows if r.state == state]
+        return {
+            "approvals": [
+                ApprovalInfo(
+                    request_fingerprint=r.request_fingerprint,
+                    org_id=r.org_id,
+                    cluster_id=r.cluster_id,
+                    cluster_instance_id=r.cluster_instance_id,
+                    action_name=r.action_name,
+                    method=r.method,
+                    path=r.path,
+                    actor_sub=r.actor_sub,
+                    expires_at=r.expires_at,
+                    ttl_remaining_seconds=round(
+                        max(0.0, r.expires_at - now), 1
+                    ),
+                    granted_at=r.granted_at,
+                    consumed_at=r.consumed_at,
+                    state=r.state,
                 )
                 for r in rows
             ]

@@ -304,8 +304,10 @@ class AgentNativeSDK:
     # after success, ABORTED on failure — the plane quarantines PENDING rows
     # until the marker arrives or its bounded timeout elapses.
 
-    def _egress_event_payload(self, ctx: _ActionContext, request: AnyRequest) -> dict[str, Any]:
-        return {
+    def _egress_event_payload(
+        self, ctx: _ActionContext, request: AnyRequest, fingerprint: str | None = None
+    ) -> dict[str, Any]:
+        payload = {
             "action_name": ctx.spec.name,
             "method": request.method,
             "path": request.url.path,
@@ -314,8 +316,15 @@ class AgentNativeSDK:
             "actor_act": ctx.actor_act,
             "trace_id": ctx.trace_id,
         }
+        if fingerprint is not None:
+            # Correlates this record back to the dry-run approval that gated it —
+            # the plane's approvals view marks the grant consumed by this match.
+            payload["request_fingerprint"] = fingerprint
+        return payload
 
-    async def _egress_begin_commit(self, ctx: _ActionContext, request: AnyRequest) -> str | None:
+    async def _egress_begin_commit(
+        self, ctx: _ActionContext, request: AnyRequest, fingerprint: str | None = None
+    ) -> str | None:
         queue = self.egress_queue
         if queue is None or ctx.idempotency_key is None:
             return None
@@ -324,10 +333,27 @@ class AgentNativeSDK:
                 queue.append_record_pending,
                 org_id=ctx.org_id,
                 idempotency_key=ctx.idempotency_key,
-                payload=self._egress_event_payload(ctx, request),
+                payload=self._egress_event_payload(ctx, request, fingerprint),
             )
         except Exception:
             return None
+
+    async def _egress_approval_granted(
+        self, ctx: _ActionContext, request: AnyRequest, fingerprint: str, expires_at: float
+    ) -> None:
+        """Best-effort ``approval.granted`` sidecar emit after the approval row
+        lands — same never-blocks-the-request contract as record egress."""
+        queue = self.egress_queue
+        if queue is None:
+            return
+        try:
+            payload = self._egress_event_payload(ctx, request, fingerprint)
+            payload["expires_at"] = expires_at
+            await asyncio.to_thread(
+                queue.append_approval_granted, org_id=ctx.org_id, payload=payload
+            )
+        except Exception:
+            return
 
     async def _egress_record_seq(self, ctx: _ActionContext) -> int | None:
         if ctx.idempotency_key is None:
@@ -859,6 +885,7 @@ class AgentNativeSDK:
     async def _handle_dry_run_request(
         self,
         ctx: _ActionContext,
+        request: AnyRequest,
         validated_payload: dict[str, Any],
         fingerprint: str,
     ) -> Response:
@@ -877,7 +904,10 @@ class AgentNativeSDK:
                 ctx.spec,
             )
             return self._finalize_error_model(ctx, 500, err)
-        await self._store_await("record_dry_run_approval", fingerprint, org_id=ctx.org_id)
+        approval_expires_at: float = await self._store_await(
+            "record_dry_run_approval", fingerprint, org_id=ctx.org_id
+        )
+        await self._egress_approval_granted(ctx, request, fingerprint, approval_expires_at)
         preview.state_diff = redact_sensitive_data(preview.state_diff)
         preview.summary = redact_sensitive_text(preview.summary, validated_payload)
         preview.planned_changes = [
@@ -1011,7 +1041,7 @@ class AgentNativeSDK:
         preserved_headers = _extract_preserved_headers(response.raw_headers)
         replay_headers = _extract_replay_headers(response.raw_headers)
         parsed_body = _decode_response_body_for_store(response.status_code, raw_bytes)
-        egress_uuid = await self._egress_begin_commit(ctx, request)
+        egress_uuid = await self._egress_begin_commit(ctx, request, fingerprint)
         try:
             committed = await self._store_await(
                 "commit_execution",
@@ -1157,7 +1187,7 @@ class AgentNativeSDK:
             org_id=ctx.org_id,
         )
         if ctx.is_dry_run:
-            return await self._handle_dry_run_request(ctx, validated_payload, fingerprint)
+            return await self._handle_dry_run_request(ctx, request, validated_payload, fingerprint)
         if ctx.spec.read_only:
             return await self._handle_readonly_request(ctx, request, call_next)
         return await self._handle_mutating_request(ctx, request, call_next, validated_payload, fingerprint)

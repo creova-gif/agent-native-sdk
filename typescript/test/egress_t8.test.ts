@@ -133,6 +133,47 @@ async function testClientFlushAckRelease(): Promise<void> {
   q2.close();
 }
 
+async function testDryRunEmitsApprovalGranted(): Promise<void> {
+  const queue = new EgressQueue();
+  const sdk = new AgentNativeTSRegistry({ appName: "T8-Approval", egressQueue: queue });
+  sdk.registerAction({
+    ...makeAction("refund_charge"),
+    requireDryRun: true,
+  });
+
+  const dry = await sdk.execute("refund_charge", { amount: 7 }, {
+    orgId: "org_t8",
+    dryRun: true,
+  });
+  assert.equal(dry.status, 200);
+
+  const grants = queue.claimBatch("t", 1, { limit: 10 })
+    .filter((e) => e.kind === "approval.granted");
+  assert.equal(grants.length, 1);
+  const grant = grants[0];
+  assert.equal(grant.state, EGRESS_STATE_COMMIT_CONFIRMED);
+  assert.equal(grant.payload.action_name, "refund_charge");
+  assert.equal(grant.payload.method, "POST");
+  assert.equal(grant.payload.path, "/t8/refund_charge");
+  assert.equal(typeof grant.payload.request_fingerprint, "string");
+  assert.ok((grant.payload.expires_at as number) > 0);
+
+  const live = await sdk.execute("refund_charge", { amount: 7 }, {
+    orgId: "org_t8",
+    idempotencyKey: "refund-1",
+  });
+  assert.equal(live.status, 200);
+
+  const committed = queue.claimBatch("t2", 2, { limit: 10 })
+    .filter((e) => e.kind === "record.committed" && e.state === EGRESS_STATE_COMMIT_CONFIRMED);
+  assert.equal(committed.length, 1);
+  assert.equal(
+    committed[0].payload.request_fingerprint,
+    grant.payload.request_fingerprint
+  );
+  queue.close();
+}
+
 async function testRegistryEmitsConfirmedEvent(): Promise<void> {
   const queue = new EgressQueue();
   const sdk = new AgentNativeTSRegistry({ appName: "T8", egressQueue: queue });
@@ -173,5 +214,6 @@ export async function runEgressT8Suites(): Promise<void> {
   testReconcileConfirmsCommittedAbortsMissing();
   await testClientFlushAckRelease();
   await testRegistryEmitsConfirmedEvent();
+  await testDryRunEmitsApprovalGranted();
   console.log("T8 egress outbox suites passed.");
 }

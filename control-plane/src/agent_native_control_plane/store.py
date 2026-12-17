@@ -209,6 +209,31 @@ class UsageRow:
     committed_records: int
 
 
+@dataclass(slots=True)
+class ApprovalRow:
+    """A dry-run approval grant derived from ``approval.granted`` egress
+    events, correlated to consumption via ``record.committed`` payloads
+    carrying the same ``request_fingerprint`` (spec §4.4).
+
+    ``expires_at`` is a unix timestamp emitted by the SDK; ``state`` is
+    derived — ``consumed`` is a historical fact and wins over ``expired``
+    (a grant used inside its TTL reports consumed even when viewed after
+    expiry; an unused lapsed grant reports expired)."""
+
+    request_fingerprint: str
+    org_id: str
+    cluster_id: str
+    cluster_instance_id: str
+    action_name: str
+    method: str
+    path: str
+    actor_sub: str | None
+    expires_at: float
+    granted_at: str
+    consumed_at: str | None
+    state: str
+
+
 @runtime_checkable
 class PlaneStore(Protocol):
     """Persistence contract the ingestion + read routers depend on."""
@@ -383,6 +408,10 @@ class PlaneStore(Protocol):
     ) -> list[BillingEventRow]: ...
 
     def billing_usage(self, *, start: str, end: str) -> list[UsageRow]: ...
+
+    def list_approvals(
+        self, *, org_id: str | None = None, now: float
+    ) -> list[ApprovalRow]: ...
 
 
 _SQLITE_SCHEMA = """
@@ -1684,6 +1713,73 @@ class SQLitePlaneStore:
             for r in rows
         ]
 
+    def list_approvals(
+        self, *, org_id: str | None = None, now: float
+    ) -> list[ApprovalRow]:
+        org_sql = "AND org_id = ?" if org_id is not None else ""
+        org_params: tuple[Any, ...] = (org_id,) if org_id is not None else ()
+        rows = self._require().execute(
+            "SELECT org_id, cluster_id, cluster_instance_id, occurred_at, "
+            "payload_json FROM ingest_events WHERE kind = 'approval.granted' "
+            + org_sql + " ORDER BY occurred_at",
+            org_params,
+        ).fetchall()
+        grants = [
+            (r["org_id"], r["cluster_id"], r["cluster_instance_id"],
+             r["occurred_at"], json.loads(r["payload_json"]))
+            for r in rows
+        ]
+        consumed_rows = self._require().execute(
+            "SELECT org_id, "
+            "json_extract(payload_json, '$.request_fingerprint') AS fp, "
+            "MIN(occurred_at) AS consumed_at FROM ingest_events "
+            "WHERE kind = 'record.committed' AND state = ? "
+            "AND json_extract(payload_json, '$.request_fingerprint') "
+            "IS NOT NULL " + org_sql + " GROUP BY org_id, fp",
+            (STATE_COMMIT_CONFIRMED,) + org_params,
+        ).fetchall()
+        consumed = {
+            (r["org_id"], r["fp"]): r["consumed_at"] for r in consumed_rows
+        }
+        return _derive_approvals(grants, consumed, now)
+
+
+def _derive_approvals(
+    grants: list[tuple[str, str, str, str, dict[str, Any]]],
+    consumed: dict[tuple[str, str], str],
+    now: float,
+) -> list[ApprovalRow]:
+    """Fold ``approval.granted`` event rows + the consumed-fingerprint map
+    into expiry-ordered ApprovalRows — latest grant per (org, fingerprint)
+    wins; identical across backends so the SQL only differs in JSON syntax."""
+    latest: dict[tuple[str, str], ApprovalRow] = {}
+    for org_id, cluster_id, inst_id, occurred_at, payload in grants:
+        fp = payload.get("request_fingerprint")
+        exp = payload.get("expires_at")
+        if not isinstance(fp, str) or not isinstance(exp, (int, float)):
+            continue
+        key = (org_id, fp)
+        consumed_at = consumed.get(key)
+        exp_f = float(exp)
+        state = "consumed" if consumed_at else (
+            "expired" if exp_f <= now else "pending"
+        )
+        latest[key] = ApprovalRow(
+            request_fingerprint=fp,
+            org_id=org_id,
+            cluster_id=cluster_id,
+            cluster_instance_id=inst_id,
+            action_name=str(payload.get("action_name") or ""),
+            method=str(payload.get("method") or ""),
+            path=str(payload.get("path") or ""),
+            actor_sub=payload.get("actor_sub"),
+            expires_at=exp_f,
+            granted_at=occurred_at,
+            consumed_at=consumed_at,
+            state=state,
+        )
+    return sorted(latest.values(), key=lambda r: r.expires_at)
+
 
 class PostgresPlaneStore:
     """Postgres plane store — production lane (``[pg]`` extra).
@@ -2566,6 +2662,36 @@ class PostgresPlaneStore:
             UsageRow(org_id=r[0], events_total=r[1], committed_records=r[2])
             for r in rows
         ]
+
+    def list_approvals(
+        self, *, org_id: str | None = None, now: float
+    ) -> list[ApprovalRow]:
+        org_sql = "AND org_id = %s" if org_id is not None else ""
+        org_params: tuple[Any, ...] = (org_id,) if org_id is not None else ()
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT org_id, cluster_id, cluster_instance_id, occurred_at, "
+                "payload_json FROM ingest_events WHERE kind = 'approval.granted' "
+                + org_sql + " ORDER BY occurred_at",
+                org_params,
+            )
+            rows = cur.fetchall()
+        grants = [
+            (r[0], r[1], r[2], r[3], json.loads(r[4])) for r in rows
+        ]
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT org_id, "
+                "payload_json::jsonb->>'request_fingerprint' AS fp, "
+                "MIN(occurred_at) AS consumed_at FROM ingest_events "
+                "WHERE kind = 'record.committed' AND state = %s "
+                "AND payload_json::jsonb->>'request_fingerprint' "
+                "IS NOT NULL " + org_sql + " GROUP BY org_id, fp",
+                (STATE_COMMIT_CONFIRMED,) + org_params,
+            )
+            consumed_rows = cur.fetchall()
+        consumed = {(r[0], r[1]): r[2] for r in consumed_rows}
+        return _derive_approvals(grants, consumed, now)
 
 
 _PG_SCHEMA = """

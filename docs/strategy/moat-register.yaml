@@ -212,7 +212,13 @@ moats:
       verify-only public key, no phone-home per TD-3a primary
       track); event-derived monthly usage rollup; signed Stripe
       webhook ingress with 300 s tolerance + event_id replay dedupe.
-      Owner-only console Billing view. EXP-A server surface complete.
+      Owner-only console Billing view. Approval ledger landed
+      2026-12 (T11b.7, ADR-016) — SDK emits approval.granted egress
+      events on dry-run grants and threads request_fingerprint into
+      record.committed payloads; GET /v1/approvals derives
+      pending/consumed/expired from ingest_events (consumed wins
+      over expired); console Approvals view — expiry-ordered TTL
+      countdowns, amber <120 s. EXP-A server surface complete.
     evidence: [tests/test_enterprise_security_and_console.py, tests/test_manifest_t7.py,
       tests/test_egress_t8.py, tests/test_audit_eval.py,
       src/agent_native_sdk/eval_harness.py, benchmarks/run_benchmarks.py,
@@ -222,12 +228,13 @@ moats:
       docs/adr/012-control-actuate-boundary.md,
       docs/adr/013-operator-sessions-and-rbac.md,
       docs/adr/014-console-shell-zero-build.md,
-      docs/adr/015-dual-track-billing.md]
+      docs/adr/015-dual-track-billing.md,
+      docs/adr/016-approval-ledger-derived-from-egress.md]
     risks: [value compounds only with adoption; manifest store has SQLite/InMemory
       backends only — PG/Redis manifest stores are a follow-up if demanded]
-    next_milestone: EXP-A server surface complete — remaining items
-      need external input; approvals view needs an approval-event
-      wire kind added to agent-sdk-egress (contract decision),
+    next_milestone: EXP-A server surface complete including the
+      approvals wire kind (approval.granted, additive on
+      agent-sdk-egress/1) — remaining items need external input:
       Stripe needs live provider credentials to exercise real
       webhook deliveries, OIDC needs an external IdP, Docker image
       build needs a running daemon to verify

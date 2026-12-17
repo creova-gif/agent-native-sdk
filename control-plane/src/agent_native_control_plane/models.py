@@ -220,6 +220,28 @@ class BillingEventInfo(BaseModel):
     received_at: str
 
 
+class ApprovalInfo(BaseModel):
+    """One dry-run approval grant derived from ``approval.granted``
+    egress events (spec §4.4) — expiry-ordered by the endpoint.
+    ``state``: ``pending`` (live, unconsumed), ``consumed`` (a committed
+    record carries the same request fingerprint), ``expired`` (TTL
+    lapsed unused)."""
+
+    request_fingerprint: str
+    org_id: str
+    cluster_id: str
+    cluster_instance_id: str
+    action_name: str
+    method: str
+    path: str
+    actor_sub: str | None
+    expires_at: float
+    ttl_remaining_seconds: float
+    granted_at: str
+    consumed_at: str | None
+    state: str
+
+
 __all__ = [
     "EGRESS_SCHEMA_VERSION",
     "MAX_BATCH_EVENTS",
@@ -236,6 +258,7 @@ __all__ = [
     "OrgKeyInfo",
     "ActuateGrantInfo",
     "ActuateInvokeResult",
+    "ApprovalInfo",
     "BillingEventInfo",
     "LicenseInfo",
     "UsageLine",

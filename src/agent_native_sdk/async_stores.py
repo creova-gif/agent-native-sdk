@@ -57,7 +57,7 @@ class AsyncIdempotencyStore(Protocol):
 
     async def record_dry_run_approval(
         self, request_fingerprint: str, *, org_id: str = "default"
-    ) -> None: ...
+    ) -> float: ...
 
     async def has_dry_run_approval(
         self, request_fingerprint: str, *, org_id: str = "default"
@@ -175,8 +175,8 @@ class _ExecutorAsyncStore:
     async def _run(self, fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
         return cast(_T, await self._pool._dispatch(fn, args, kwargs))
 
-    async def record_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> None:
-        await self._run(self._pool._store.record_dry_run_approval, request_fingerprint, org_id=org_id)
+    async def record_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> float:
+        return await self._run(self._pool._store.record_dry_run_approval, request_fingerprint, org_id=org_id)
 
     async def has_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> bool:
         return bool(await self._run(self._pool._store.has_dry_run_approval, request_fingerprint, org_id=org_id))
@@ -331,8 +331,8 @@ class ExecutorBackedAsyncStore:
 
     # -- sync IdempotencyStore passthrough -------------------------------------
 
-    def record_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> None:
-        self._store.record_dry_run_approval(request_fingerprint, org_id=org_id)
+    def record_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> float:
+        return self._store.record_dry_run_approval(request_fingerprint, org_id=org_id)
 
     def has_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> bool:
         return self._store.has_dry_run_approval(request_fingerprint, org_id=org_id)

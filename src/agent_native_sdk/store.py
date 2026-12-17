@@ -148,7 +148,7 @@ class ReservationOutcome:
 class IdempotencyStore(Protocol):
     """Runtime-checkable protocol for pluggable tenant-scoped idempotency backends."""
 
-    def record_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> None: ...
+    def record_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> float: ...
 
     def has_dry_run_approval(self, request_fingerprint: str, *, org_id: str = "default") -> bool: ...
 
@@ -495,8 +495,8 @@ class SQLiteIdempotencyStore:
         records = self._fetch_records("WHERE org_id = ? AND idempotency_key = ?", (org, idempotency_key))
         return records[0] if records else None
 
-    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> None:
-        self.save_dry_run_approval(request_fingerprint, org_id=org_id)
+    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
+        return self.save_dry_run_approval(request_fingerprint, org_id=org_id)
 
     def save_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
         org = normalize_org_id(org_id)
@@ -1364,8 +1364,8 @@ class InMemoryIdempotencyStore:
         for key in expired:
             self._records.pop(key, None)
 
-    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> None:
-        self.save_dry_run_approval(request_fingerprint, org_id=org_id)
+    def record_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
+        return self.save_dry_run_approval(request_fingerprint, org_id=org_id)
 
     def save_dry_run_approval(self, request_fingerprint: str, org_id: str = "default") -> float:
         org = normalize_org_id(org_id)

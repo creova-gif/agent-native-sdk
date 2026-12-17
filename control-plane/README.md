@@ -9,8 +9,9 @@ control-actuate grants over the SDK `/mcp` reversibility surface.
 Landed: ingestion spine (T11b.1, ADR-010) + pull leg (T11b.2, ADR-011)
 + control-actuate (T11b.3, ADR-012) + operator sessions & RBAC
 (T11b.4, ADR-013) + console shell & self-host packaging (T11b.5,
-ADR-014). Billing (provider decision) and the approvals wire kind
-(contract decision) remain open.
+ADR-014) + dual-track billing (T11b.6, ADR-015) + the approval ledger
+(T11b.7, ADR-016). A remote approve/deny API remains an explicit
+non-goal — see ADR-016.
 
 ## Run
 
@@ -80,8 +81,9 @@ grid/org rollup, records drill with `since_seq` paging + server-side
 `cluster_id`/`org_id` filters, org-key mint/list, pull topology
 (suspend/resume), actuate grants + invoke, the operator audit trail,
 quarantined-event inspection, owner-only operator management, and an
-owner-only Billing view; auditors see read views only. The approvals
-view lands with its backing surface.
+owner-only Billing view; auditors see read views only. The
+Approvals view (expiry-ordered TTL countdowns, amber under 120 s,
+pending/consumed/expired pills) sits under Govern after Fleet.
 
 ## Read path
 
@@ -92,6 +94,16 @@ sessions, `since_seq` paging), `GET /v1/quarantine?org_id=` — PENDING
 events past the quarantine bound, invisible to `/v1/records` —
 `GET /v1/audit?org_id=` — the `operator_audit` trail — and
 `GET /v1/actuate/actions` — the actuate action contract.
+
+## Approval ledger (ADR-016, spec §4.4)
+
+`GET /v1/approvals?org_id=&state=` derives the dry-run approval queue
+from `ingest_events` — the SDK emits `approval.granted` (settled
+`COMMIT_CONFIRMED`) on every dry-run grant and threads
+`request_fingerprint` into `record.committed` payloads; the plane
+joins them into expiry-ordered pending/consumed/expired rows with
+`ttl_remaining_seconds` rendered at read time. `consumed` is a
+historical fact and wins over `expired`.
 
 ## Dual-track billing (ADR-015, spec §4.9/§4.10/§7.7)
 

@@ -544,6 +544,7 @@ export class AgentNativeTSRegistry {
       this.incrementDiagnostics(orgId, "dry_runs");
       try {
         const preview = await this.buildDryRunPreview(action, validatedInput);
+        const expiresAtMs = Date.now() + this.dryRunTtlMs;
         setBoundedFifo(
           this.approvals,
           approvalKey,
@@ -553,10 +554,11 @@ export class AgentNativeTSRegistry {
             method: action.method,
             path: action.path,
             fingerprint,
-            expiresAtMs: Date.now() + this.dryRunTtlMs,
+            expiresAtMs,
           },
           this.maxApprovals
         );
+        this._egressApprovalGranted(orgId, action, fingerprint, expiresAtMs);
         return finalizeOutcome({ status: 200, body: preview });
       } catch (err: unknown) {
         return finalizeOutcome({
@@ -713,7 +715,7 @@ export class AgentNativeTSRegistry {
       if (headers.idempotencyKey) {
         const [, recordKey] = compositeTenantKey(orgId, headers.idempotencyKey);
         const recordSeq = this._nextRecordSeq();
-        const egressUuid = this._egressBeginCommit(orgId, headers, action);
+        const egressUuid = this._egressBeginCommit(orgId, headers, action, fingerprint);
         try {
           setBoundedFifo(
             this.records,
@@ -828,25 +830,60 @@ export class AgentNativeTSRegistry {
   private _egressBeginCommit(
     orgId: string,
     headers: ExecuteHeaders,
-    action: ActionDefinition<Record<string, unknown>, unknown>
+    action: ActionDefinition<Record<string, unknown>, unknown>,
+    fingerprint?: string
   ): string | undefined {
     const queue = this.egressQueue;
     if (queue === undefined || headers.idempotencyKey === undefined) {
       return undefined;
     }
     try {
+      const payload: Record<string, unknown> = {
+        action_name: action.name,
+        method: action.method,
+        path: action.path,
+        transaction_id: headers.transactionId ?? null,
+      };
+      if (fingerprint !== undefined) {
+        // Correlates this record back to the dry-run approval that gated it —
+        // the plane's approvals view marks the grant consumed by this match.
+        payload.request_fingerprint = fingerprint;
+      }
       return queue.appendRecordPending({
         orgId,
         idempotencyKey: headers.idempotencyKey,
+        payload,
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  private _egressApprovalGranted(
+    orgId: string,
+    action: ActionDefinition<Record<string, unknown>, unknown>,
+    fingerprint: string,
+    expiresAtMs: number
+  ): void {
+    // Best-effort approval.granted emit — same never-blocks-the-request
+    // contract as record egress.
+    const queue = this.egressQueue;
+    if (queue === undefined) {
+      return;
+    }
+    try {
+      queue.appendApprovalGranted({
+        orgId,
         payload: {
           action_name: action.name,
           method: action.method,
           path: action.path,
-          transaction_id: headers.transactionId ?? null,
+          request_fingerprint: fingerprint,
+          expires_at: expiresAtMs / 1000,
         },
       });
     } catch {
-      return undefined;
+      // Egress is best-effort — a sidecar failure never affects the grant.
     }
   }
 
