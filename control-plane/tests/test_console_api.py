@@ -18,6 +18,8 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "/v1/records" in body
     assert "/v1/approvals" in body
     assert "approvalsView" in body
+    assert "/v1/events" in body
+    assert "egressView" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

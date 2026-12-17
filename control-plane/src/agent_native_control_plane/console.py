@@ -13,7 +13,10 @@ Records drill (§4.6 paging), Org Keys (§4.7 mint/list for
 owner/operator; hidden for auditor), Billing (§4.9/§4.10 — license
 state + entitlement usage, install/uninstall, monthly usage, webhook
 history; owner-only), forced-rotation gate, and logout. Approvals
-follows with its backing surface.
+(§4.4 — expiry-ordered TTL countdowns, amber under 120 s,
+pending/consumed/expired pills) under Govern; Egress (§4.8 —
+buffer-state banner, gap-marker reconciliation, the raw event
+stream) under Observe.
 """
 
 from __future__ import annotations
@@ -193,7 +196,8 @@ const NAV_ITEMS = [
     ["fleet", "Fleet"], ["approvals", "Approvals"], ["keys", "Org keys"],
     ["pull", "Pull topology"],
     ["actuate", "Actuate"], ["billing", "Billing"], ["team", "Team"]] },
-  { sec: "Observe", items: [["audit", "Audit"], ["quarantine", "Quarantine"]] },
+  { sec: "Observe", items: [["audit", "Audit"], ["quarantine", "Quarantine"],
+    ["egress", "Egress"]] },
 ];
 function visibleNav() {
   const isAud = me && me.role === "auditor";
@@ -857,6 +861,83 @@ async function approvalsView(state) {
   main.innerHTML = ""; main.appendChild(wrap);
 }
 
+async function egressView(orgId, clusterId, kind) {
+  const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
+  const og = await api("/v1/orgs");
+  if (og.status === 401) return gate(og);
+  if (og.status !== 200) { main.innerHTML = `<p class="err" role="alert">${esc(errText(og))}</p>`; return; }
+  const orgs = (og.body.orgs || []).map(o => o.org_id);
+  const wrap = el("<div><h1>Egress stream</h1></div>");
+  if (!orgs.length) {
+    wrap.appendChild(el("<p class='mut'>No orgs yet.</p>"));
+    main.innerHTML = ""; main.appendChild(wrap); return;
+  }
+  wrap.appendChild(el(`<p class="mut">The wire as the plane provably saw it —
+    every kind and state, newest first. <code>gap.marker</code> rows mark
+    dropped-capacity windows needing reconciliation.</p>`));
+
+  const orgSel = el(`<select aria-label="Org">${orgs.map(o =>
+    `<option value="${esc(o)}">${esc(o)}</option>`).join("")}</select>`);
+  if (orgId) orgSel.value = orgId;
+  const cg = await api(`/v1/clusters?org_id=${encodeURIComponent(orgSel.value)}`);
+  const clusters = (cg.body || {}).clusters || [];
+  const clSel = el(`<select aria-label="Cluster"><option value="">all clusters</option>${
+    clusters.map(c => `<option value="${esc(c.cluster_id)}">${esc(c.cluster_id)}</option>`).join("")
+  }</select>`);
+  if (clusterId) clSel.value = clusterId;
+  const kindSel = el(`<select aria-label="Kind"><option value="">all kinds</option>
+    <option>record.committed</option><option>approval.granted</option>
+    <option>gap.marker</option></select>`);
+  if (kind) kindSel.value = kind;
+  const bar = el(`<div style="display:flex;gap:8px;margin:12px 0"></div>`);
+  bar.appendChild(orgSel); bar.appendChild(clSel); bar.appendChild(kindSel);
+  wrap.appendChild(bar);
+  const body = el("<div></div>"); wrap.appendChild(body);
+  orgSel.addEventListener("change", () => egressView(orgSel.value));
+  clSel.addEventListener("change", () => egressView(orgSel.value, clSel.value || undefined, kindSel.value || undefined));
+  kindSel.addEventListener("change", () => egressView(orgSel.value, clSel.value || undefined, kindSel.value || undefined));
+
+  let url = `/v1/events?org_id=${encodeURIComponent(orgSel.value)}`;
+  if (clSel.value) url += `&cluster_id=${encodeURIComponent(clSel.value)}`;
+  if (kindSel.value) url += `&kind=${encodeURIComponent(kindSel.value)}`;
+  const r = await api(url);
+  if (r.status === 401) return gate(r);
+  if (r.status !== 200) { body.innerHTML = `<p class="err">${esc(errText(r))}</p>`; main.innerHTML = ""; main.appendChild(wrap); return; }
+
+  // Buffer-state banner — derived from counters the plane honestly sees.
+  if (r.body.gap_markers > 0) {
+    const b = el(`<section class="card"><p>${statusPill("saturated")}
+      <b>${r.body.gap_markers} gap marker(s)</b> — the SDK buffer dropped
+      events in this window. Counts in this stream are under-counted;
+      reconcile before treating them as billing truth.</p></section>`);
+    body.appendChild(b);
+  } else if (r.body.quarantined_pending > 0) {
+    body.appendChild(el(`<section class="card"><p>${statusPill("held")}
+      ${r.body.quarantined_pending} pending event(s) past the quarantine
+      bound — held until markers arrive.</p></section>`));
+  } else {
+    body.appendChild(el(`<section class="card"><p>${statusPill("draining")}
+      Stream healthy — no gaps, nothing held.</p></section>`));
+  }
+
+  const rows = r.body.events || [];
+  if (!rows.length) {
+    body.appendChild(el("<p class='mut'>Buffer empty — all events flushed.</p>"));
+  } else {
+    body.appendChild(el(`<table><thead><tr><th>occurred</th><th>kind</th>
+      <th>state</th><th>event</th><th>cluster</th><th>seq</th><th>payload</th>
+      </tr></thead><tbody>${
+      rows.map(e => `<tr><td class="mut">${esc(e.occurred_at)}</td>
+        <td class="mono">${esc(e.kind)}</td><td>${statusPill(e.state)}</td>
+        <td class="mono">${esc(e.event_uuid.slice(0, 8))}…</td>
+        <td class="mono">${esc(e.cluster_id)}</td>
+        <td>${e.record_seq ?? "—"}</td>
+        <td class="mono mut">${esc(JSON.stringify(e.payload || {}).slice(0, 80))}</td>
+      </tr>`).join("")}</tbody></table>`));
+  }
+  main.innerHTML = ""; main.appendChild(wrap);
+}
+
 /* ---------- Boot / gates ---------- */
 function gate(res) {
   const code = (res.body || {}).error_code;
@@ -873,6 +954,7 @@ async function render() {
   if (nav === "billing") return billingView();
   if (nav === "quarantine") return quarantineView();
   if (nav === "approvals") return approvalsView();
+  if (nav === "egress") return egressView();
   return fleetView();
 }
 

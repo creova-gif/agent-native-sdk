@@ -172,3 +172,51 @@ def test_quarantine_org_scope_enforced(plane) -> None:  # type: ignore[no-untype
     sb = mint_key(client, org_id="org-b")
     r = client.get("/v1/quarantine?org_id=org-a", headers=auth(sb))
     assert r.status_code == 403
+
+
+def test_events_stream_all_kinds_and_states(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client)
+    _seed(client, secret, 3)
+    client.post(
+        "/v1/ingest/events",
+        json=batch([
+            event("held1", state="PENDING", record_seq=None),
+            event("gap1", kind="gap.marker", record_seq=None),
+        ]),
+        headers=auth(secret),
+    )
+    r = client.get("/v1/events", headers=auth(secret))
+    assert r.status_code == 200
+    body = r.json()
+    kinds = {e["kind"] for e in body["events"]}
+    assert "record.committed" in kinds and "gap.marker" in kinds
+    states = {e["state"] for e in body["events"]}
+    assert "COMMIT_CONFIRMED" in states and "PENDING" in states
+    assert body["gap_markers"] == 1
+    assert body["quarantined_pending"] == 1
+
+
+def test_events_kind_and_cluster_filters(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client)
+    _seed(client, secret, 2, cluster_id="prod-1")
+    _seed(client, secret, 2, cluster_id="prod-2", tag="p2")
+    client.post(
+        "/v1/ingest/events",
+        json=batch([event("g1", kind="gap.marker", cluster_id="prod-1", record_seq=None)]),
+        headers=auth(secret),
+    )
+    only_gaps = client.get("/v1/events?kind=gap.marker", headers=auth(secret)).json()["events"]
+    assert {e["kind"] for e in only_gaps} == {"gap.marker"}
+    prod2 = client.get("/v1/events?cluster_id=prod-2", headers=auth(secret)).json()["events"]
+    assert {e["cluster_id"] for e in prod2} == {"prod-2"}
+    assert len(prod2) == 2
+
+
+def test_events_org_scope_enforced(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sb = mint_key(client, org_id="org-b")
+    r = client.get("/v1/events?org_id=org-a", headers=auth(sb))
+    assert r.status_code == 403
+    assert client.get("/v1/events").status_code == 401

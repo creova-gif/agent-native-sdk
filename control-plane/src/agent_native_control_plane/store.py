@@ -277,6 +277,11 @@ class PlaneStore(Protocol):
         cluster_id: str | None = None,
     ) -> list[EventRow]: ...
 
+    def iter_events(
+        self, *, org_id: str, limit: int,
+        cluster_id: str | None = None, kind: str | None = None,
+    ) -> list[EventRow]: ...
+
     def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int: ...
 
     def list_quarantined(
@@ -977,6 +982,30 @@ class SQLitePlaneStore:
             sql += " AND cluster_id = ?"
             params.append(cluster_id)
         sql += " ORDER BY record_seq LIMIT ?"
+        params.append(limit)
+        rows = self._require().execute(sql, params).fetchall()
+        return [_event_row(dict(r)) for r in rows]
+
+    def iter_events(
+        self, *, org_id: str, limit: int,
+        cluster_id: str | None = None, kind: str | None = None,
+    ) -> list[EventRow]:
+        """Raw egress stream per org — every kind and state, newest first;
+        the console's egress/buffer view renders the honest wire as seen."""
+        sql = """
+            SELECT event_uuid, kind, state, org_id, cluster_id,
+                cluster_instance_id, idempotency_key, record_seq,
+                occurred_at, payload_json
+            FROM ingest_events WHERE org_id = ?
+            """
+        params: list[object] = [org_id]
+        if cluster_id is not None:
+            sql += " AND cluster_id = ?"
+            params.append(cluster_id)
+        if kind is not None:
+            sql += " AND kind = ?"
+            params.append(kind)
+        sql += " ORDER BY occurred_at DESC, seq DESC LIMIT ?"
         params.append(limit)
         rows = self._require().execute(sql, params).fetchall()
         return [_event_row(dict(r)) for r in rows]
@@ -2015,6 +2044,29 @@ class PostgresPlaneStore:
             cur.execute(sql, params)
             rows = cur.fetchall()
         return [_event_row(r) for r in rows]
+
+    def iter_events(
+        self, *, org_id: str, limit: int,
+        cluster_id: str | None = None, kind: str | None = None,
+    ) -> list[EventRow]:
+        sql = """
+                SELECT event_uuid, kind, state, org_id, cluster_id,
+                    cluster_instance_id, idempotency_key, record_seq,
+                    occurred_at, payload_json
+                FROM ingest_events WHERE org_id = %s
+                """
+        params: list[object] = [org_id]
+        if cluster_id is not None:
+            sql += " AND cluster_id = %s"
+            params.append(cluster_id)
+        if kind is not None:
+            sql += " AND kind = %s"
+            params.append(kind)
+        sql += " ORDER BY occurred_at DESC, seq DESC LIMIT %s"
+        params.append(limit)
+        with self._conn().cursor() as cur:
+            cur.execute(sql, params)
+            return [_event_row(r) for r in cur.fetchall()]
 
     def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int:
         with self._conn().cursor() as cur:

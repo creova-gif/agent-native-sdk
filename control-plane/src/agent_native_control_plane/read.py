@@ -249,6 +249,57 @@ def create_read_router() -> APIRouter:
             ]
         }
 
+    @router.get("/v1/events")
+    async def list_events(
+        request: Request,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+        org_id: str | None = Query(default=None),
+        cluster_id: str | None = Query(default=None),
+        kind: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=MAX_PAGE_LIMIT),
+    ) -> dict[str, object] | object:
+        """Raw egress stream per org (spec §4.8) — every kind and state,
+        newest first. The console's egress view renders gap-marker
+        reconciliation + the wire as the plane provably saw it."""
+        if key is None:
+            return _unauthorized(request)
+        org = _read_org(key, org_id)
+        if org is None:
+            return typed_error(
+                400, "ORG_REQUIRED",
+                "Session-authed reads must pass ?org_id= — events are "
+                "org-scoped.",
+                retryable=False,
+            )
+        guard = _org_guard(key, org)
+        if guard is not None:
+            return guard
+        store: PlaneStore = request.app.state.store
+        rows = store.iter_events(
+            org_id=org, limit=limit, cluster_id=cluster_id, kind=kind
+        )
+        return {
+            "events": [
+                PlaneRecord(
+                    event_uuid=r.event_uuid,
+                    org_id=r.org_id,
+                    cluster_id=r.cluster_id,
+                    cluster_instance_id=r.cluster_instance_id,
+                    kind=r.kind,
+                    state=r.state,
+                    idempotency_key=r.idempotency_key,
+                    record_seq=r.record_seq,
+                    occurred_at=r.occurred_at,
+                    payload=r.payload,
+                )
+                for r in rows
+            ],
+            "gap_markers": store.count_gap_markers(org_id=org),
+            "quarantined_pending": store.count_quarantined(
+                org_id=org, quarantine_before=_quarantine_before(request)
+            ),
+        }
+
     @router.get("/v1/approvals")
     async def list_approvals(
         request: Request,

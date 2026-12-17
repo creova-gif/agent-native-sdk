@@ -92,8 +92,11 @@ their binding. `GET /v1/clusters`, `GET /v1/orgs`,
 `GET /v1/records?org_id=&cluster_id=&since_seq=` (org required for
 sessions, `since_seq` paging), `GET /v1/quarantine?org_id=` — PENDING
 events past the quarantine bound, invisible to `/v1/records` —
-`GET /v1/audit?org_id=` — the `operator_audit` trail — and
-`GET /v1/actuate/actions` — the actuate action contract.
+`GET /v1/audit?org_id=` — the `operator_audit` trail —
+`GET /v1/events?org_id=&cluster_id=&kind=` — the raw egress stream
+(all kinds/states + `gap_markers`/`quarantined_pending` counters,
+spec §4.8) — and `GET /v1/actuate/actions` — the actuate action
+contract.
 
 ## Approval ledger (ADR-016, spec §4.4)
 

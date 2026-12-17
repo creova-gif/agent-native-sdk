@@ -477,3 +477,9 @@ def test_pg_approvals_ledger(live_plane: Any) -> None:
     assert states == {"fp-pend": "pending", "fp-exp": "expired", "fp-cons": "consumed"}
     consumed_row = next(r for r in rows if r["request_fingerprint"] == "fp-cons")
     assert consumed_row["consumed_at"] is not None
+
+    # /v1/events returns the raw stream — both kinds, newest first
+    events = client.get("/v1/events", headers=h).json()["events"]
+    assert {e["kind"] for e in events} == {"approval.granted", "record.committed"}
+    gaps = client.get("/v1/events?kind=gap.marker", headers=h).json()["events"]
+    assert gaps == []
