@@ -11,7 +11,7 @@ interstitial + lockout envelope), Fleet grid (§4.3) with the
 empty-fleet connect ceremony (§4.2 — topology note, copy-once key mint,
 config snippet, listening wait state with 60 s dead-air diagnostic +
 test-event affordance, first-event payoff deep-link),
-Records drill (§4.6 paging), Org Keys (§4.7 mint/list for
+Cluster Detail (§4.5 health header + tabbed panes), Org Keys (§4.7 mint/list for
 owner/operator; hidden for auditor), Billing (§4.9/§4.10 — license
 state + entitlement usage, install/uninstall, monthly usage, webhook
 history; owner-only), forced-rotation gate, and logout. Approvals
@@ -193,6 +193,14 @@ function statusPill(s) {
     : "";
   return `<span class="pill"><span class="dot ${cls}"></span>${esc(s)}</span>`;
 }
+function ago(iso) {
+  if (!iso) return "never";
+  const secs = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (secs < 60) return Math.floor(secs) + "s ago";
+  if (secs < 3600) return Math.floor(secs / 60) + "m ago";
+  if (secs < 86400) return Math.floor(secs / 3600) + "h ago";
+  return Math.floor(secs / 86400) + "d ago";
+}
 const NAV_ITEMS = [
   { sec: "Govern", items: [
     ["fleet", "Fleet"], ["connect", "Connect"],
@@ -329,6 +337,14 @@ async function fleetView() {
       the connect ceremony.</p></section>`));
   } else {
     const g = el(`<div class="grid" role="list"></div>`);
+    const defaults = clusters.filter(c => c.cluster_id === "default");
+    if (defaults.length > 1) {
+      wrap.appendChild(el(`<section class="notice" role="alert">
+        <h2>${statusPill("warn")} Ungrouped clusters</h2>
+        <p class="mut">${defaults.length} clusters report
+        <span class="mono">cluster_id="default"</span>. Rename each at its
+        SDK config — they are never silently merged (§5.4).</p></section>`));
+    }
     for (const c of clusters) {
       g.appendChild(el(`<div class="card" role="listitem" tabindex="0"
         data-cl="${esc(c.cluster_id)}">
@@ -502,55 +518,149 @@ function mintPanel(orgId) {
 }
 
 /* ---------- Records drill ---------- */
+/* ---------- Cluster detail (§4.5) — Records pane pages per §4.6 ---------- */
 async function drill(clusterId) {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
-  // records are org-scoped — resolve which orgs this cluster reports (§4.6)
-  const og = await api("/v1/orgs");
-  if (og.status === 401) return gate(og);
-  if (og.status !== 200) { main.innerHTML = `<p class="err">${esc(errText(og))}</p>`; return; }
+  const [cl, og, pc] = await Promise.all([
+    api("/v1/clusters"), api("/v1/orgs"), api("/v1/pull/clusters")]);
+  for (const r of [cl, og]) {
+    if (r.status === 401) return gate(r);
+    if (r.status !== 200) { main.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+  }
+  const row = (cl.body.clusters || []).find(c => c.cluster_id === clusterId);
   const mine = og.body.orgs.filter(o => o.clusters.includes(clusterId));
-  if (!mine.length) {
-    main.innerHTML = `<p class="mut">Cluster <span class="mono">${esc(clusterId)}</span> has no org data yet.</p>`;
+  const pull = pc.status === 200
+    ? (pc.body.clusters || []).find(c => c.cluster_id === clusterId) : null;
+  if (!row && !mine.length) {
+    main.innerHTML = `<p class="mut">Cluster <span class="mono">${esc(clusterId)}</span> has no data yet.</p>`;
     return;
   }
-  let org = mine[0].org_id;
-  const back = el(`<p><button class="act" id="bk">&larr; Fleet</button>
-    <button class="act" id="more" style="margin-left:.5rem">Load more</button></p>`);
-  const head = el(`<h1>Records <span class="mono" style="font-size:.7em;color:var(--acc-ink)">${esc(clusterId)}</span></h1>`);
+
+  // health header — topology badge, last-ingest age, buffer state, alerts (§4.5 first)
+  const degraded = pull && pull.status !== "active";
+  const head = el(`<section class="card" style="cursor:default">
+    <h1 style="margin:0"><span class="mono">${esc(clusterId)}</span>
+      ${statusPill(degraded ? "degraded" : pull ? "pull active" : "push")}</h1>
+    <p class="mut" style="margin:.4rem 0 0">
+      last event ${row ? ago(row.last_event_at) : "never"} ·
+      ${row ? row.events_total : 0} events ·
+      ${row ? row.committed_records : 0} records ·
+      ${row ? row.pending_quarantined : 0} quarantined ·
+      ${row ? row.gap_markers : 0} gap markers</p>
+    ${pull ? `<p class="${degraded ? "err" : "mut"}" style="margin:.4rem 0 0">
+      pull: ${esc(pull.status)} · since_seq ${pull.since_seq}
+      ${pull.last_error ? " · " + esc(pull.last_error) : ""}
+      ${degraded ? ' — credential/rotate actions under Pull topology (owner)' : ""}</p>` : ""}
+  </section>`);
+
+  const back = el(`<p><button class="act" id="bk">&larr; Fleet</button></p>`);
+  back.querySelector("#bk").addEventListener("click", () => { nav = "fleet"; render(); });
+
+  // tabbed panes (§4.5 second): Records / Approvals / Egress buffer
+  const tabs = el(`<div style="display:flex;gap:.4rem;margin:.8rem 0">
+    ${["records", "approvals", "egress"].map(t =>
+      `<button class="act" data-tab="${t}" id="tab-${t}"
+        style="${t === "records" ? "" : "opacity:.55"}">${t}</button>`).join("")}
+    </div>`);
+  const pane = el("<div></div>");
+  let org = mine.length ? mine[0].org_id : (pull ? pull.org_id : "");
   const selWrap = el("<p></p>");
   if (mine.length > 1) {
     const sel = el(`<label>Org <select id="osel">${
       mine.map(o => `<option value="${esc(o.org_id)}">${esc(o.org_id)}</option>`).join("")
     }</select></label>`);
     sel.querySelector("#osel").addEventListener("change", (e) => {
-      org = e.target.value; since = 0; tbl.querySelector("tbody").innerHTML = ""; load();
+      org = e.target.value; renderPane(activeTab);
     });
     selWrap.appendChild(sel);
   }
-  let since = 0;
-  const tbl = el(`<table><thead><tr><th>seq</th><th>org</th><th>kind</th><th>state</th>
-    <th>idempotency_key</th></tr></thead><tbody></tbody></table>`);
-  const status = el("<p class='mut'></p>");
-  back.querySelector("#bk").addEventListener("click", () => { nav = "fleet"; render(); });
-  back.querySelector("#more").addEventListener("click", load);
-  main.innerHTML = ""; main.appendChild(back); main.appendChild(head);
-  main.appendChild(selWrap); main.appendChild(tbl); main.appendChild(status);
-  async function load() {
-    const r = await api("/v1/records?org_id=" + encodeURIComponent(org)
-      + "&cluster_id=" + encodeURIComponent(clusterId)
-      + "&limit=50&since_seq=" + since);
-    if (r.status === 401) return gate(r);
-    if (r.status !== 200) { status.innerHTML = `<span class="err">${esc(errText(r))}</span>`; return; }
-    const tb = tbl.querySelector("tbody");
-    for (const x of r.body.records) tb.appendChild(el(`<tr><td>${x.record_seq ?? ""}</td>
-      <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
-      <td>${statusPill(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
-    since = r.body.next_since_seq || since;
-    status.textContent = r.body.quarantined_pending
-      ? r.body.quarantined_pending + " event(s) pending in quarantine (recent ingest)" : "";
-    if (!r.body.next_since_seq) back.querySelector("#more").disabled = true;
+  let activeTab = "records";
+  tabs.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+    activeTab = b.dataset.tab;
+    tabs.querySelectorAll("button").forEach(x =>
+      x.style.opacity = x.dataset.tab === activeTab ? "1" : ".55");
+    renderPane(activeTab);
+  }));
+
+  main.innerHTML = "";
+  main.appendChild(back); main.appendChild(head);
+  main.appendChild(selWrap); main.appendChild(tabs); main.appendChild(pane);
+
+  async function renderPane(tab) {
+    pane.innerHTML = "<p class='mut'>Loading&hellip;</p>";
+    if (tab === "records") return recordsPane();
+    if (tab === "approvals") return approvalsPane();
+    return egressPane();
   }
-  await load();
+
+  async function recordsPane() {
+    pane.innerHTML = "";
+    const more = el(`<p><button class="act" id="more">Load more</button></p>`);
+    const tbl = el(`<table><thead><tr><th>seq</th><th>org</th><th>kind</th><th>state</th>
+      <th>idempotency_key</th></tr></thead><tbody></tbody></table>`);
+    const status = el("<p class='mut'></p>");
+    pane.appendChild(tbl); pane.appendChild(status); pane.appendChild(more);
+    let since = 0;
+    more.querySelector("#more").addEventListener("click", () => load());
+    async function load() {
+      const r = await api("/v1/records?org_id=" + encodeURIComponent(org)
+        + "&cluster_id=" + encodeURIComponent(clusterId)
+        + "&limit=50&since_seq=" + since);
+      if (r.status === 401) return gate(r);
+      if (r.status !== 200) { status.innerHTML = `<span class="err">${esc(errText(r))}</span>`; return; }
+      const tb = tbl.querySelector("tbody");
+      for (const x of r.body.records) tb.appendChild(el(`<tr><td>${x.record_seq ?? ""}</td>
+        <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
+        <td>${statusPill(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
+      since = r.body.next_since_seq || since;
+      status.textContent = r.body.quarantined_pending
+        ? r.body.quarantined_pending + " event(s) pending in quarantine (recent ingest)" : "";
+      if (!r.body.next_since_seq) more.querySelector("#more").disabled = true;
+    }
+    await load();
+  }
+
+  async function approvalsPane() {
+    const r = await api("/v1/approvals?org_id=" + encodeURIComponent(org));
+    if (r.status === 401) return gate(r);
+    if (r.status !== 200) { pane.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+    const rows = (r.body.approvals || []).filter(a => a.cluster_id === clusterId);
+    pane.innerHTML = rows.length ? "" : `<p class="mut">No approvals for
+      <span class="mono">${esc(clusterId)}</span>.</p>`;
+    if (!rows.length) return;
+    const tbl = el(`<table><thead><tr><th>action</th><th>actor</th><th>state</th>
+      <th>TTL</th><th>fingerprint</th></tr></thead><tbody></tbody></table>`);
+    const tb = tbl.querySelector("tbody");
+    for (const a of rows) tb.appendChild(el(`<tr>
+      <td>${esc(a.action_name)}</td><td class="mono">${esc(a.actor_sub || "")}</td>
+      <td>${statusPill(a.state)}</td>
+      <td class="mono">${a.state === "pending" ? Math.round(a.ttl_remaining_seconds) + "s" : "—"}</td>
+      <td class="mono">${esc((a.request_fingerprint || "").slice(0, 12))}…</td></tr>`));
+    pane.appendChild(tbl);
+  }
+
+  async function egressPane() {
+    const r = await api("/v1/events?org_id=" + encodeURIComponent(org)
+      + "&cluster_id=" + encodeURIComponent(clusterId) + "&limit=50");
+    if (r.status === 401) return gate(r);
+    if (r.status !== 200) { pane.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
+    pane.innerHTML = "";
+    const ev = r.body.events || [];
+    const banner = el(`<p class="mut">${row && row.gap_markers ?
+      row.gap_markers + " gap marker(s) — delivery gaps are explicit, never interpolated. " : ""}
+      ${ev.length} event(s).</p>`);
+    pane.appendChild(banner);
+    if (!ev.length) return;
+    const tbl = el(`<table><thead><tr><th>seq</th><th>kind</th><th>state</th>
+      <th>occurred_at</th></tr></thead><tbody></tbody></table>`);
+    const tb = tbl.querySelector("tbody");
+    for (const e of ev) tb.appendChild(el(`<tr><td>${e.seq ?? ""}</td>
+      <td class="mono">${esc(e.kind)}</td><td>${statusPill(e.state)}</td>
+      <td class="mono">${esc(e.occurred_at)}</td></tr>`));
+    pane.appendChild(tbl);
+  }
+
+  await renderPane("records");
 }
 
 /* ---------- Keys ---------- */

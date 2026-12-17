@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Cluster Detail view (spec §4.5)** — fleet cards drill into a real
+  cluster detail: health header (topology badge, last-ingest age, buffer
+  state, quarantined + gap-marker counts, pull-credential status with
+  degraded state + error surfacing) and tabbed panes for Records (§4.6
+  paging), Approvals (cluster-filtered), and the Egress buffer stream.
+  Fleet also renders the §5.4 ungrouped warning when multiple clusters
+  report `cluster_id="default"` — rename-at-source, never merged.
 - **Connect ceremony (spec §4.2, D31)** — the console's empty-fleet state is
   now the full connect ceremony: topology note, copy-once org-key mint with
   `X-Org-Id` binding, generated SDK config snippet with `cluster_id`,
