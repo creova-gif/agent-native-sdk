@@ -43,6 +43,12 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "cluster.diagnostics" in body
     assert "cluster.health" in body
     assert "actions_by_reversibility" in body
+    # §5.11/D35 accessibility & responsive
+    assert "min-height:44px" in body
+    assert ":focus-visible" in body
+    assert "max-width: 767px" in body
+    assert "data-label" in body
+    assert "aria-hidden" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

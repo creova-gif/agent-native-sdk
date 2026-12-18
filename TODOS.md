@@ -60,7 +60,12 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   `cluster.health`/`cluster.diagnostics` read-only actuate actions →
   `/mcp/health`+`/mcp/diagnostics`; pull-gated "Embedded diagnostics"
   card on cluster drill (gateway liveness, tenant counters,
-  actions_by_reversibility by class, §6.6/§5.2, ADR-020). **Demand-gated
+  actions_by_reversibility by class, §6.6/§5.2, ADR-020).
+  **T11b.12 accessibility/responsive landed (2026-12):** 44px touch
+  targets, focus-visible outlines, @media ≤768px collapse (sidebar
+  strip + labelled table card-lists via data-label observer),
+  aria-hidden decorators, #app live-region removed (§5.11/D35,
+  ADR-021). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

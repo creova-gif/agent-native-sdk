@@ -127,20 +127,25 @@ td.mono { color:var(--acc-ink); }
   word-break:break-all; }
 input, select { background:var(--surface); border:1px solid var(--border);
   color:var(--ink); border-radius:var(--r-sm); padding:8px 10px; font:inherit;
-  font-size:13px; width:100%; margin:4px 0 12px; }
-input[type=checkbox], input[type=radio] { width:auto; margin:0 8px 0 0; }
+  font-size:13px; width:100%; margin:4px 0 12px; min-height:44px; }
+input[type=checkbox], input[type=radio] { width:auto; min-height:0; margin:0 8px 0 0; }
 input:focus, select:focus { outline:1px solid var(--acc); border-color:var(--acc); }
 label { display:block; font-size:12px; color:var(--muted); }
 fieldset { border:1px solid var(--border); border-radius:var(--r-sm); margin:0 0 12px; }
 legend { font-size:12px; color:var(--muted); padding:0 6px; }
 button { font:inherit; font-size:13px; cursor:pointer; border-radius:var(--r-sm);
   border:1px solid var(--border); background:var(--surface); color:var(--ink2);
-  padding:7px 12px; }
+  padding:7px 14px; min-height:44px; }
 button:hover { color:var(--ink); border-color:#3A5548; }
 button.act { background:var(--acc-deep); border-color:transparent; color:#fff;
   font-weight:500; }
 button.act:hover { background:var(--acc); color:#062630; }
 button:disabled { opacity:.45; cursor:default; }
+/* §5.11 — visible keyboard focus on every interactive element (2.4.7). */
+button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+  outline:2px solid var(--acc); outline-offset:2px; }
+td a { display:inline-flex; align-items:center; min-height:44px; }
+.side nav button, .kpal li { min-height:44px; }
 .pill { display:inline-flex; align-items:center; gap:7px; font-size:12.5px; }
 .badge { font-size:11px; border:1px solid var(--border); border-radius:999px;
   padding:2px 10px; color:var(--muted);
@@ -164,16 +169,64 @@ pre { background:var(--surface); border:1px solid var(--border);
 [hidden] { display:none !important; }
 .sr-only { position:absolute; width:1px; height:1px; overflow:hidden;
   clip:rect(0 0 0 0); }
+/* §5.11/D35 — responsive: desktop-primary views degrade gracefully under
+   768px (sidebar collapses to a horizontal strip, cards stack, tables
+   become labelled card lists); Approvals/Billing/Settings get the same
+   treatment — they are all single-column card + table layouts. */
+@media (max-width: 767px) {
+  #app { grid-template-columns:1fr; }
+  .side { position:static; height:auto; border-right:0;
+    border-bottom:1px solid var(--border); padding:8px 12px;
+    flex-direction:row; align-items:center; gap:8px; overflow-x:auto; }
+  .brand { padding:4px 8px 4px 0; flex:none; }
+  .sec { margin:0 2px; flex:none; }
+  .side nav { flex-direction:row; gap:4px; margin:0; }
+  .side nav button { white-space:nowrap; }
+  .foot { display:none; }
+  .top { height:auto; min-height:54px; flex-wrap:wrap; padding:8px 14px;
+    row-gap:8px; }
+  main { padding:18px 14px 56px; }
+  .diff { grid-template-columns:1fr; }
+  .kpal { padding-top:8vh; }
+  /* tables → card lists: each row becomes a bordered card; td::before
+     renders the column header injected by the data-label observer. */
+  table, thead, tbody, tr, td { display:block; }
+  thead { position:absolute; width:1px; height:1px; overflow:hidden;
+    clip:rect(0 0 0 0); }
+  tbody tr { border:1px solid var(--border); border-radius:var(--r-sm);
+    padding:4px 12px; margin-bottom:10px; }
+  td { border:0; padding:8px 0; display:flex; justify-content:space-between;
+    align-items:baseline; gap:14px; }
+  td::before { content:attr(data-label); color:var(--faint); font-size:11px;
+    letter-spacing:.08em; text-transform:uppercase; flex:none; padding-top:2px; }
+  td[data-label=""]::before { content:none; }
+}
 </style>
 </head>
 <body>
 <h1 class="sr-only">AgentNative Control Plane</h1>
-<div id="app" aria-live="polite">Loading&hellip;</div>
+<div id="app">Loading&hellip;</div>
 <script>
 "use strict";
 const PLANE_VERSION = "__PLANE_VERSION__";
 const app = document.getElementById("app");
 let me = null, nav = "fleet";
+
+/* §5.11 — every td gets its column header as data-label so the ≤768px
+   card-list collapse keeps field names. Runs on #app (stable root —
+   shell() rebuilds <main> each render) on every mutation. */
+new MutationObserver(() => {
+  app.querySelectorAll("table").forEach(t => {
+    const heads = Array.from(t.querySelectorAll("thead th"),
+      h => h.textContent.trim());
+    t.querySelectorAll("tbody tr").forEach(tr =>
+      Array.from(tr.children).forEach((td, i) => {
+        if (!td.hasAttribute("data-label")) {
+          td.setAttribute("data-label", heads[i] || "");
+        }
+      }));
+  });
+}).observe(app, { childList: true, subtree: true });
 
 /* ---------- API ---------- */
 async function api(path, opts) {
@@ -202,7 +255,7 @@ function statusPill(s) {
     : /roll|abort|error|fail|disable|revoked|denied|expir/i.test(s) ? "err"
     : /paus|pend|preview|quarantin|suspend/i.test(s) ? "warn"
     : "";
-  return `<span class="pill"><span class="dot ${cls}"></span>${esc(s)}</span>`;
+  return `<span class="pill"><span class="dot ${cls}" aria-hidden="true"></span>${esc(s)}</span>`;
 }
 function ago(iso) {
   if (!iso) return "never";
@@ -282,7 +335,7 @@ function shell(inner) {
   const wrap = el(`<div class="wrap"><header class="top">
     <span class="crumbs"><b>/console</b> · ${esc(nav)}</span>
     <span class="sp"></span>
-    <span class="chip" id="health-chip"><span class="dot"></span>connecting</span>
+    <span class="chip" id="health-chip"><span class="dot" aria-hidden="true"></span>connecting</span>
     <span class="chip">${esc(me.email)} · ${esc(me.role)}</span>
     <span class="avatar" aria-hidden="true">${esc(initials(me.email))}</span>
     <button id="lo" title="Log out">Log out</button></header>

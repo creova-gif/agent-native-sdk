@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Console accessibility & responsive pass** (`control-plane`, ADR-021,
+  spec §5.11/D35): 44px touch targets on all interactive elements
+  (buttons, nav, palette items, inputs, table links — the documented
+  40px→44px gap closed); a uniform `button/a/[tabindex]:focus-visible`
+  outline (keyboard focus was previously invisible on buttons — a WCAG
+  2.4.7 failure); a `@media (max-width:767px)` block collapsing the
+  sidebar to a scrolling strip and every table to a labelled card list
+  (`data-label` injected by a MutationObserver on `#app`, no template
+  churn); decorative status dots marked `aria-hidden`; the app-wide
+  `aria-live="polite"` on `#app` removed in favour of the existing
+  targeted `role=alert` regions. Verified at 390px (targets, card-list
+  collapse, focus ring) and 1280px (desktop unchanged).
 - **Embedded diagnostics consumption** (`control-plane`, ADR-020, spec
   §6.6): `cluster.health` + `cluster.diagnostics` join `ACTUATE_ACTIONS`
   as target-less read-only invokes mapping to `/mcp/health` +
