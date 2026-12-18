@@ -843,6 +843,10 @@ export class AgentNativeTSRegistry {
         method: action.method,
         path: action.path,
         transaction_id: headers.transactionId ?? null,
+        // §5.2 — the plane renders class + confidence per record and
+        // coverage-by-class rollups from these, never a flat %.
+        reversibility: actionReversibility(action),
+        rollback_confidence: actionRollbackConfidence(action),
       };
       if (fingerprint !== undefined) {
         // Correlates this record back to the dry-run approval that gated it —

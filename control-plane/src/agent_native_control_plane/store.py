@@ -78,6 +78,22 @@ class ClusterRow:
     pending_quarantined: int
     gap_markers: int
     last_event_at: str | None
+    # §5.2 — committed-record counts keyed by reversibility class
+    # ("reversible" | "compensatable" | "irreversible" | "unknown").
+    reversibility_coverage: dict[str, int] = field(default_factory=dict)
+
+
+def _coverage(r: Any) -> dict[str, int]:
+    """Reversibility-class counts from a cluster rollup row (§5.2 — the
+    remainder of committed_records beyond the three classes is 'unknown':
+    events emitted before the payload carried the field)."""
+    if isinstance(r, tuple):  # PostgresPlaneStore rows
+        return {"reversible": int(r[7] or 0),
+                "compensatable": int(r[8] or 0),
+                "irreversible": int(r[9] or 0)}
+    return {"reversible": int(r["cov_reversible"] or 0),
+            "compensatable": int(r["cov_compensatable"] or 0),
+            "irreversible": int(r["cov_irreversible"] or 0)}
 
 
 @dataclass(slots=True)
@@ -1052,7 +1068,16 @@ class SQLitePlaneStore:
                 SUM(CASE WHEN state = 'PENDING' AND occurred_at < ?
                          THEN 1 ELSE 0 END) AS pending_quarantined,
                 SUM(CASE WHEN kind = 'gap.marker' THEN 1 ELSE 0 END) AS gap_markers,
-                MAX(occurred_at) AS last_event_at
+                MAX(occurred_at) AS last_event_at,
+                SUM(CASE WHEN kind = 'record.committed' AND state = 'COMMIT_CONFIRMED'
+                         AND json_extract(payload_json, '$.reversibility') = 'reversible'
+                         THEN 1 ELSE 0 END) AS cov_reversible,
+                SUM(CASE WHEN kind = 'record.committed' AND state = 'COMMIT_CONFIRMED'
+                         AND json_extract(payload_json, '$.reversibility') = 'compensatable'
+                         THEN 1 ELSE 0 END) AS cov_compensatable,
+                SUM(CASE WHEN kind = 'record.committed' AND state = 'COMMIT_CONFIRMED'
+                         AND json_extract(payload_json, '$.reversibility') = 'irreversible'
+                         THEN 1 ELSE 0 END) AS cov_irreversible
             FROM ingest_events {where}
             GROUP BY cluster_id, cluster_instance_id
             ORDER BY last_event_at DESC
@@ -1068,6 +1093,7 @@ class SQLitePlaneStore:
                 pending_quarantined=r["pending_quarantined"],
                 gap_markers=r["gap_markers"],
                 last_event_at=r["last_event_at"],
+                reversibility_coverage=_coverage(r),
             )
             for r in rows
         ]
@@ -2322,7 +2348,19 @@ class PostgresPlaneStore:
                     COUNT(*) FILTER (WHERE state = 'PENDING'
                         AND occurred_at < %s) AS pending_quarantined,
                     COUNT(*) FILTER (WHERE kind = 'gap.marker') AS gap_markers,
-                    MAX(occurred_at) AS last_event_at
+                    MAX(occurred_at) AS last_event_at,
+                    COUNT(*) FILTER (WHERE kind = 'record.committed'
+                        AND state = 'COMMIT_CONFIRMED'
+                        AND payload_json::jsonb->>'reversibility' = 'reversible')
+                        AS cov_reversible,
+                    COUNT(*) FILTER (WHERE kind = 'record.committed'
+                        AND state = 'COMMIT_CONFIRMED'
+                        AND payload_json::jsonb->>'reversibility' = 'compensatable')
+                        AS cov_compensatable,
+                    COUNT(*) FILTER (WHERE kind = 'record.committed'
+                        AND state = 'COMMIT_CONFIRMED'
+                        AND payload_json::jsonb->>'reversibility' = 'irreversible')
+                        AS cov_irreversible
                 FROM ingest_events {where}
                 GROUP BY cluster_id, cluster_instance_id
                 ORDER BY last_event_at DESC
@@ -2335,6 +2373,7 @@ class PostgresPlaneStore:
                 cluster_id=r[0], cluster_instance_id=r[1], events_total=r[2],
                 committed_records=r[3], pending_quarantined=r[4],
                 gap_markers=r[5], last_event_at=r[6],
+                reversibility_coverage=_coverage(r),
             )
             for r in rows
         ]

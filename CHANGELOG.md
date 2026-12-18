@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Reversibility coverage + stale-data mutation gate** (SDK + `control-plane`,
+  ADR-019, spec §5.2 + §5.1/D30): the egress `record.committed` payload now
+  stamps the resolved `reversibility` + `rollback_confidence` on both mirrors
+  (Python reads `ctx.spec`; TS resolves via `actionReversibility` /
+  `actionRollbackConfidence`). The plane derives coverage-by-class counts in
+  `list_clusters` — `COUNT(*) FILTER` over `payload.reversibility` on both
+  backends, no migration — and `GET /v1/clusters` returns
+  `reversibility_coverage`, `stale`, and `ingest_lag_seconds`
+  (`PLANE_FRESH_SECONDS`, default 900s; a cluster with no events is stale).
+  Console: fleet cards + the drill header render per-class coverage
+  (`rev N · comp N · irrev N · unknown N` — never a flat %), a `stale` pill +
+  banner, and a reversibility column in the records table; `staleGate`
+  re-reads cluster freshness at click time on every mutating actuate invoke
+  and demands a confirm round-trip (second click within 30s) when the view
+  is stale — the §5.1 fresh-read confirm.
 - **Manifest actuate actions, audit export, and context deep-links**
   (`control-plane` + SDK console, ADR-018, spec §4.5/§4.6/§5.9):
   `manifest.get`/`manifest.diff` join `ACTUATE_ACTIONS` as the first

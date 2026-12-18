@@ -67,6 +67,9 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
         os.environ.get("PLANE_QUARANTINE_SECONDS", str(DEFAULT_QUARANTINE_SECONDS))
     )
     bootstrap_token = os.environ.get("PLANE_BOOTSTRAP_TOKEN", "")
+    # §5.1/D30 — expected ingest cadence; a cluster whose last event is
+    # older than this renders stale and gates mutation affordances.
+    fresh_seconds = float(os.environ.get("PLANE_FRESH_SECONDS", "900"))
 
     pull_interval = float(os.environ.get("PLANE_PULL_INTERVAL_SECONDS", "0"))
     puller = PullPoller(plane_store)
@@ -96,6 +99,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.state.puller = puller
     app.state.actuator = actuator
     app.state.alerter = alerter
+    app.state.fresh_seconds = fresh_seconds
 
     @app.middleware("http")
     async def _body_cap(request: Request, call_next):  # type: ignore[no-untyped-def]

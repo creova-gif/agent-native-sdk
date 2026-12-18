@@ -64,7 +64,12 @@ def _mint(client: TestClient, org: str = "live-org") -> str:
     return str(r.json()["secret"])
 
 
-def _ev(uuid_str: str, state: str = "COMMIT_CONFIRMED", seq: int | None = 1) -> dict[str, Any]:
+def _ev(
+    uuid_str: str,
+    state: str = "COMMIT_CONFIRMED",
+    seq: int | None = 1,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return {
         "event_uuid": uuid_str,
         "schema_version": "agent-sdk-egress/1",
@@ -76,7 +81,7 @@ def _ev(uuid_str: str, state: str = "COMMIT_CONFIRMED", seq: int | None = 1) -> 
         "occurred_at": "2026-12-12T00:00:00+00:00",
         "idempotency_key": f"key-{uuid_str}",
         "record_seq": seq,
-        "payload": {"a": 1},
+        "payload": {"a": 1} if payload is None else payload,
     }
 
 
@@ -91,7 +96,8 @@ def test_pg_ingest_dedupe_transition_read(live_plane: Any) -> None:
         "schema_version": "agent-sdk-egress/1",
         "cluster_instance_id": "pg-inst",
         "batch_id": "b1",
-        "events": [_ev(u1, "PENDING", None), _ev(u2)],
+        "events": [_ev(u1, "PENDING", None),
+                   _ev(u2, payload={"a": 1, "reversibility": "reversible"})],
     }
     r = client.post("/v1/ingest/events", json=body, headers=h)
     assert r.status_code == 200, r.text
@@ -113,6 +119,11 @@ def test_pg_ingest_dedupe_transition_read(live_plane: Any) -> None:
     clusters = client.get("/v1/clusters", headers=h).json()["clusters"]
     assert clusters[0]["cluster_id"] == "pg-cluster"
     assert clusters[0]["committed_records"] == 2
+    # §5.2 coverage folds over jsonb payload; §5.1/D30 staleness rides along —
+    # 2026-12-12 occurred_at is far beyond the freshness budget.
+    assert clusters[0]["reversibility_coverage"] == {
+        "reversible": 1, "compensatable": 0, "irreversible": 0}
+    assert clusters[0]["stale"] is True
 
     # §4.6 export — JSONL stream + recorded checksum manifest on PG
     r = client.get("/v1/records/export?org_id=live-org", headers=h)

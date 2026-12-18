@@ -49,7 +49,14 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   operator audit trail (`/v1/exports` registry), the cluster-drill
   manifests pane, and §5.9 `?record=`/`?tx=` context deep-links into
   the embedded console (location banner + timeline filter, ADR-018).
-  **Demand-gated
+  **T11b.10 reversibility coverage + stale gate landed (2026-12):**
+  `reversibility`/`rollback_confidence` stamped on `record.committed`
+  payloads (both SDK mirrors), per-class coverage rollup on
+  `GET /v1/clusters` (`COUNT(*) FILTER` over payload, no migration),
+  `stale` + `ingest_lag_seconds` from `PLANE_FRESH_SECONDS`
+  (§5.1/D30), fleet/drill coverage rendering (never a flat %), and a
+  click-time fresh-read confirm on mutating actuate invokes
+  (ADR-019). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

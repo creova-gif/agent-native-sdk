@@ -212,6 +212,39 @@ function ago(iso) {
   if (secs < 86400) return Math.floor(secs / 3600) + "h ago";
   return Math.floor(secs / 86400) + "d ago";
 }
+/* §5.2 — reversibility coverage renders by class, never as a flat %.
+   "unknown" counts committed records emitted before the payload field. */
+function covText(c) {
+  const cov = c.reversibility_coverage || {};
+  const rev = cov.reversible || 0, comp = cov.compensatable || 0,
+    irrev = cov.irreversible || 0;
+  const unk = Math.max(0, (c.committed_records || 0) - rev - comp - irrev);
+  return `rev ${rev} · comp ${comp} · irrev ${irrev}` + (unk ? ` · unknown ${unk}` : "");
+}
+function revPill(v) {
+  if (!v) return '<span class="mut">&mdash;</span>';
+  const cls = v === "reversible" ? "ok" : v === "compensatable" ? "warn" : "err";
+  return `<span class="pill"><span class="dot ${cls}"></span>${esc(v)}</span>`;
+}
+/* §5.1/D30 — mutation affordances do a fresh-read at click time; when the
+   cluster is stale the first click demands a confirm round-trip instead of
+   silently mutating on data that may have moved. */
+const _staleConfirms = {};
+async function staleGate(clusterId, out) {
+  const r = await api("/v1/clusters");
+  const c = r.status === 200
+    ? (r.body.clusters || []).find(x => x.cluster_id === clusterId) : null;
+  if (!c || !c.stale) return true;
+  if ((Date.now() - (_staleConfirms[clusterId] || 0)) < 30000) {
+    delete _staleConfirms[clusterId]; return true;
+  }
+  _staleConfirms[clusterId] = Date.now();
+  out.innerHTML = `<p class="err">Stale data &mdash; last ingest ${
+    c.ingest_lag_seconds != null ? Math.round(c.ingest_lag_seconds) + "s ago" : "never seen"
+  } exceeds the freshness budget (&sect;5.1). Mutating on a stale view requires a
+  fresh-read confirm: click Invoke again within 30s to proceed anyway.</p>`;
+  return false;
+}
 const NAV_ITEMS = [
   { sec: "Govern", items: [
     ["fleet", "Fleet"], ["connect", "Connect"],
@@ -363,7 +396,9 @@ async function fleetView() {
         <h2 class="mono" style="font-size:1rem">${esc(c.cluster_id)}</h2>
         <p class="mut">${esc(c.cluster_instance_id)}</p>
         <p>${c.committed_records} records · ${c.events_total} events
-        ${c.pending_quarantined ? ` · ${statusPill(c.pending_quarantined + " quarantined")}` : ""}</p>
+        ${c.pending_quarantined ? ` · ${statusPill(c.pending_quarantined + " quarantined")}` : ""}
+        ${c.stale ? ` · ${statusPill("stale")}` : ""}</p>
+        <p class="mut">${esc(covText(c))}</p>
         <p class="mut">${esc(c.last_event_at || "no events yet")}</p></div>`));
     }
     g.addEventListener("click", (e) => {
@@ -560,7 +595,11 @@ async function drill(clusterId) {
       ${row ? row.events_total : 0} events ·
       ${row ? row.committed_records : 0} records ·
       ${row ? row.pending_quarantined : 0} quarantined ·
-      ${row ? row.gap_markers : 0} gap markers</p>
+      ${row ? row.gap_markers : 0} gap markers
+      ${row ? " · " + esc(covText(row)) : ""}</p>
+    ${row && row.stale ? `<div class="notice" role="alert"><p><strong>Stale data</strong>
+      &mdash; ingest lag exceeds the freshness budget (&sect;5.1/D30). Mutation
+      affordances on this cluster will require a fresh-read confirm.</p></div>` : ""}
     ${pull ? `<p class="${degraded ? "err" : "mut"}" style="margin:.4rem 0 0">
       pull: ${esc(pull.status)} · since_seq ${pull.since_seq}
       ${pull.last_error ? " · " + esc(pull.last_error) : ""}
@@ -614,7 +653,7 @@ async function drill(clusterId) {
     pane.innerHTML = "";
     const more = el(`<p><button class="act" id="more">Load more</button></p>`);
     const tbl = el(`<table><thead><tr><th>seq</th><th>org</th><th>kind</th><th>state</th>
-      <th>idempotency_key</th><th></th></tr></thead><tbody></tbody></table>`);
+      <th>class</th><th>idempotency_key</th><th></th></tr></thead><tbody></tbody></table>`);
     const status = el("<p class='mut'></p>");
     // §4.6 third tier — JSONL export + checksum manifest (agent-sdk-audit-export/1)
     const exp = el(`<p><a class="act mono" href="/v1/records/export?org_id=${
@@ -641,7 +680,8 @@ async function drill(clusterId) {
           data-ik="${esc(x.idempotency_key || "")}">
           <td>${x.record_seq ?? ""}</td>
           <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
-          <td>${statusPill(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td>
+          <td>${statusPill(x.state)}</td><td>${revPill(x.payload && x.payload.reversibility)}</td>
+          <td class="mono">${esc(x.idempotency_key || "")}</td>
           <td>${deep}</td></tr>`));
       }
       since = r.body.next_since_seq || since;
@@ -924,6 +964,8 @@ async function actuateView(clusterId) {
   }
   const clusters = pc.body.pull_clusters || [];
   const actions = (ac.body.actions || []).map(a => a.action);
+  const readOnly = Object.fromEntries((ac.body.actions || []).map(
+    a => [a.action, !!a.read_only]));
   const wrap = el("<div><h1>Actuate grants</h1></div>");
   if (!clusters.length) {
     wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters —
@@ -1010,6 +1052,7 @@ async function actuateView(clusterId) {
       const out = inv.querySelector("#ai-out");
       const action = inv.querySelector("#ai-action").value;
       const target = inv.querySelector("#ai-target").value.trim() || null;
+      if (!readOnly[action] && !(await staleGate(sel.value, out))) return;
       const res = await api(`/v1/actuate/clusters/${encodeURIComponent(sel.value)}/invoke`,
         { method: "POST", body: JSON.stringify({ action, target }) });
       out.innerHTML = `<pre class="mono">${esc(JSON.stringify(res.body, null, 2))}</pre>`;

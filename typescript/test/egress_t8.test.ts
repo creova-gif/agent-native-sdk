@@ -171,6 +171,11 @@ async function testDryRunEmitsApprovalGranted(): Promise<void> {
     committed[0].payload.request_fingerprint,
     grant.payload.request_fingerprint
   );
+  // §5.2 — class + confidence stamp onto the record payload for the plane's
+  // coverage-by-class rollup (never a flat %). refund_charge has no rollback
+  // or readOnly → irreversible / 0.0.
+  assert.equal(committed[0].payload.reversibility, "irreversible");
+  assert.equal(committed[0].payload.rollback_confidence, 0.0);
   queue.close();
 }
 

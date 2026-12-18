@@ -140,6 +140,22 @@ async def require_read_key(request: Request) -> OrgKeyRow | OperatorRow | None:
     return None
 
 
+def _freshness(
+    last_event_at: str | None, fresh_seconds: float
+) -> tuple[bool, float | None]:
+    """§5.1/D30 — (stale, ingest_lag_seconds). A cluster with no events is
+    stale by definition (nothing has ever landed)."""
+    if not last_event_at:
+        return True, None
+    try:
+        lag = (
+            datetime.now(UTC) - datetime.fromisoformat(last_event_at)
+        ).total_seconds()
+    except ValueError:
+        return True, None
+    return lag > fresh_seconds, lag
+
+
 def _quarantine_before(request: Request) -> str:
     seconds = float(request.app.state.quarantine_seconds)
     return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
@@ -200,8 +216,11 @@ def create_read_router() -> APIRouter:
         rows = store.list_clusters(
             org_id=org, quarantine_before=_quarantine_before(request)
         )
-        return {
-            "clusters": [
+        fresh: float = request.app.state.fresh_seconds
+        clusters: list[ClusterSummary] = []
+        for c in rows:
+            stale, lag = _freshness(c.last_event_at, fresh)
+            clusters.append(
                 ClusterSummary(
                     cluster_id=c.cluster_id,
                     cluster_instance_id=c.cluster_instance_id,
@@ -210,10 +229,12 @@ def create_read_router() -> APIRouter:
                     pending_quarantined=c.pending_quarantined,
                     gap_markers=c.gap_markers,
                     last_event_at=c.last_event_at,
+                    reversibility_coverage=c.reversibility_coverage,
+                    stale=stale,
+                    ingest_lag_seconds=lag,
                 )
-                for c in rows
-            ]
-        }
+            )
+        return {"clusters": clusters}
 
     @router.get("/v1/orgs")
     async def list_orgs(

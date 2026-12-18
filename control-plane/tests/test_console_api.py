@@ -34,6 +34,11 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "manifest.get" in body
     assert "manifest.diff" in body
     assert "/v1/records/export" in body
+    # §5.2 reversibility coverage + §5.1/D30 stale-data mutation rule
+    assert "covText" in body
+    assert "revPill" in body
+    assert "staleGate" in body
+    assert "reversibility_coverage" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

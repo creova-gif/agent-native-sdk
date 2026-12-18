@@ -315,6 +315,10 @@ class AgentNativeSDK:
             "actor_sub": ctx.actor_sub,
             "actor_act": ctx.actor_act,
             "trace_id": ctx.trace_id,
+            # §5.2 — the plane renders class + confidence per record and
+            # coverage-by-class rollups from these, never a flat %.
+            "reversibility": ctx.spec.reversibility,
+            "rollback_confidence": ctx.spec.rollback_confidence,
         }
         if fingerprint is not None:
             # Correlates this record back to the dry-run approval that gated it —

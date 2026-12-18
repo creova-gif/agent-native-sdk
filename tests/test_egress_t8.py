@@ -422,6 +422,11 @@ def test_sdk_commit_enqueues_confirmed_event(tmp_path: Path) -> None:
     assert ev.record_seq is not None and ev.record_seq > 0
     assert ev.cluster_instance_id == q.instance_id
     assert ev.payload["action_name"] == "charge_card"
+    # §5.2 — class + confidence stamp onto the record payload so the plane
+    # renders honest coverage-by-class (never a flat %). charge_card has no
+    # rollback_fn → irreversible / 0.0.
+    assert ev.payload["reversibility"] == "irreversible"
+    assert ev.payload["rollback_confidence"] == 0.0
 
     metrics = client.get("/mcp/metrics")
     assert metrics.status_code == 200

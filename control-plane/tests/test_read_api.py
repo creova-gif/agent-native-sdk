@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 
 from conftest import auth, batch, event, mint_key
 
@@ -50,6 +51,48 @@ def test_clusters_rollup(plane) -> None:  # type: ignore[no-untyped-def]
     assert names == {"prod-1", "prod-2"}
     prod1 = next(c for c in body["clusters"] if c["cluster_id"] == "prod-1")
     assert prod1["committed_records"] == 3
+
+
+def _ev_rev(uuid_: str, rev: str | None, *, cluster_id: str = "prod-1",
+            occurred_at: str | None = None) -> dict[str, object]:
+    e = event(uuid_, cluster_id=cluster_id)
+    e["payload"] = {} if rev is None else {"reversibility": rev, "rollback_confidence": 1.0}
+    if occurred_at:
+        e["occurred_at"] = occurred_at
+    return e
+
+
+def test_clusters_reversibility_coverage_and_staleness(plane) -> None:  # type: ignore[no-untyped-def]
+    """§5.2 — coverage-by-class rollup (§5.2 forbids flat %); §5.1/D30 — the
+    stale flag + ingest lag ride the cluster summary so mutation affordances
+    can demand a fresh-read confirm."""
+    client, _ = plane
+    secret = mint_key(client)
+    # 4 committed records: 2 reversible, 1 compensatable, 1 predating the field
+    client.post(
+        "/v1/ingest/events",
+        json=batch([
+            _ev_rev("c1", "reversible"), _ev_rev("c2", "reversible"),
+            _ev_rev("c3", "compensatable"), _ev_rev("c4", None),
+        ]),
+        headers=auth(secret),
+    )
+    # a second cluster whose last event is fresh — contrast for the stale flag
+    fresh_ev = event("f1", cluster_id="fresh-1")
+    fresh_ev["occurred_at"] = datetime.now(UTC).isoformat()
+    client.post("/v1/ingest/events", json=batch([fresh_ev]), headers=auth(secret))
+
+    clusters = {c["cluster_id"]: c for c in
+                client.get("/v1/clusters", headers=auth(secret)).json()["clusters"]}
+    cov = clusters["prod-1"]["reversibility_coverage"]
+    assert cov == {"reversible": 2, "compensatable": 1, "irreversible": 0}
+    # the 4th committed record predates the field — console derives unknown=1
+    assert clusters["prod-1"]["committed_records"] == 4
+
+    # seeded at 2026-12-12 — far beyond the 900s freshness budget → stale
+    assert clusters["prod-1"]["stale"] is True
+    assert clusters["prod-1"]["ingest_lag_seconds"] > 900
+    assert clusters["fresh-1"]["stale"] is False
 
 
 def test_clusters_org_isolated(plane) -> None:  # type: ignore[no-untyped-def]

@@ -100,6 +100,13 @@ class ClusterSummary(BaseModel):
     pending_quarantined: int
     gap_markers: int
     last_event_at: str | None = None
+    # §5.2 — committed-record counts by reversibility class; "unknown"
+    # covers events that predate the payload field. Never a flat %.
+    reversibility_coverage: dict[str, int] = Field(default_factory=dict)
+    # §5.1/D30 — True when last ingest exceeds PLANE_FRESH_SECONDS; the
+    # console gates mutation affordances on it (or re-fetches on actuate).
+    stale: bool = False
+    ingest_lag_seconds: float | None = None
 
 
 class OrgSummary(BaseModel):
