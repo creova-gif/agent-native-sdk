@@ -130,6 +130,7 @@ class ActuateGrantRow:
     status: str
     created_at: str
     revoked_at: str | None = None
+    overlap_until: str | None = None
 
 
 @dataclass(slots=True)
@@ -387,6 +388,9 @@ class PlaneStore(Protocol):
     ) -> list[ActuateGrantRow]: ...
 
     def set_actuate_status(self, grant_id: str, *, status: str, actor: str) -> bool: ...
+    def set_actuate_overlap(
+        self, grant_id: str, *, overlap_until: str, actor: str
+    ) -> bool: ...
 
     def audit_actuate(
         self, *, actor: str, action: str, cluster_id: str, org_id: str,
@@ -612,7 +616,8 @@ CREATE TABLE IF NOT EXISTS actuate_grants (
     allowed_actions_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    overlap_until TEXT
 );
 
 CREATE TABLE IF NOT EXISTS operators (
@@ -759,7 +764,7 @@ def _pull_cluster_row(r: Any) -> PullClusterRow:
 def _actuate_grant_row(r: Any) -> ActuateGrantRow:
     cols = (
         "grant_id, cluster_id, org_id, cred_id, allowed_actions_json, "
-        "status, created_at, revoked_at"
+        "status, created_at, revoked_at, overlap_until"
     )
     row = dict(zip(cols.split(", "), r, strict=True)) if not isinstance(r, dict) else r
     return ActuateGrantRow(
@@ -767,7 +772,7 @@ def _actuate_grant_row(r: Any) -> ActuateGrantRow:
         org_id=row["org_id"], cred_id=row["cred_id"],
         allowed_actions=json.loads(row["allowed_actions_json"]),
         status=row["status"], created_at=row["created_at"],
-        revoked_at=row["revoked_at"],
+        revoked_at=row["revoked_at"], overlap_until=row["overlap_until"],
     )
 
 
@@ -807,7 +812,7 @@ def _session_row(r: Any) -> SessionRow:
 _PULL_CRED_COLS = "cred_id, org_id, secret_enc, nonce, created_at, revoked_at"
 _ACTUATE_GRANT_COLS = (
     "grant_id, cluster_id, org_id, cred_id, allowed_actions_json, "
-    "status, created_at, revoked_at"
+    "status, created_at, revoked_at, overlap_until"
 )
 _PULL_CLUSTER_COLS = (
     "cluster_id, org_id, endpoint_url, cred_id, since_seq, status, "
@@ -911,6 +916,16 @@ class SQLitePlaneStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(_SQLITE_SCHEMA)
+            # pre-release drift: actuate_grants pre-dates overlap_until
+            cols = {
+                r[1] for r in self._conn.execute(
+                    "PRAGMA table_info(actuate_grants)"
+                )
+            }
+            if "overlap_until" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE actuate_grants ADD COLUMN overlap_until TEXT"
+                )
             self._conn.commit()
 
     def close(self) -> None:
@@ -1419,7 +1434,7 @@ class SQLitePlaneStore:
             try:
                 conn.execute(
                     f"INSERT INTO actuate_grants ({_ACTUATE_GRANT_COLS}) "
-                    "VALUES (?, ?, ?, ?, ?, 'active', ?, NULL)",
+                    "VALUES (?, ?, ?, ?, ?, 'active', ?, NULL, NULL)",
                     (
                         grant_id, cluster_id, org_id, cred_id,
                         json.dumps(sorted(allowed_actions)), created_at,
@@ -1488,6 +1503,33 @@ class SQLitePlaneStore:
                         "INSERT INTO operator_audit (actor, action, target, org_id, "
                         "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
                         (actor, f"actuate.{status}", grant_id, None, at, "{}"),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cur.rowcount > 0
+
+    def set_actuate_overlap(
+        self, grant_id: str, *, overlap_until: str, actor: str
+    ) -> bool:
+        at = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "UPDATE actuate_grants SET overlap_until = ? "
+                    "WHERE grant_id = ? AND revoked_at IS NULL",
+                    (overlap_until, grant_id),
+                )
+                if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO operator_audit (actor, action, target, "
+                        "org_id, occurred_at, detail_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (actor, "actuate.rotate", grant_id, None, at,
+                         json.dumps({"overlap_until": overlap_until})),
                     )
                 conn.commit()
             except Exception:
@@ -2676,7 +2718,7 @@ class PostgresPlaneStore:
         with conn.cursor() as cur, conn.transaction():
             cur.execute(
                 f"INSERT INTO actuate_grants ({_ACTUATE_GRANT_COLS}) "
-                "VALUES (%s, %s, %s, %s, %s, 'active', %s, NULL)",
+                "VALUES (%s, %s, %s, %s, %s, 'active', %s, NULL, NULL)",
                 (
                     grant_id, cluster_id, org_id, cred_id,
                     json.dumps(sorted(allowed_actions)), created_at,
@@ -2742,6 +2784,27 @@ class PostgresPlaneStore:
                     "INSERT INTO operator_audit (actor, action, target, org_id, "
                     "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
                     (actor, f"actuate.{status}", grant_id, None, at, "{}"),
+                )
+        return ok
+
+    def set_actuate_overlap(
+        self, grant_id: str, *, overlap_until: str, actor: str
+    ) -> bool:
+        at = _utcnow()
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "UPDATE actuate_grants SET overlap_until = %s "
+                "WHERE grant_id = %s AND revoked_at IS NULL",
+                (overlap_until, grant_id),
+            )
+            ok = bool(cur.rowcount > 0)
+            if ok:
+                cur.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (actor, "actuate.rotate", grant_id, None, at,
+                     json.dumps({"overlap_until": overlap_until})),
                 )
         return ok
 
@@ -3395,7 +3458,8 @@ CREATE TABLE IF NOT EXISTS actuate_grants (
     allowed_actions_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    overlap_until TEXT
 );
 
 CREATE TABLE IF NOT EXISTS operators (
@@ -3413,6 +3477,8 @@ CREATE TABLE IF NOT EXISTS operators (
 );
 -- pre-release drift: operators pre-dates must_rotate
 ALTER TABLE operators ADD COLUMN IF NOT EXISTS must_rotate INTEGER NOT NULL DEFAULT 1;
+-- pre-release drift: actuate_grants pre-dates overlap_until (7.4 rotation)
+ALTER TABLE actuate_grants ADD COLUMN IF NOT EXISTS overlap_until TEXT;
 
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,

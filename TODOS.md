@@ -75,7 +75,9 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   ORG_SUSPENDED on actuate invokes; Billing banners w/ 90d retention
   (§5.8, ADR-023). **T11b.15 §7.4/§7.8 landed (2026-12):**
   effective actuate scope in the cluster health pane; degraded-health
-  role=alert banner app-wide. **Demand-gated
+  role=alert banner app-wide. **T11b.16 §7.4 rotation landed
+  (2026-12):** actuate grant rotation with derived overlap window +
+  rotate-on-leave `revoke-all` (ADR-024). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Actuate credential rotation + rotate-on-leave** (`control-plane`,
+  spec §7.4, ADR-024): `POST /v1/actuate/grants/{id}/rotate` mints a
+  successor grant and keeps the old credential invocable for a
+  configurable overlap window (derived at read — no scheduler); invoke
+  prefers the successor. `POST .../grants/revoke-all` is the
+  rotate-on-leave sweep — every grant + credential on the cluster dies
+  together. Console shows rotating-out rows, a Rotate form, and an
+  armed revoke-all.
 - **Pull-credential scope visibility + degraded-ingest banner**
   (`control-plane`, spec §7.4/§7.8): the cluster health pane now renders
   the effective actuate scope — granted action list, "OFF — no active

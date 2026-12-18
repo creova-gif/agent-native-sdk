@@ -61,6 +61,11 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     # §7.4 effective-scope visibility + §7.8 degraded-ingest banner
     assert "actuate scope" in body
     assert "degraded-banner" in body
+    # §7.4 rotation + rotate-on-leave
+    assert "/rotate" in body
+    assert "revoke-all" in body
+    assert "rotate-on-leave" in body
+    assert "overlap_until" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

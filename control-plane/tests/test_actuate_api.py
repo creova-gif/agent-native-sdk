@@ -486,3 +486,188 @@ def test_invoke_denied_when_org_in_dunning_suspension(
 
     # a later recovery event cannot revive — suspension is terminal until
     # a new subscription/retention path is wired (derived state wins).
+
+
+def test_rotate_mints_successor_and_overlap(
+    plane: Any, master_key: str
+) -> None:
+    """§7.4 — rotate leaves the old grant invocable for the overlap
+    window; the successor is active immediately; both are audited."""
+    client, store = plane
+    _register_pull(client)
+    g = _grant(client)
+
+    r = client.post(
+        f"/v1/actuate/grants/{g['grant_id']}/rotate",
+        json={"secret": CUSTOMER_KEY, "overlap_seconds": 300},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["rotated_from"] == g["grant_id"]
+    assert body["overlap_until"] is not None
+    new = body["grant"]
+    assert new["grant_id"] != g["grant_id"]
+    assert new["status"] == "active"
+    assert new["allowed_actions"] == g["allowed_actions"]
+
+    listed = client.get(
+        f"/v1/actuate/clusters/{CLUSTER}/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["grants"]
+    by_id = {x["grant_id"]: x for x in listed}
+    assert by_id[g["grant_id"]]["status"] == "active"
+    assert by_id[g["grant_id"]]["overlap_until"] == body["overlap_until"]
+    assert by_id[new["grant_id"]]["overlap_until"] is None
+
+    actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
+    assert "actuate.rotate" in actions
+
+
+def test_rotate_invoke_prefers_successor(
+    plane: Any,
+    customer_app: tuple[FastAPI, list[dict[str, Any]], AgentNativeSDK],
+    master_key: str,
+) -> None:
+    """During overlap the still-valid old grant loses selection — the
+    successor's credential is what goes over the wire (§7.4)."""
+    client, store = plane
+    customer, _, _sdk = customer_app
+    _register_pull(client)
+    g = _grant(client)  # valid CUSTOMER_KEY
+    _bind_actuator(client.app, customer, store)
+
+    r = client.post(
+        f"/v1/actuate/grants/{g['grant_id']}/rotate",
+        json={"secret": "ans_wrong_key", "overlap_seconds": 300},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+
+    # if the old (valid) grant had been selected the SDK would have
+    # accepted; the upstream rejection proves the successor credential
+    # was used.
+    r = _invoke(client, "rollback.record")
+    assert r.json()["error_code"] == "ACTUATE_UPSTREAM_ERROR"
+    assert "401" in r.json()["message"]
+
+
+def test_rotate_zero_overlap_revokes_immediately(
+    plane: Any, master_key: str
+) -> None:
+    client, _ = plane
+    _register_pull(client)
+    g = _grant(client)
+    r = client.post(
+        f"/v1/actuate/grants/{g['grant_id']}/rotate",
+        json={"secret": CUSTOMER_KEY, "overlap_seconds": 0},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["overlap_until"] is None
+    listed = client.get(
+        f"/v1/actuate/clusters/{CLUSTER}/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["grants"]
+    assert {x["grant_id"] for x in listed} == {r.json()["grant"]["grant_id"]}
+
+
+def test_overlap_expiry_derived_not_scheduled(
+    plane: Any,
+    customer_app: tuple[FastAPI, list[dict[str, Any]], AgentNativeSDK],
+    master_key: str,
+) -> None:
+    """A grant past its overlap window is inert — derived at read; no
+    background sweep required (§7.4, same posture as approvals)."""
+    client, store = plane
+    customer, _, _sdk = customer_app
+    _register_pull(client)
+    g = _grant(client)
+    _bind_actuator(client.app, customer, store)
+
+    assert store.set_actuate_overlap(
+        g["grant_id"],
+        overlap_until="2000-01-01T00:00:00+00:00",
+        actor="test",
+    )
+    listed = client.get(
+        f"/v1/actuate/clusters/{CLUSTER}/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["grants"]
+    assert listed[0]["status"] == "expired"
+
+    r = _invoke(client, "rollback.record")
+    assert r.status_code == 403
+    assert r.json()["error_code"] == "ACTUATE_ACTION_NOT_ALLOWED"
+
+
+def test_rotate_rejects_non_active_grant(
+    plane: Any, master_key: str
+) -> None:
+    client, _ = plane
+    _register_pull(client)
+    r = client.post(
+        "/v1/actuate/grants/ag_nope/rotate",
+        json={"secret": CUSTOMER_KEY},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 404
+    g = _grant(client)
+    client.post(
+        f"/v1/actuate/grants/{g['grant_id']}/suspend",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    r = client.post(
+        f"/v1/actuate/grants/{g['grant_id']}/rotate",
+        json={"secret": CUSTOMER_KEY},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 409
+    assert r.json()["error_code"] == "ACTUATE_GRANT_NOT_ROTATABLE"
+
+    # a grant already rotating out cannot be rotated again
+    g2 = _grant(client)
+    client.post(
+        f"/v1/actuate/grants/{g2['grant_id']}/rotate",
+        json={"secret": CUSTOMER_KEY},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    r = client.post(
+        f"/v1/actuate/grants/{g2['grant_id']}/rotate",
+        json={"secret": CUSTOMER_KEY},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 409
+
+
+def test_revoke_all_is_rotate_on_leave(
+    plane: Any,
+    customer_app: tuple[FastAPI, list[dict[str, Any]], AgentNativeSDK],
+    master_key: str,
+) -> None:
+    """§7.4 — departing operators' grants revoked in one sweep; every
+    credential dies with its grant."""
+    client, store = plane
+    customer, _, _sdk = customer_app
+    _register_pull(client)
+    g1 = _grant(client)
+    _grant(client, actions=["rollback.preview"])
+    _bind_actuator(client.app, customer, store)
+
+    r = client.post(
+        f"/v1/actuate/clusters/{CLUSTER}/grants/revoke-all",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["revoked"] == 2
+
+    listed = client.get(
+        f"/v1/actuate/clusters/{CLUSTER}/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["grants"]
+    assert listed == []
+    assert store.get_pull_credential(g1["cred_id"]) is None
+
+    r = _invoke(client, "rollback.record")
+    assert r.status_code == 403
+    assert r.json()["error_code"] == "ACTUATE_ACTION_NOT_ALLOWED"

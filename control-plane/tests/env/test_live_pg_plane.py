@@ -265,16 +265,50 @@ def test_pg_actuate_grants(live_plane: Any) -> None:
         headers={"X-Admin-Token": BOOTSTRAP},
     )
     assert r.json()["grant"]["status"] == "active"
-    r = client.delete(
-        f"/v1/actuate/grants/{grant['grant_id']}",
+
+    # §7.4 rotation on real PG — successor minted, overlap stamped,
+    # derived expiry, then revoke-all sweeps both grants
+    r = client.post(
+        f"/v1/actuate/grants/{grant['grant_id']}/rotate",
+        json={"secret": "cust-api-key-rotated", "overlap_seconds": 300},
         headers={"X-Admin-Token": BOOTSTRAP},
     )
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
+    rot = r.json()
+    assert rot["rotated_from"] == grant["grant_id"]
+    assert rot["overlap_until"] is not None
+    grants = client.get(
+        "/v1/actuate/clusters/pg-act-1/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["grants"]
+    assert len(grants) == 2
+    assert "cust-api-key-rotated" not in client.get(
+        "/v1/actuate/clusters/pg-act-1/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).text
+    assert store.set_actuate_overlap(
+        rot["grant"]["grant_id"],
+        overlap_until="2000-01-01T00:00:00+00:00",
+        actor="pg-test",
+    )
+    grants = client.get(
+        "/v1/actuate/clusters/pg-act-1/grants",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    ).json()["grants"]
+    assert {g["grant_id"]: g["status"] for g in grants}[
+        rot["grant"]["grant_id"]
+    ] == "expired"
+    r = client.post(
+        "/v1/actuate/clusters/pg-act-1/grants/revoke-all",
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.json()["revoked"] == 2
     assert store.get_actuate_grant(grant["grant_id"]) is None
     assert store.get_pull_credential(grant["cred_id"]) is None
 
     actions = {a["action"] for a in store.audit_log(org_id=None, limit=50)}
     assert "actuate.grant" in actions and "actuate.revoked" in actions
+    assert "actuate.rotate" in actions
 
 
 @requires_live

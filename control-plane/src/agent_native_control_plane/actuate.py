@@ -8,7 +8,9 @@ one — suspend/resume is the plane-side kill switch (checked per invoke,
 propagates instantly), and every invocation writes a complete
 ``operator_audit`` row (actor, grant, credential id, action, target, result).
 In-flight calls complete or fail cleanly — one upstream request, never a
-compound transaction.
+compound transaction. §7.4 rotation: ``rotate`` mints a successor grant and
+leaves the old one invocable for an ``overlap_seconds`` window (derived at
+read — no scheduler); ``revoke-all`` is the rotate-on-leave workflow.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
@@ -72,6 +74,12 @@ def _utcnow() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _overlap_expired(row: ActuateGrantRow) -> bool:
+    """A grant in rotation past its overlap window is inert — derived at
+    read, never scheduled (same derivation posture as approvals/dunning)."""
+    return row.overlap_until is not None and row.overlap_until <= _utcnow()
+
+
 def _info(row: ActuateGrantRow) -> ActuateGrantInfo:
     return ActuateGrantInfo(
         grant_id=row.grant_id,
@@ -79,9 +87,14 @@ def _info(row: ActuateGrantRow) -> ActuateGrantInfo:
         org_id=row.org_id,
         cred_id=row.cred_id,
         allowed_actions=row.allowed_actions,
-        status=row.status,
+        status=(
+            "expired"
+            if row.status == "active" and _overlap_expired(row)
+            else row.status
+        ),
         created_at=row.created_at,
         revoked_at=row.revoked_at,
+        overlap_until=row.overlap_until,
     )
 
 
@@ -143,8 +156,20 @@ class Actuator:
                 "suspension (§5.8); ingest and export continue "
                 f"(retained until {dun.retention_until or 'deletion'}).",
             )
-        grants = self._store.list_actuate_grants(cluster_id, status="active")
+        grants = [
+            g
+            for g in self._store.list_actuate_grants(
+                cluster_id, status="active"
+            )
+            if not _overlap_expired(g)
+        ]
+        # §7.4 overlap: a rotating-out grant still works until its
+        # deadline, but a successor grant wins selection when both cover.
         grant = next(
+            (g for g in grants
+             if action in g.allowed_actions and g.overlap_until is None),
+            None,
+        ) or next(
             (g for g in grants if action in g.allowed_actions), None
         )
         if grant is None:
@@ -244,6 +269,15 @@ class InvokeBody(BaseModel):
     actor: str = "bootstrap"
 
 
+class RotateBody(BaseModel):
+    """§7.4 scheduled rotation — the successor grant activates
+    immediately; the old grant stays invocable for ``overlap_seconds``
+    so in-flight/SDK-side cutover never strands a call."""
+
+    secret: str
+    overlap_seconds: int = Field(default=60, ge=0, le=86400)
+
+
 def _grant_impl(
     store: PlaneStore, cluster_id: str, body: GrantBody, actor: str
 ) -> object:
@@ -300,6 +334,136 @@ def _status_impl(
     return {"grant": _info(grant)}
 
 
+def _rotate_impl(
+    store: PlaneStore, grant_id: str, body: RotateBody, actor: str
+) -> object:
+    old = store.get_actuate_grant(grant_id)
+    if old is None or _overlap_expired(old):
+        return typed_error(
+            404, "ACTUATE_GRANT_NOT_FOUND",
+            f"actuate grant '{grant_id}' is not registered.",
+            retryable=False,
+        )
+    if old.status != "active" or old.overlap_until is not None:
+        return typed_error(
+            409, "ACTUATE_GRANT_NOT_ROTATABLE",
+            f"grant '{grant_id}' is {old.status}"
+            + (" (already rotating out)" if old.overlap_until else "")
+            + " — only a plain active grant rotates.",
+            retryable=False,
+        )
+    try:
+        secret_enc, nonce = encrypt_secret(body.secret)
+    except PullSecretsUnavailable as exc:
+        return typed_error(
+            503, "PULL_SECRETS_UNAVAILABLE", str(exc), retryable=True
+        )
+    cred_id = f"ac_{uuid.uuid4().hex[:12]}"
+    new_id = f"ag_{uuid.uuid4().hex[:12]}"
+    store.put_pull_credential(
+        cred_id=cred_id, org_id=old.org_id, secret_enc=secret_enc,
+        nonce=nonce, actor=actor,
+    )
+    store.put_actuate_grant(
+        grant_id=new_id, cluster_id=old.cluster_id, org_id=old.org_id,
+        cred_id=cred_id, allowed_actions=old.allowed_actions, actor=actor,
+    )
+    overlap_until: str | None = None
+    if body.overlap_seconds <= 0:
+        store.revoke_pull_credential(old.cred_id, actor=actor)
+        store.set_actuate_status(grant_id, status="revoked", actor=actor)
+    else:
+        overlap_until = (
+            datetime.now(UTC) + timedelta(seconds=body.overlap_seconds)
+        ).isoformat()
+        store.set_actuate_overlap(
+            grant_id, overlap_until=overlap_until, actor=actor
+        )
+    grant = store.get_actuate_grant(new_id)
+    assert grant is not None
+    return {
+        "grant": _info(grant),
+        "rotated_from": grant_id,
+        "overlap_until": overlap_until,
+    }
+
+
+def _revoke_all_impl(
+    store: PlaneStore, cluster_id: str, actor: str
+) -> object:
+    """Rotate-on-leave (§7.4): revoke every grant on the cluster —
+    departing operators' access ends here; customers rotate the SDK-side
+    secret and re-mint under new grants."""
+    if store.get_pull_cluster(cluster_id) is None:
+        return typed_error(
+            404, "PULL_CLUSTER_NOT_FOUND",
+            f"pull cluster '{cluster_id}' is not registered.",
+            retryable=False,
+        )
+    revoked = 0
+    for g in store.list_actuate_grants(cluster_id):
+        store.revoke_pull_credential(g.cred_id, actor=actor)
+        if store.set_actuate_status(g.grant_id, status="revoked", actor=actor):
+            revoked += 1
+    return {"revoked": revoked}
+
+
+
+def _grant_lifecycle_routes(router: APIRouter) -> None:
+    """Grant suspend/resume/revoke/rotate/revoke-all — split out of
+    ``create_actuate_router`` to keep route complexity within limits."""
+
+    @router.post("/v1/actuate/grants/{grant_id}/suspend")
+    async def suspend(
+        request: Request,
+        grant_id: str,
+        actor: Annotated[str, Depends(require_admin)],
+    ) -> object:
+        return _status_impl(
+            request.app.state.store, grant_id, "suspended", actor
+        )
+
+    @router.post("/v1/actuate/grants/{grant_id}/resume")
+    async def resume(
+        request: Request,
+        grant_id: str,
+        actor: Annotated[str, Depends(require_admin)],
+    ) -> object:
+        return _status_impl(
+            request.app.state.store, grant_id, "active", actor
+        )
+
+    @router.delete("/v1/actuate/grants/{grant_id}")
+    async def revoke(
+        request: Request,
+        grant_id: str,
+        actor: Annotated[str, Depends(require_admin)],
+    ) -> object:
+        store: PlaneStore = request.app.state.store
+        grant = store.get_actuate_grant(grant_id)
+        if grant is not None:
+            store.revoke_pull_credential(grant.cred_id, actor=actor)
+        out = _status_impl(store, grant_id, "revoked", actor)
+        return out
+
+    @router.post("/v1/actuate/grants/{grant_id}/rotate")
+    async def rotate(
+        request: Request,
+        grant_id: str,
+        body: RotateBody,
+        actor: Annotated[str, Depends(require_admin)],
+    ) -> object:
+        return _rotate_impl(request.app.state.store, grant_id, body, actor)
+
+    @router.post("/v1/actuate/clusters/{cluster_id}/grants/revoke-all")
+    async def revoke_all(
+        request: Request,
+        cluster_id: str,
+        actor: Annotated[str, Depends(require_admin)],
+    ) -> object:
+        return _revoke_all_impl(request.app.state.store, cluster_id, actor)
+
+
 def create_actuate_router() -> APIRouter:
     router = APIRouter()
 
@@ -335,39 +499,6 @@ def create_actuate_router() -> APIRouter:
             "grants": [_info(g) for g in store.list_actuate_grants(cluster_id)]
         }
 
-    @router.post("/v1/actuate/grants/{grant_id}/suspend")
-    async def suspend(
-        request: Request,
-        grant_id: str,
-        actor: Annotated[str, Depends(require_admin)],
-    ) -> object:
-        return _status_impl(
-            request.app.state.store, grant_id, "suspended", actor
-        )
-
-    @router.post("/v1/actuate/grants/{grant_id}/resume")
-    async def resume(
-        request: Request,
-        grant_id: str,
-        actor: Annotated[str, Depends(require_admin)],
-    ) -> object:
-        return _status_impl(
-            request.app.state.store, grant_id, "active", actor
-        )
-
-    @router.delete("/v1/actuate/grants/{grant_id}")
-    async def revoke(
-        request: Request,
-        grant_id: str,
-        actor: Annotated[str, Depends(require_admin)],
-    ) -> object:
-        store: PlaneStore = request.app.state.store
-        grant = store.get_actuate_grant(grant_id)
-        if grant is not None:
-            store.revoke_pull_credential(grant.cred_id, actor=actor)
-        out = _status_impl(store, grant_id, "revoked", actor)
-        return out
-
     @router.post("/v1/actuate/clusters/{cluster_id}/invoke")
     async def invoke(
         request: Request,
@@ -380,6 +511,7 @@ def create_actuate_router() -> APIRouter:
             actuator, cluster_id, body, actor
         )
 
+    _grant_lifecycle_routes(router)
     return router
 
 

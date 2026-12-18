@@ -175,6 +175,7 @@ class ActuateGrantInfo(BaseModel):
     status: str
     created_at: str
     revoked_at: str | None = None
+    overlap_until: str | None = None
 
 
 class ActuateInvokeResult(BaseModel):

@@ -1102,7 +1102,7 @@ async function actuateView(clusterId) {
     for (const g of gs) {
       const row = el(`<tr><td class="mono">${esc(g.grant_id)}</td>
         <td class="mono">${esc((g.allowed_actions || []).join(", "))}</td>
-        <td>${statusPill(g.status)}${g.revoked_at ? " <span class='mut'>@ " + esc(g.revoked_at) + "</span>" : ""}</td>
+        <td>${statusPill(g.status)}${g.overlap_until ? " <span class='mut'>rotating out · until " + esc(g.overlap_until) + "</span>" : ""}${g.revoked_at ? " <span class='mut'>@ " + esc(g.revoked_at) + "</span>" : ""}</td>
         <td class="mut">${esc(g.created_at)}</td><td></td></tr>`);
       const cell = row.querySelector("td:last-child");
       if (g.status === "active" || g.status === "suspended") {
@@ -1115,6 +1115,11 @@ async function actuateView(clusterId) {
           actuateView(sel.value);
         });
         cell.appendChild(t);
+        if (g.status === "active" && !g.overlap_until) {
+          const ro = el(`<button>Rotate</button>`);
+          ro.addEventListener("click", () => rotateForm(g));
+          cell.appendChild(ro);
+        }
         const rv = el(`<button>Revoke</button>`);
         rv.addEventListener("click", async () => {
           rv.disabled = true;
@@ -1128,6 +1133,46 @@ async function actuateView(clusterId) {
       tb.appendChild(row);
     }
     body.appendChild(tbl);
+
+    function rotateForm(g) {
+      const prior = body.querySelector("#rot-card");
+      if (prior) prior.remove();
+      const card = el(`<section class="card" id="rot-card" style="cursor:default"
+        aria-label="Rotate grant">
+        <h2>Rotate <span class="mono">${esc(g.grant_id)}</span></h2>
+        <p class="mut">Mints a successor grant with the new customer key; the old
+        credential stays invocable for the overlap window (§7.4), then lapses.</p>
+        <label>New customer API key <input id="rot-secret" type="password" autocomplete="off"></label>
+        <label>Overlap seconds <input id="rot-overlap" type="number" value="60" min="0" max="86400"></label>
+        <button id="rot-go">Rotate</button><div id="rot-out"></div></section>`);
+      body.insertBefore(card, body.children[1] || null);
+      card.querySelector("#rot-go").addEventListener("click", async () => {
+        const out = card.querySelector("#rot-out");
+        const secret = card.querySelector("#rot-secret").value;
+        const overlap = parseInt(card.querySelector("#rot-overlap").value || "60", 10);
+        if (!secret) { out.innerHTML = "<p class='err'>secret required</p>"; return; }
+        const res = await api(`/v1/actuate/grants/${encodeURIComponent(g.grant_id)}/rotate`,
+          { method: "POST", body: JSON.stringify({ secret, overlap_seconds: overlap }) });
+        if (res.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(res))}</p>`; return; }
+        actuateView(sel.value);
+      });
+    }
+
+    // §7.4 rotate-on-leave — revoke every grant on the cluster
+    const rall = el(`<button>Revoke all grants (rotate-on-leave)</button>`);
+    rall.addEventListener("click", async () => {
+      if (rall.dataset.arm !== "1") {
+        rall.dataset.arm = "1";
+        rall.textContent = "Confirm — revokes every grant on this cluster";
+        return;
+      }
+      rall.disabled = true;
+      const res = await api(`/v1/actuate/clusters/${encodeURIComponent(sel.value)}/grants/revoke-all`,
+        { method: "POST" });
+      if (res.status !== 200) { body.appendChild(el(`<p class="err">${esc(errText(res))}</p>`)); return; }
+      actuateView(sel.value);
+    });
+    body.appendChild(rall);
 
     const mint = el(`<section class="card" style="cursor:default" aria-label="New grant">
       <h2>New grant</h2>
