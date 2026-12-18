@@ -227,6 +227,27 @@ class BillingEventInfo(BaseModel):
     received_at: str
 
 
+class BillingTier(BaseModel):
+    """One priced option in a track — ``price_cents=None`` means the
+    band is intentionally unpriced (contact for current pricing)."""
+
+    name: str
+    price_cents: int | None = None
+    period: str = "month"  # "month" | "year"
+
+
+class BillingTracks(BaseModel):
+    """PERSUADE track options (spec §5.7) — prices are billing-config
+    values, never hardcoded in the UI."""
+
+    metered_tiers: list[BillingTier]
+    flat_bands: list[BillingTier]
+    trial_days: int
+    refund_window_days: int
+    benchmark_url: str | None = None
+    eval_report_url: str | None = None
+
+
 class ApprovalInfo(BaseModel):
     """One dry-run approval grant derived from ``approval.granted``
     egress events (spec §4.4) — expiry-ordered by the endpoint.

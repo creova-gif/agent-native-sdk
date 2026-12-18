@@ -303,3 +303,55 @@ def test_stripe_webhook_no_id(plane: tuple[TestClient, Any], lic_env: None) -> N
     )
     assert r.status_code == 400
     assert r.json()["error_code"] == "WEBHOOK_PAYLOAD_INVALID"
+
+
+# ---------- track options (spec §5.7) ----------
+
+
+def test_tracks_default_pricing(plane: tuple[TestClient, Any]) -> None:
+    client, _store = plane
+    r = client.get("/v1/billing/tracks", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    t = r.json()
+    prices = {x["name"]: x["price_cents"] for x in t["metered_tiers"]}
+    assert prices == {"starter": 14900, "growth": 29900, "scale": 49900}
+    assert all(x["period"] == "month" for x in t["metered_tiers"])
+    assert t["flat_bands"] == []  # unconfigured → unpriced, not invented
+    assert t["trial_days"] == 14
+    assert t["refund_window_days"] == 14
+    assert t["benchmark_url"] is None and t["eval_report_url"] is None
+
+
+def test_tracks_env_config(
+    plane: tuple[TestClient, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PLANE_PRICE_METERED_STARTER_CENTS", "9900")
+    monkeypatch.setenv("PLANE_PRICE_FLAT_BANDS", "1-5:59000,6-20:149000,21+:299000")
+    monkeypatch.setenv("PLANE_TRIAL_DAYS", "30")
+    monkeypatch.setenv("PLANE_PROOF_BENCHMARK_URL", "https://example.com/bench")
+    client, _store = plane
+    r = client.get("/v1/billing/tracks", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert t["metered_tiers"][0]["price_cents"] == 9900
+    assert [b["name"] for b in t["flat_bands"]] == [
+        "1-5 clusters", "6-20 clusters", "21+ clusters"]
+    assert [b["price_cents"] for b in t["flat_bands"]] == [59000, 149000, 299000]
+    assert all(b["period"] == "year" for b in t["flat_bands"])
+    assert t["trial_days"] == 30
+    assert t["benchmark_url"] == "https://example.com/bench"
+
+
+def test_tracks_malformed_bands_ignored(
+    plane: tuple[TestClient, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PLANE_PRICE_FLAT_BANDS", "1-5, 6-10:nope, :0, 11+:99000")
+    client, _store = plane
+    r = client.get("/v1/billing/tracks", headers=ADMIN)
+    assert r.status_code == 200
+    assert [b["name"] for b in r.json()["flat_bands"]] == ["11+ clusters"]
+
+
+def test_tracks_requires_billing_actor(plane: tuple[TestClient, Any]) -> None:
+    client, _store = plane
+    assert client.get("/v1/billing/tracks").status_code == 401

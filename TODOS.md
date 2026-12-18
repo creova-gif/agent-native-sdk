@@ -65,7 +65,11 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   targets, focus-visible outlines, @media ≤768px collapse (sidebar
   strip + labelled table card-lists via data-label observer),
   aria-hidden decorators, #app live-region removed (§5.11/D35,
-  ADR-021). **Demand-gated
+  ADR-021). **T11b.13 PERSUADE track selection landed (2026-12):**
+  `GET /v1/billing/tracks` config-priced options (metered tiers, flat
+  cluster-bands, trial/refund windows, proof URLs — all env); Billing
+  view renders "Choose a track" pre-paywall with inline objections +
+  risk reversal (§5.7/DD-2a, ADR-022). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

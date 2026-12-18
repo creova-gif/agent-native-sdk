@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **PERSUADE track selection** (`control-plane`, ADR-022, spec §5.7/DD-2a):
+  `GET /v1/billing/tracks` returns config-priced track options —
+  metered tiers via `PLANE_PRICE_METERED_{STARTER,GROWTH,SCALE}_CENTS`
+  (spec defaults $149/$299/$499), flat cluster-bands via
+  `PLANE_PRICE_FLAT_BANDS`, `PLANE_TRIAL_DAYS`,
+  `PLANE_REFUND_WINDOW_DAYS`, `PLANE_PROOF_{BENCHMARK,EVAL}_URL`.
+  The Billing view renders a "Choose a track" card pre-paywall
+  (license not active): named objections inline, per-track risk
+  reversal, proof links — prices always arrive over the wire, never
+  hardcoded in UI.
 - **Console accessibility & responsive pass** (`control-plane`, ADR-021,
   spec §5.11/D35): 44px touch targets on all interactive elements
   (buttons, nav, palette items, inputs, table links — the documented

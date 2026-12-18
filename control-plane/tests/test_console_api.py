@@ -49,6 +49,11 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "max-width: 767px" in body
     assert "data-label" in body
     assert "aria-hidden" in body
+    # §5.7 PERSUADE track selection (config-priced, pre-paywall)
+    assert "/v1/billing/tracks" in body
+    assert "Choose a track" in body
+    assert "metered_tiers" in body
+    assert "flat_bands" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

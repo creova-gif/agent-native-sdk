@@ -49,6 +49,8 @@ from agent_native_control_plane.auth import (
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.models import (
     BillingEventInfo,
+    BillingTier,
+    BillingTracks,
     LicenseInfo,
     UsageLine,
     UsagePeriod,
@@ -57,6 +59,14 @@ from agent_native_control_plane.store import LicenseRow, PlaneStore
 
 _ENV_LICENSE_PUBKEY = "PLANE_LICENSE_PUBLIC_KEY"
 _ENV_STRIPE_SECRET = "PLANE_STRIPE_WEBHOOK_SECRET"
+_ENV_PRICE_STARTER = "PLANE_PRICE_METERED_STARTER_CENTS"
+_ENV_PRICE_GROWTH = "PLANE_PRICE_METERED_GROWTH_CENTS"
+_ENV_PRICE_SCALE = "PLANE_PRICE_METERED_SCALE_CENTS"
+_ENV_FLAT_BANDS = "PLANE_PRICE_FLAT_BANDS"
+_ENV_TRIAL_DAYS = "PLANE_TRIAL_DAYS"
+_ENV_REFUND_DAYS = "PLANE_REFUND_WINDOW_DAYS"
+_ENV_BENCH_URL = "PLANE_PROOF_BENCHMARK_URL"
+_ENV_EVAL_URL = "PLANE_PROOF_EVAL_URL"
 LICENSE_PREFIX = "ans_lic_"
 GRACE_SECONDS = 14 * 86400
 _STRIPE_TOLERANCE_SECONDS = 300
@@ -333,6 +343,53 @@ def _usage_impl(store: PlaneStore, month: str | None) -> object:
     )
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+
+
+def _flat_bands() -> list[BillingTier]:
+    """`PLANE_PRICE_FLAT_BANDS="1-5:59000,6-20:149000,21+:299000"` →
+    annual cluster-band tiers. Absent/malformed → unpriced band."""
+    raw = os.environ.get(_ENV_FLAT_BANDS, "").strip()
+    if not raw:
+        return []
+    bands: list[BillingTier] = []
+    for part in raw.split(","):
+        label, sep, price = part.partition(":")
+        if not sep or not label.strip():
+            continue
+        try:
+            cents = int(price.strip())
+        except ValueError:
+            continue
+        bands.append(BillingTier(
+            name=f"{label.strip()} clusters", price_cents=cents, period="year"))
+    return bands
+
+
+def _tracks_impl() -> object:
+    """PERSUADE track options (spec §5.7) — every price is a billing-
+    config value (env), never hardcoded in the console."""
+    return BillingTracks(
+        metered_tiers=[
+            BillingTier(name="starter",
+                        price_cents=_env_int(_ENV_PRICE_STARTER, 14900)),
+            BillingTier(name="growth",
+                        price_cents=_env_int(_ENV_PRICE_GROWTH, 29900)),
+            BillingTier(name="scale",
+                        price_cents=_env_int(_ENV_PRICE_SCALE, 49900)),
+        ],
+        flat_bands=_flat_bands(),
+        trial_days=_env_int(_ENV_TRIAL_DAYS, 14),
+        refund_window_days=_env_int(_ENV_REFUND_DAYS, 14),
+        benchmark_url=os.environ.get(_ENV_BENCH_URL) or None,
+        eval_report_url=os.environ.get(_ENV_EVAL_URL) or None,
+    )
+
+
 async def _stripe_webhook_impl(request: Request) -> object:
     secret = os.environ.get(_ENV_STRIPE_SECRET, "")
     if not secret:
@@ -426,6 +483,13 @@ def create_billing_router() -> APIRouter:
             )
         store.revoke_license(row.license_id, actor=actor)
         return {"uninstalled": row.license_id}
+
+    @router.get("/v1/billing/tracks")
+    async def tracks(
+        request: Request,
+        _actor: Annotated[str, Depends(require_billing_actor)],
+    ) -> object:
+        return _tracks_impl()
 
     @router.get("/v1/billing/usage")
     async def usage(

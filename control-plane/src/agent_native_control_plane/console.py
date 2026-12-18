@@ -1155,8 +1155,9 @@ async function actuateView(clusterId) {
 /* ---------- Billing ---------- */
 async function billingView() {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
-  const [lic, use, evs] = await Promise.all([
-    api("/v1/billing/license"), api("/v1/billing/usage"), api("/v1/billing/events")]);
+  const [lic, use, evs, trk] = await Promise.all([
+    api("/v1/billing/license"), api("/v1/billing/usage"), api("/v1/billing/events"),
+    api("/v1/billing/tracks")]);
   if (lic.status === 401) return gate(lic);
   const wrap = el("<div><h1>Billing</h1></div>");
   if (lic.status === 403) {
@@ -1168,6 +1169,53 @@ async function billingView() {
     main.innerHTML = `<p class="err" role="alert">${esc(errText(lic))}</p>`; return;
   }
   const L = lic.body || {};
+
+  // §5.7 PERSUADE — track selection renders pre-paywall (no active
+  // license): named objections inline, proof links, risk reversal.
+  // All prices come from billing config via /v1/billing/tracks.
+  if (L.state !== "active" && trk.status === 200 && trk.body) {
+    const T = trk.body;
+    const cents = t => t.price_cents == null ? "contact us"
+      : "$" + (t.price_cents / 100).toLocaleString() + "/" +
+        (t.period === "year" ? "yr" : "mo");
+    const pick = el(`<section class="card" style="cursor:default"
+      aria-label="Choose a track"><h2>Choose a track</h2>
+      <div class="grid"></div></section>`);
+    const grid = pick.querySelector(".grid");
+    const flat = el(`<div class="card" style="cursor:default">
+      <h2 style="font-size:13px">Self-hosted flat</h2>
+      <p class="mut">Annual license · offline-signed · priced per cluster band.</p>
+      ${(T.flat_bands || []).length
+        ? `<ul>${T.flat_bands.map(b => `<li><b>${cents(b)}</b>
+            <span class="mut">${esc(b.name)}</span></li>`).join("")}</ul>`
+        : `<p class="mut">Priced per cluster band — contact for current
+            band pricing.</p>`}
+      <p class="mut"><b>Will this phone home?</b> No — the flat key
+        verifies offline (Ed25519), no telemetry is required.</p>
+      <p class="mut"><b>Can I self-host?</b> Yes — this track is designed
+        for self-hosted deployments.</p>
+      <p class="mut"><b>Risk reversal:</b> documented ${T.refund_window_days}-day
+        refund window.</p></div>`);
+    const met = el(`<div class="card" style="cursor:default">
+      <h2 style="font-size:13px">Metered</h2>
+      <p class="mut">Usage-priced · ${T.trial_days}-day trial.</p>
+      <ul>${(T.metered_tiers || []).map(t => `<li><b>${cents(t)}</b>
+        <span class="mut">${esc(t.name)}</span></li>`).join("")}</ul>
+      <p class="mut"><b>What if I outgrow it?</b> The metered upgrade
+        path keeps every record, grant, and key — no migration.</p>
+      <p class="mut"><b>Risk reversal:</b> ${T.trial_days}-day metered
+        trial before first invoice.</p></div>`);
+    grid.appendChild(flat); grid.appendChild(met);
+    const proof = [];
+    if (T.benchmark_url) proof.push(`<a href="${esc(T.benchmark_url)}"
+      target="_blank" rel="noopener">published benchmark table ↗</a>`);
+    if (T.eval_report_url) proof.push(`<a href="${esc(T.eval_report_url)}"
+      target="_blank" rel="noopener">EvalReportCard ↗</a>`);
+    pick.appendChild(el(`<p class="mut">${proof.length ? "Proof: " +
+      proof.join(" · ") : "Proof: run benchmarks/run_benchmarks.py — " +
+      "the EvalReportCard ships in this repo."}</p>`));
+    wrap.appendChild(pick);
+  }
 
   const card = el(`<section class="card" style="cursor:default" aria-label="License">
     <h2>Flat license</h2></section>`);
