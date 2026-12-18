@@ -314,6 +314,15 @@ class PlaneStore(Protocol):
         cluster_id: str | None = None, kind: str | None = None,
     ) -> list[EventRow]: ...
 
+    def iter_export_events(
+        self, *, org_id: str, cluster_id: str | None,
+        seq_lo: int, seq_hi: int, limit: int,
+    ) -> list[EventRow]:
+        """Committed ``record.committed`` rows in ``[seq_lo, seq_hi]``,
+        ``record_seq``-ascending — the export sweep's pages (spec §4.6
+        third tier). Bounded by ``EXPORT_MAX_RANGE`` callers."""
+        ...
+
     def count_quarantined(self, *, org_id: str, quarantine_before: str) -> int: ...
 
     def list_quarantined(
@@ -1133,6 +1142,28 @@ class SQLitePlaneStore:
             sql += " AND kind = ?"
             params.append(kind)
         sql += " ORDER BY occurred_at DESC, seq DESC LIMIT ?"
+        params.append(limit)
+        rows = self._require().execute(sql, params).fetchall()
+        return [_event_row(dict(r)) for r in rows]
+
+    def iter_export_events(
+        self, *, org_id: str, cluster_id: str | None,
+        seq_lo: int, seq_hi: int, limit: int,
+    ) -> list[EventRow]:
+        sql = """
+            SELECT event_uuid, kind, state, org_id, cluster_id,
+                cluster_instance_id, idempotency_key, record_seq,
+                occurred_at, payload_json
+            FROM ingest_events
+            WHERE org_id = ? AND kind = 'record.committed'
+                AND state = 'COMMIT_CONFIRMED'
+                AND record_seq >= ? AND record_seq <= ?
+            """
+        params: list[object] = [org_id, seq_lo, seq_hi]
+        if cluster_id is not None:
+            sql += " AND cluster_id = ?"
+            params.append(cluster_id)
+        sql += " ORDER BY record_seq ASC LIMIT ?"
         params.append(limit)
         rows = self._require().execute(sql, params).fetchall()
         return [_event_row(dict(r)) for r in rows]
@@ -2379,6 +2410,29 @@ class PostgresPlaneStore:
             sql += " AND kind = %s"
             params.append(kind)
         sql += " ORDER BY occurred_at DESC, seq DESC LIMIT %s"
+        params.append(limit)
+        with self._conn().cursor() as cur:
+            cur.execute(sql, params)
+            return [_event_row(r) for r in cur.fetchall()]
+
+    def iter_export_events(
+        self, *, org_id: str, cluster_id: str | None,
+        seq_lo: int, seq_hi: int, limit: int,
+    ) -> list[EventRow]:
+        sql = """
+            SELECT event_uuid, kind, state, org_id, cluster_id,
+                cluster_instance_id, idempotency_key, record_seq,
+                occurred_at, payload_json
+            FROM ingest_events
+            WHERE org_id = %s AND kind = 'record.committed'
+                AND state = 'COMMIT_CONFIRMED'
+                AND record_seq >= %s AND record_seq <= %s
+            """
+        params: list[object] = [org_id, seq_lo, seq_hi]
+        if cluster_id is not None:
+            sql += " AND cluster_id = %s"
+            params.append(cluster_id)
+        sql += " ORDER BY record_seq ASC LIMIT %s"
         params.append(limit)
         with self._conn().cursor() as cur:
             cur.execute(sql, params)

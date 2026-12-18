@@ -29,6 +29,11 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "settingsView" in body
     assert "/v1/alerts/destinations" in body
     assert "deep_link" in body
+    # manifests pane (§4.5) + audit export (§4.6) + §5.9 context links
+    assert "manifestsPane" in body
+    assert "manifest.get" in body
+    assert "manifest.diff" in body
+    assert "/v1/records/export" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

@@ -9,10 +9,15 @@ absence and never surfaces them as records.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 
 from agent_native_control_plane.auth import (
     RotationRequired,
@@ -35,6 +40,84 @@ from agent_native_control_plane.store import (
 )
 
 MAX_PAGE_LIMIT = 1000
+EXPORT_MAX_RANGE = 10_000
+EXPORT_SCHEMA_VERSION = "agent-sdk-audit-export/1"
+
+
+def _export_line(row: Any) -> bytes:
+    """Canonical JSONL bytes for one exported wire record — sorted keys,
+    compact separators, same contract as the SDK's export stream."""
+    entry = {
+        "event_uuid": row.event_uuid,
+        "kind": row.kind,
+        "state": row.state,
+        "org_id": row.org_id,
+        "cluster_id": row.cluster_id,
+        "cluster_instance_id": row.cluster_instance_id,
+        "idempotency_key": row.idempotency_key,
+        "record_seq": row.record_seq,
+        "occurred_at": row.occurred_at,
+        "payload": row.payload,
+    }
+    return (
+        json.dumps(entry, sort_keys=True, separators=(",", ":"), default=str)
+        .encode("utf-8")
+    )
+
+
+def _iter_export(
+    store: PlaneStore, *, org_id: str, cluster_id: str | None,
+    seq_lo: int, seq_hi: int, export_id: str, actor: str,
+) -> Iterator[bytes]:
+    """Single-pass export: hash each line as it yields; the manifest is
+    recorded only when the stream completes, so it can never describe
+    bytes the client did not receive (same contract as the SDK side)."""
+    entry_hashes: list[str] = []
+    cursor = seq_lo
+    while cursor <= seq_hi:
+        page = store.iter_export_events(
+            org_id=org_id, cluster_id=cluster_id,
+            seq_lo=cursor, seq_hi=seq_hi, limit=500,
+        )
+        if not page:
+            break
+        top = cursor
+        for row in page:
+            if row.record_seq is not None:
+                top = max(top, row.record_seq + 1)
+            line = _export_line(row)
+            entry_hashes.append(hashlib.sha256(line + b"\n").hexdigest())
+            yield line + b"\n"
+        if top <= cursor:
+            break
+        cursor = top
+    manifest = {
+        "schema_version": EXPORT_SCHEMA_VERSION,
+        "export_id": export_id,
+        "org_id": org_id,
+        "cluster_id": cluster_id,
+        "seq_lo": seq_lo,
+        "seq_hi": seq_hi,
+        "count": len(entry_hashes),
+        "entry_sha256": entry_hashes,
+        "chain_sha256": hashlib.sha256(
+            "".join(entry_hashes).encode("ascii")).hexdigest(),
+        "algorithm": "sha256",
+        "integrity_note": "unsigned export per D11 — recompute verifies "
+                          "integrity, not authenticity",
+        "exported_by": actor,
+        "exported_at": datetime.now(UTC).isoformat(),
+    }
+    store.audit_actuate(
+        actor=actor, action="export.records", cluster_id=export_id,
+        org_id=org_id, detail=manifest,
+    )
+
+
+def _actor_of(key: OrgKeyRow | OperatorRow) -> str:
+    return key.email if isinstance(key, OperatorRow) else f"key:{key.key_id}"
+
+
 
 
 async def require_read_key(request: Request) -> OrgKeyRow | OperatorRow | None:
@@ -204,6 +287,118 @@ def create_read_router() -> APIRouter:
             quarantined_pending=quarantined,
             gap_markers=gaps,
         )
+
+    @router.get("/v1/records/export")
+    async def export_records(
+        request: Request,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+        org_id: str | None = Query(default=None),
+        cluster_id: str | None = Query(default=None),
+        from_seq: int = Query(default=1, ge=0),
+        to_seq: int = Query(default=EXPORT_MAX_RANGE, ge=1),
+    ) -> object:
+        """JSONL records export + SHA-256 checksum manifest (spec §4.6
+        third tier — the `agent-sdk-audit-export/1` contract the SDK's
+        own audit exporter emits). Streams single-pass; the manifest is
+        recorded to ``operator_audit`` only on stream completion."""
+        if key is None:
+            return _unauthorized(request)
+        org = _read_org(key, org_id)
+        if org is None:
+            return typed_error(
+                400, "ORG_REQUIRED",
+                "Session-authed exports must pass ?org_id=.",
+                retryable=False,
+            )
+        guard = _org_guard(key, org)
+        if guard is not None:
+            return guard
+        if to_seq - from_seq + 1 > EXPORT_MAX_RANGE:
+            return typed_error(
+                400, "EXPORT_RANGE_INVALID",
+                f"export range exceeds {EXPORT_MAX_RANGE} records — "
+                "narrow from_seq/to_seq.",
+                retryable=False,
+            )
+        store: PlaneStore = request.app.state.store
+        export_id = f"exp_{uuid.uuid4().hex}"
+        lines = _iter_export(
+            store, org_id=org, cluster_id=cluster_id,
+            seq_lo=from_seq, seq_hi=to_seq,
+            export_id=export_id, actor=_actor_of(key),
+        )
+        return StreamingResponse(
+            lines,
+            media_type="application/x-ndjson",
+            headers={
+                "X-Export-Id": export_id,
+                "X-Export-Schema": EXPORT_SCHEMA_VERSION,
+                "Content-Disposition":
+                    f'attachment; filename="audit-export-{export_id[:12]}.jsonl"',
+            },
+        )
+
+    @router.get("/v1/exports")
+    async def list_exports(
+        request: Request,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+        org_id: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, object] | object:
+        """Export manifest registry — rows from the export audit trail so
+        auditors can recompute integrity offline (§4.6/D11)."""
+        if key is None:
+            return _unauthorized(request)
+        org = _read_org(key, org_id)
+        store: PlaneStore = request.app.state.store
+        rows = [
+            r for r in store.audit_log(org_id=org, limit=limit * 4)
+            if r.get("action") == "export.records"
+        ][:limit]
+        manifests = []
+        for r in rows:
+            try:
+                detail = json.loads(r.get("detail_json") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                detail = {}
+            manifests.append({
+                "export_id": detail.get("export_id"),
+                "org_id": detail.get("org_id"),
+                "cluster_id": detail.get("cluster_id"),
+                "seq_lo": detail.get("seq_lo"),
+                "seq_hi": detail.get("seq_hi"),
+                "count": detail.get("count"),
+                "chain_sha256": detail.get("chain_sha256"),
+                "exported_by": detail.get("exported_by"),
+                "exported_at": detail.get("exported_at"),
+            })
+        return {"exports": manifests}
+
+    @router.get("/v1/exports/{export_id}")
+    async def get_export_manifest(
+        export_id: str,
+        request: Request,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+    ) -> dict[str, object] | object:
+        if key is None:
+            return _unauthorized(request)
+        store: PlaneStore = request.app.state.store
+        org = _read_org(key, None)
+        for r in store.audit_log(org_id=org, limit=500):
+            if r.get("action") != "export.records":
+                continue
+            try:
+                detail = json.loads(r.get("detail_json") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if detail.get("export_id") == export_id:
+                guard = _org_guard(key, str(detail.get("org_id") or ""))
+                if guard is not None:
+                    return guard
+                return {"manifest": detail}
+        return typed_error(
+            404, "EXPORT_NOT_FOUND",
+            f"no export {export_id!r} recorded.", retryable=False)
 
     @router.get("/v1/quarantine")
     async def list_quarantined(

@@ -7,6 +7,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Manifest actuate actions, audit export, and context deep-links**
+  (`control-plane` + SDK console, ADR-018, spec §4.5/§4.6/§5.9):
+  `manifest.get`/`manifest.diff` join `ACTUATE_ACTIONS` as the first
+  read-only actions — pull-gated, grant-scoped, audited; `read_only`
+  derives from `method == "GET"`; the invoke body's `query` map is
+  URL-encoded onto the upstream path and `target` is confined to one
+  safe path segment. `GET /v1/records/export` streams
+  `agent-sdk-audit-export/1` JSONL with `sha256(line + "\n")` entry
+  hashes + chain digest — identical rules to the SDK's `AuditExporter`,
+  so `verify_export_files` verifies plane artifacts unchanged.
+  Manifests ride the operator audit trail (`export.records` action)
+  rather than a new table; `/v1/exports` list/get filter it. Cluster
+  drill gains a manifests pane (pull-gated: reads the embedded
+  registry through actuate) plus per-record ↗ deep links carrying
+  `?record=<idempotency_key>`; the embedded SDK console reads
+  `record`/`tx` at boot, filters the timeline, and renders the
+  §5.9 location banner. Fixed a dead pull-gate: `drill()` read
+  `body.clusters` while `/v1/pull/clusters` emits `pull_clusters`.
 - **Alert system** (`control-plane`, T11b.8, ADR-017, spec §5.3 + §7.3 + §4.11):
   alerts are derived rows — `evaluate_alerts` folds plane data into an
   `alerts` table with structural `dedup_key`s (`condition:cluster:org`),

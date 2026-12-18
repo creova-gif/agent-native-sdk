@@ -114,6 +114,19 @@ def test_pg_ingest_dedupe_transition_read(live_plane: Any) -> None:
     assert clusters[0]["cluster_id"] == "pg-cluster"
     assert clusters[0]["committed_records"] == 2
 
+    # §4.6 export — JSONL stream + recorded checksum manifest on PG
+    r = client.get("/v1/records/export?org_id=live-org", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.headers["x-export-schema"] == "agent-sdk-audit-export/1"
+    lines = [ln for ln in r.text.strip().split("\n") if ln]
+    assert len(lines) == 2
+    export_id = r.headers["x-export-id"]
+    r = client.get(f"/v1/exports/{export_id}", headers=h)
+    assert r.status_code == 200
+    assert r.json()["manifest"]["count"] == 2
+    ids = [e["export_id"] for e in client.get("/v1/exports", headers=h).json()["exports"]]
+    assert export_id in ids
+
 
 @requires_live
 def test_pg_key_lifecycle(live_plane: Any) -> None:

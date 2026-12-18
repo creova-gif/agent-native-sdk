@@ -14,9 +14,11 @@ compound transaction.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -45,7 +47,16 @@ ACTUATE_ACTIONS: dict[str, tuple[str, str]] = {
     ),
     "rollback.transaction": ("POST", "/mcp/transactions/{target}/rollback"),
     "rollback.all": ("POST", "/mcp/rollback-all"),
+    # read-side diagnostics (§4.5 manifests pane) — target is the
+    # manifest name; diff takes base/target via the invoke body's query
+    "manifest.get": ("GET", "/mcp/manifests/{target}"),
+    "manifest.diff": ("GET", "/mcp/manifests/{target}/diff"),
 }
+_MANIFEST_ACTIONS = frozenset(
+    a for a in ACTUATE_ACTIONS if a.startswith("manifest.")
+)
+# single safe path segment — the SDK's own manifest-name rule
+_SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 READ_ONLY_ACTIONS = frozenset(
     a for a, (m, _p) in ACTUATE_ACTIONS.items() if m == "GET"
 )
@@ -95,8 +106,20 @@ class Actuator:
         cluster_id: str,
         action: str,
         target: str | None,
+        query: dict[str, str] | None = None,
         actor: str,
     ) -> ActuateInvokeResult:
+        if target is not None and (
+            ".." in target or "?" in target or "#" in target
+            or action in _MANIFEST_ACTIONS
+            and not _SAFE_TARGET_RE.match(target)
+        ):
+            return ActuateInvokeResult(
+                ok=False, status_code=None,
+                error="actuate denied: target must not contain '..', '?', "
+                "or '#' — path injection is refused (manifest actions take "
+                "a single manifest-name segment)",
+            )
         reg = self._store.get_pull_cluster(cluster_id)
         if reg is None:
             return ActuateInvokeResult(
@@ -132,6 +155,8 @@ class Actuator:
             )
         method, template = ACTUATE_ACTIONS[action]
         path = template.format(target=target or "")
+        if query:
+            path += "?" + urlencode(query)
         secret = decrypt_secret(cred.secret_enc, cred.nonce)
         http = await self._client()
         status_code: int | None = None
@@ -199,6 +224,7 @@ class GrantBody(BaseModel):
 class InvokeBody(BaseModel):
     action: str
     target: str | None = None
+    query: dict[str, str] | None = None
     actor: str = "bootstrap"
 
 
@@ -360,7 +386,7 @@ async def _invoke_endpoint(
         )
     result = await actuator.invoke(
         cluster_id=cluster_id, action=body.action,
-        target=body.target, actor=actor,
+        target=body.target, query=body.query, actor=actor,
     )
     if result.ok:
         return result

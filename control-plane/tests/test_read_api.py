@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 from conftest import auth, batch, event, mint_key
 
 
@@ -220,3 +223,61 @@ def test_events_org_scope_enforced(plane) -> None:  # type: ignore[no-untyped-de
     r = client.get("/v1/events?org_id=org-a", headers=auth(sb))
     assert r.status_code == 403
     assert client.get("/v1/events").status_code == 401
+
+
+# ---------- Records export (spec §4.6 third tier) ----------
+
+
+def test_export_streams_jsonl_and_records_manifest(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    secret = mint_key(client)
+    _seed(client, secret, 3)
+    r = client.get("/v1/records/export?org_id=org-a", headers=auth(secret))
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("application/x-ndjson")
+    assert r.headers["x-export-schema"] == "agent-sdk-audit-export/1"
+    export_id = r.headers["x-export-id"]
+    lines = [ln for ln in r.text.strip().split("\n") if ln]
+    assert len(lines) == 3
+    seqs = [json.loads(ln)["record_seq"] for ln in lines]
+    assert seqs == [1, 2, 3]
+    # manifest recorded post-stream — fetchable and internally consistent
+    r = client.get(f"/v1/exports/{export_id}", headers=auth(secret))
+    assert r.status_code == 200, r.text
+    m = r.json()["manifest"]
+    assert m["count"] == 3
+    assert m["org_id"] == "org-a"
+    computed = [hashlib.sha256((ln + "\n").encode()).hexdigest() for ln in lines]
+    assert m["entry_sha256"] == computed
+    chain = hashlib.sha256("".join(computed).encode("ascii")).hexdigest()
+    assert m["chain_sha256"] == chain
+    # exports list surfaces it
+    r = client.get("/v1/exports", headers=auth(secret))
+    assert r.status_code == 200
+    ids = [e["export_id"] for e in r.json()["exports"]]
+    assert export_id in ids
+
+
+def test_export_range_and_org_scope(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sa = mint_key(client, org_id="org-a")
+    sb = mint_key(client, org_id="org-b")
+    _seed(client, sa, 3)
+    # org-b key cannot export org-a
+    r = client.get("/v1/records/export?org_id=org-a", headers=auth(sb))
+    assert r.status_code == 403
+    # range beyond EXPORT_MAX_RANGE → typed error
+    r = client.get("/v1/records/export?org_id=org-a&to_seq=20000",
+                   headers=auth(sa))
+    assert r.status_code == 400
+    assert r.json()["error_code"] == "EXPORT_RANGE_INVALID"
+    # scoped to the asked range
+    r = client.get("/v1/records/export?org_id=org-a&from_seq=2&to_seq=2",
+                   headers=auth(sa))
+    assert r.status_code == 200
+    assert len([ln for ln in r.text.strip().split("\n") if ln]) == 1
+
+
+def test_export_requires_auth(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    assert client.get("/v1/records/export?org_id=org-a").status_code == 401

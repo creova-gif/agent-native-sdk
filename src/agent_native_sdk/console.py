@@ -1083,8 +1083,22 @@ dialog::backdrop {
     }
   });
 
+  // spec §5.9 — plane deep-links carry record context (?record=<key> / ?tx=<id>);
+  // filter the timeline to it and render the location banner (D33 font fork noted).
+  var ctxParams = new URLSearchParams(window.location.search);
+  var ctxRecord = ctxParams.get("record") || ctxParams.get("tx");
+  if (ctxRecord) {
+    txFilter.value = ctxRecord;
+  }
   idemInput.value = freshIdemKey();
-  refreshAll();
+  refreshAll().then(function () {
+    if (ctxRecord) {
+      setStatus("You're viewing this cluster's embedded console — deep-linked "
+        + "from the control plane for '" + ctxRecord + "'.", "info");
+      var timeline = document.getElementById("panel-timeline");
+      if (timeline) timeline.scrollIntoView({ block: "start" });
+    }
+  });
 })();
 </script>
 </body>

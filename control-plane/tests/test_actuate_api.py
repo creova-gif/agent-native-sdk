@@ -324,7 +324,7 @@ def test_actions_endpoint_lists_contract(plane: Any) -> None:
     assert set(actions) == {
         "rollback.preview", "rollback.record",
         "rollback.transaction.preview", "rollback.transaction",
-        "rollback.all",
+        "rollback.all", "manifest.get", "manifest.diff",
     }
     assert actions["rollback.preview"]["read_only"] is True
     assert actions["rollback.all"]["read_only"] is False
@@ -333,3 +333,82 @@ def test_actions_endpoint_lists_contract(plane: Any) -> None:
 def test_actions_endpoint_requires_auth(plane: Any) -> None:
     client, _ = plane
     assert client.get("/v1/actuate/actions").status_code == 401
+
+
+def _publish(customer_client: TestClient, name: str, version: str,
+             spec: dict[str, Any]) -> None:
+    r = customer_client.post(
+        f"/mcp/manifests/{name}",
+        json={"version": version, "spec": spec},
+        headers={"Authorization": f"Bearer {CUSTOMER_KEY}"},
+    )
+    assert r.status_code == 201, r.text
+
+
+def test_manifest_actions_are_read_only(plane: Any, master_key: str) -> None:
+    client, _ = plane
+    r = client.get("/v1/actuate/actions", headers={"X-Admin-Token": BOOTSTRAP})
+    assert r.status_code == 200
+    actions = {a["action"]: a for a in r.json()["actions"]}
+    assert actions["manifest.get"]["read_only"] is True
+    assert actions["manifest.diff"]["read_only"] is True
+
+
+def test_manifest_get_and_diff_via_actuate(
+    plane: Any,
+    customer_app: tuple[FastAPI, list[dict[str, Any]], AgentNativeSDK],
+    master_key: str,
+) -> None:
+    """§4.5 manifests pane data path — the plane reads the cluster's
+    embedded manifest registry over the actuate boundary."""
+    client, store = plane
+    customer, _observed, _sdk = customer_app
+    cust = TestClient(customer)
+    _publish(cust, "tools", "1.0.0", {"tools": [{"name": "issue_refund"}]})
+    _publish(cust, "tools", "1.1.0", {"tools": [{"name": "issue_refund"},
+                                               {"name": "charge"}]})
+    _register_pull(client)
+    _grant(client, actions=["manifest.get", "manifest.diff"])
+    _bind_actuator(client.app, customer, store)
+
+    r = _invoke(client, "manifest.get", target="tools")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True
+    result = body["result"]
+    assert result["current"]["version"] == "1.1.0"
+    assert {v["version"] for v in result["versions"]} == {"1.0.0", "1.1.0"}
+
+    r = client.post(
+        f"/v1/actuate/clusters/{CLUSTER}/invoke",
+        json={"action": "manifest.diff", "target": "tools",
+              "query": {"base": "1.0.0", "target": "1.1.0"}},
+        headers={"X-Admin-Token": BOOTSTRAP},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+    assert r.json()["result"]["diff"]
+    # invoked reads are audited like mutations
+    audits = [
+        a for a in store.audit_log(org_id=None, limit=50)
+        if a["action"] == "actuate.invoke.manifest.diff"
+    ]
+    assert len(audits) == 1
+
+
+def test_invoke_rejects_path_injection(
+    plane: Any, master_key: str
+) -> None:
+    """Query/fragment/traversal in target must not bypass the per-action
+    allowlist — manifest.get granting access to manifest.diff paths, or
+    '../' escaping the rollback route."""
+    client, _ = plane
+    _register_pull(client)
+    _grant(client, actions=["manifest.get"])
+    for bad in ("tools/diff?base=1&target=2",
+                "../manifests/tools",
+                "tools?x=1",
+                "tools#frag"):
+        r = _invoke(client, "manifest.get", target=bad)
+        assert r.status_code == 403, (bad, r.status_code, r.text)
+        assert r.json()["error_code"] == "ACTUATE_ACTION_NOT_ALLOWED"

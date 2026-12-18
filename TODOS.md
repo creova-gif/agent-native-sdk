@@ -41,7 +41,15 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   + re-resolve-at-send, `ALLOW_PRIVATE_WEBHOOKS` VPC opt-out),
   owner-only destination CRUD + org-scoped danger-zone deletion with
   `tenant.delete` audit receipt, and the console Alerts triage +
-  Settings views (ADR-017). **Demand-gated
+  Settings views (ADR-017). **T11b.9 manifests + export + context
+  links landed (2026-12):** `manifest.get`/`manifest.diff` read-only
+  actuate actions (pull-gated, grant-scoped, query-param pass-through,
+  path-injection-proof target), `GET /v1/records/export` streaming
+  `agent-sdk-audit-export/1` JSONL + checksum manifests via the
+  operator audit trail (`/v1/exports` registry), the cluster-drill
+  manifests pane, and §5.9 `?record=`/`?tx=` context deep-links into
+  the embedded console (location banner + timeline filter, ADR-018).
+  **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

@@ -543,7 +543,7 @@ async function drill(clusterId) {
   const row = (cl.body.clusters || []).find(c => c.cluster_id === clusterId);
   const mine = og.body.orgs.filter(o => o.clusters.includes(clusterId));
   const pull = pc.status === 200
-    ? (pc.body.clusters || []).find(c => c.cluster_id === clusterId) : null;
+    ? (pc.body.pull_clusters || []).find(c => c.cluster_id === clusterId) : null;
   curCluster = clusterId; curPull = pull;
   if (!row && !mine.length) {
     main.innerHTML = `<p class="mut">Cluster <span class="mono">${esc(clusterId)}</span> has no data yet.</p>`;
@@ -564,7 +564,9 @@ async function drill(clusterId) {
     ${pull ? `<p class="${degraded ? "err" : "mut"}" style="margin:.4rem 0 0">
       pull: ${esc(pull.status)} · since_seq ${pull.since_seq}
       ${pull.last_error ? " · " + esc(pull.last_error) : ""}
-      ${degraded ? ' — credential/rotate actions under Pull topology (owner)' : ""}</p>` : ""}
+      ${degraded ? ' — credential/rotate actions under Pull topology (owner)' : ""}
+      · <a class="mono" href="${esc(pull.endpoint_url)}/mcp/console" target="_blank"
+        rel="noopener">embedded console ↗</a></p>` : ""}
   </section>`);
 
   const back = el(`<p><button class="act" id="bk">&larr; Fleet</button></p>`);
@@ -572,7 +574,7 @@ async function drill(clusterId) {
 
   // tabbed panes (§4.5 second): Records / Approvals / Egress buffer
   const tabs = el(`<div style="display:flex;gap:.4rem;margin:.8rem 0">
-    ${["records", "approvals", "egress"].map(t =>
+    ${["records", "approvals", "egress", "manifests"].map(t =>
       `<button class="act" data-tab="${t}" id="tab-${t}"
         style="${t === "records" ? "" : "opacity:.55"}">${t}</button>`).join("")}
     </div>`);
@@ -604,6 +606,7 @@ async function drill(clusterId) {
     pane.innerHTML = "<p class='mut'>Loading&hellip;</p>";
     if (tab === "records") return recordsPane();
     if (tab === "approvals") return approvalsPane();
+    if (tab === "manifests") return manifestsPane();
     return egressPane();
   }
 
@@ -611,9 +614,14 @@ async function drill(clusterId) {
     pane.innerHTML = "";
     const more = el(`<p><button class="act" id="more">Load more</button></p>`);
     const tbl = el(`<table><thead><tr><th>seq</th><th>org</th><th>kind</th><th>state</th>
-      <th>idempotency_key</th></tr></thead><tbody></tbody></table>`);
+      <th>idempotency_key</th><th></th></tr></thead><tbody></tbody></table>`);
     const status = el("<p class='mut'></p>");
-    pane.appendChild(tbl); pane.appendChild(status); pane.appendChild(more);
+    // §4.6 third tier — JSONL export + checksum manifest (agent-sdk-audit-export/1)
+    const exp = el(`<p><a class="act mono" href="/v1/records/export?org_id=${
+      encodeURIComponent(org)}&cluster_id=${encodeURIComponent(clusterId)}"
+      download>Export JSONL ↓</a>
+      <span class="mut"> — manifest-signed, verify via /v1/exports/{id}</span></p>`);
+    pane.appendChild(tbl); pane.appendChild(status); pane.appendChild(exp); pane.appendChild(more);
     let since = 0;
     more.querySelector("#more").addEventListener("click", () => load());
     async function load() {
@@ -623,11 +631,19 @@ async function drill(clusterId) {
       if (r.status === 401) return gate(r);
       if (r.status !== 200) { status.innerHTML = `<span class="err">${esc(errText(r))}</span>`; return; }
       const tb = tbl.querySelector("tbody");
-      for (const x of r.body.records) tb.appendChild(el(`<tr tabindex="0"
-        data-ik="${esc(x.idempotency_key || "")}">
-        <td>${x.record_seq ?? ""}</td>
-        <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
-        <td>${statusPill(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td></tr>`));
+      for (const x of r.body.records) {
+        // §5.9 — deep link into the cluster's embedded console with record context
+        const deep = pull && x.idempotency_key
+          ? `<a class="mono" href="${esc(pull.endpoint_url)}/mcp/console?record=${
+              encodeURIComponent(x.idempotency_key)}" target="_blank"
+              rel="noopener" title="open in embedded console">↗</a>` : "";
+        tb.appendChild(el(`<tr tabindex="0"
+          data-ik="${esc(x.idempotency_key || "")}">
+          <td>${x.record_seq ?? ""}</td>
+          <td class="mono">${esc(x.org_id)}</td><td>${esc(x.kind)}</td>
+          <td>${statusPill(x.state)}</td><td class="mono">${esc(x.idempotency_key || "")}</td>
+          <td>${deep}</td></tr>`));
+      }
       since = r.body.next_since_seq || since;
       status.textContent = r.body.quarantined_pending
         ? r.body.quarantined_pending + " event(s) pending in quarantine (recent ingest)" : "";
@@ -653,6 +669,78 @@ async function drill(clusterId) {
       <td class="mono">${a.state === "pending" ? Math.round(a.ttl_remaining_seconds) + "s" : "—"}</td>
       <td class="mono">${esc((a.request_fingerprint || "").slice(0, 12))}…</td></tr>`));
     pane.appendChild(tbl);
+  }
+
+  // §4.5 manifests pane — pull-gated: reads the cluster's embedded
+  // manifest registry through the actuate path (manifest.get/diff)
+  async function manifestsPane() {
+    pane.innerHTML = "";
+    if (!pull) {
+      pane.appendChild(el(`<p class="mut">Manifests live in the cluster's
+        embedded SDK — this cluster is push-only. Register pull topology +
+        grant <span class="mono">manifest.get</span> to view them.</p>`));
+      return;
+    }
+    const nameIn = el(`<p><label>Manifest <input id="mname" value="tools"
+      style="width:10rem"></label>
+      <button class="act" id="mget" style="margin-left:.5rem">Fetch</button></p>`);
+    const out = el("<div></div>");
+    pane.appendChild(nameIn); pane.appendChild(out);
+    nameIn.querySelector("#mget").addEventListener("click", async () => {
+      out.innerHTML = "<p class='mut'>Loading&hellip;</p>";
+      const name = nameIn.querySelector("#mname").value.trim() || "tools";
+      const r = await api("/v1/actuate/clusters/" + encodeURIComponent(clusterId)
+        + "/invoke", { method: "POST", body: JSON.stringify({
+          action: "manifest.get", target: name }) });
+      if (r.status === 401) return gate(r);
+      if (r.status !== 200 || !r.body.ok) {
+        out.innerHTML = `<p class="err">${esc(
+          (r.body && (r.body.message || r.body.error)) || errText(r))}</p>`;
+        return;
+      }
+      const m = r.body.result || {};
+      const vers = m.versions || [];
+      out.innerHTML = "";
+      out.appendChild(el(`<p>current: ${m.current
+        ? `<span class="mono">${esc(m.current.version)}</span> ·
+          ${esc(m.current.state)} · by ${esc(m.current.actor || "—")}
+          ${m.current.published_at ? ` · ${ago(m.current.published_at)}` : ""}`
+        : "<span class='mut'>none published</span>"}</p>`));
+      if (!vers.length) {
+        out.appendChild(el(`<p class="mut">No published versions of
+          <span class="mono">${esc(name)}</span>.</p>`));
+        return;
+      }
+      const tbl = el(`<table><thead><tr><th>version</th><th>state</th>
+        <th>actor</th><th>published</th></tr></thead><tbody></tbody></table>`);
+      const tb = tbl.querySelector("tbody");
+      for (const v of vers) tb.appendChild(el(`<tr>
+        <td class="mono">${esc(v.version)}</td><td>${statusPill(v.state)}</td>
+        <td class="mono">${esc(v.actor || "—")}</td>
+        <td class="mut">${v.published_at ? ago(v.published_at) : "—"}</td></tr>`));
+      out.appendChild(tbl);
+      if (vers.length > 1) {
+        const opts = vers.map(v => `<option value="${esc(v.version)}">${esc(v.version)}</option>`).join("");
+        const dform = el(`<p><label>diff <select id="dbase">${opts}</select>
+          &rarr; <select id="dtarget">${opts}</select></label>
+          <button class="act" id="dgo" style="margin-left:.5rem">Diff</button></p>`);
+        const dout = el(`<pre class="mono" style="max-height:16rem;overflow:auto"></pre>`);
+        out.appendChild(dform); out.appendChild(dout);
+        // default the diff to last-but-one → latest published
+        dform.querySelector("#dbase").value = vers[vers.length - 2].version;
+        dform.querySelector("#dtarget").value = vers[vers.length - 1].version;
+        dform.querySelector("#dgo").addEventListener("click", async () => {
+          const dr = await api("/v1/actuate/clusters/" + encodeURIComponent(clusterId)
+            + "/invoke", { method: "POST", body: JSON.stringify({
+              action: "manifest.diff", target: name,
+              query: { base: dform.querySelector("#dbase").value,
+                       target: dform.querySelector("#dtarget").value } }) });
+          dout.textContent = dr.status === 200 && dr.body.ok
+            ? JSON.stringify(dr.body.result && dr.body.result.diff, null, 2)
+            : (dr.body && (dr.body.message || dr.body.error)) || errText(dr);
+        });
+      }
+    });
   }
 
   async function egressPane() {
