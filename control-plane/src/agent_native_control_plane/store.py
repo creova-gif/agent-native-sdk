@@ -227,6 +227,20 @@ class UsageRow:
 
 
 @dataclass(slots=True)
+class ReconRow:
+    """§7.7 reconciliation line item — ingest-vs-expected per org over a
+    window. ``gap_markers`` are SDK-reported delivery gaps (events that
+    never landed); ``pending_quarantined`` are held events not yet
+    billable. Both are honest under-counts, surfaced — never corrected."""
+
+    org_id: str
+    events_total: int
+    committed_records: int
+    gap_markers: int
+    pending_quarantined: int
+
+
+@dataclass(slots=True)
 class AlertDestinationRow:
     """A webhook alert destination (spec §7.3) — https-only, SSRF-checked
     at registration and again at send time."""
@@ -512,6 +526,9 @@ class PlaneStore(Protocol):
     ) -> list[BillingEventRow]: ...
 
     def billing_usage(self, *, start: str, end: str) -> list[UsageRow]: ...
+    def billing_reconciliation(
+        self, *, start: str, end: str, quarantine_before: str
+    ) -> list[ReconRow]: ...
 
     def list_approvals(
         self, *, org_id: str | None = None, now: float
@@ -2157,6 +2174,31 @@ class SQLitePlaneStore:
             for r in rows
         ]
 
+    def billing_reconciliation(
+        self, *, start: str, end: str, quarantine_before: str
+    ) -> list[ReconRow]:
+        rows = self._require().execute(
+            "SELECT org_id, COUNT(*) AS events_total, "
+            "SUM(CASE WHEN kind = 'record.committed' "
+            "AND state = ? THEN 1 ELSE 0 END) AS committed, "
+            "SUM(CASE WHEN kind = 'gap.marker' THEN 1 ELSE 0 END) AS gaps, "
+            "SUM(CASE WHEN state = 'PENDING' AND occurred_at < ? "
+            "THEN 1 ELSE 0 END) AS pending "
+            "FROM ingest_events WHERE ingested_at >= ? AND ingested_at < ? "
+            "GROUP BY org_id ORDER BY org_id",
+            (STATE_COMMIT_CONFIRMED, quarantine_before, start, end),
+        ).fetchall()
+        return [
+            ReconRow(
+                org_id=r["org_id"],
+                events_total=r["events_total"],
+                committed_records=r["committed"],
+                gap_markers=r["gaps"],
+                pending_quarantined=r["pending"],
+            )
+            for r in rows
+        ]
+
     def list_approvals(
         self, *, org_id: str | None = None, now: float
     ) -> list[ApprovalRow]:
@@ -3351,6 +3393,30 @@ class PostgresPlaneStore:
             rows = cur.fetchall()
         return [
             UsageRow(org_id=r[0], events_total=r[1], committed_records=r[2])
+            for r in rows
+        ]
+
+    def billing_reconciliation(
+        self, *, start: str, end: str, quarantine_before: str
+    ) -> list[ReconRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT org_id, COUNT(*) AS events_total, "
+                "COUNT(*) FILTER (WHERE kind = 'record.committed' "
+                "AND state = %s) AS committed, "
+                "COUNT(*) FILTER (WHERE kind = 'gap.marker') AS gaps, "
+                "COUNT(*) FILTER (WHERE state = 'PENDING' "
+                "AND occurred_at < %s) AS pending "
+                "FROM ingest_events WHERE ingested_at >= %s "
+                "AND ingested_at < %s GROUP BY org_id ORDER BY org_id",
+                (STATE_COMMIT_CONFIRMED, quarantine_before, start, end),
+            )
+            rows = cur.fetchall()
+        return [
+            ReconRow(
+                org_id=r[0], events_total=r[1], committed_records=r[2],
+                gap_markers=r[3], pending_quarantined=r[4],
+            )
             for r in rows
         ]
 

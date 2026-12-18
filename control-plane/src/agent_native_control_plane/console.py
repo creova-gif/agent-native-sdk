@@ -1222,9 +1222,10 @@ async function actuateView(clusterId) {
 /* ---------- Billing ---------- */
 async function billingView() {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
-  const [lic, use, evs, trk, dun] = await Promise.all([
+  const [lic, use, evs, trk, dun, recon] = await Promise.all([
     api("/v1/billing/license"), api("/v1/billing/usage"), api("/v1/billing/events"),
-    api("/v1/billing/tracks"), api("/v1/billing/dunning")]);
+    api("/v1/billing/tracks"), api("/v1/billing/dunning"),
+    api("/v1/billing/reconciliation")]);
   if (lic.status === 401) return gate(lic);
   const wrap = el("<div><h1>Billing</h1></div>");
   if (lic.status === 403) {
@@ -1363,6 +1364,27 @@ async function billingView() {
     useCard.appendChild(el(`<p class="mut">No usage this month.</p>`));
   }
   wrap.appendChild(useCard);
+
+  // §7.7 reconciliation — customer-visible under-count line items
+  if (recon.status === 200 && (recon.body.rows || []).length) {
+    const R = recon.body;
+    const card = el(`<section class="card" style="cursor:default"
+      aria-label="Reconciliation">
+      <h2>Reconciliation</h2>
+      <p class="mut">${esc(R.month)} — ingest-vs-expected cross-check.
+      Under-counts are line items, never silently corrected (§4.8/DD-4a);
+      flagged at &gt;${(R.threshold * 100).toFixed(1)}%.</p></section>`);
+    card.appendChild(el(`<table><thead><tr><th>org</th><th>events</th>
+      <th>committed</th><th>gap markers</th><th>quarantined</th>
+      <th>discrepancy</th></tr></thead><tbody>${
+      R.rows.map(r => `<tr>
+        <td class="mono">${esc(r.org_id)}</td>
+        <td>${r.events_total}</td><td>${r.committed_records}</td>
+        <td>${r.gap_markers}</td><td>${r.pending_quarantined}</td>
+        <td>${r.flagged ? "<span class='warn'>" : ""}${(r.discrepancy_ratio * 100).toFixed(2)}%${r.flagged ? " flagged</span>" : ""}</td></tr>`).join("")
+      }</tbody></table>`));
+    wrap.appendChild(card);
+  }
 
   if (evs.status === 200 && (evs.body.length || evs.body.events)) {
     const rows = Array.isArray(evs.body) ? evs.body : (evs.body.events || []);

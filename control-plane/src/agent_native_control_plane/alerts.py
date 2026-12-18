@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from agent_native_control_plane.auth import require_owner
+from agent_native_control_plane.billing import RECONCILIATION_THRESHOLD
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.pull import require_admin
 from agent_native_control_plane.read import require_read_key
@@ -44,6 +45,7 @@ DEEP_LINKS = {
     "pull_loss": "cluster",
     "stale_cluster": "cluster",
     "billing_failure": "billing",
+    "billing_reconciliation": "billing",
 }
 
 STALE_CLUSTER_SECONDS = 3600
@@ -191,6 +193,25 @@ def _eval_billing(store: PlaneStore, fired: list[AlertRow],
                   now, now_ts)
 
 
+def _eval_reconciliation(store: PlaneStore, fired: list[AlertRow],
+                         now: str, now_ts: float) -> None:
+    """§7.7 — trailing-24h ingest-vs-expected cross-check. Gap markers
+    are SDK-reported losses; pending-quarantined events are held
+    unbilled. Under-counts alert; they are never corrected (DD-4a)."""
+    start = datetime.fromtimestamp(now_ts - 86400, UTC).isoformat()
+    end = datetime.fromtimestamp(now_ts, UTC).isoformat()
+    for r in store.billing_reconciliation(
+        start=start, end=end, quarantine_before=now
+    ):
+        under = r.gap_markers + r.pending_quarantined
+        expected = r.events_total + r.gap_markers
+        if expected and under > RECONCILIATION_THRESHOLD * expected:
+            _fire(store, fired, "billing_reconciliation", r.org_id, None,
+                  f"{under} unaccounted event(s) in 24h — "
+                  f"{under / expected:.1%} of expected volume "
+                  "(threshold 0.5%)", now, now_ts)
+
+
 def evaluate_alerts(store: PlaneStore, *, now_ts: float) -> list[AlertRow]:
     """Derive alert conditions from plane data; insert new firings.
 
@@ -201,6 +222,8 @@ def evaluate_alerts(store: PlaneStore, *, now_ts: float) -> list[AlertRow]:
     - ``stale_cluster`` — last event older than one hour
     - ``billing_failure`` — a billing webhook event_type containing
       ``failed`` in the last 24 h
+    - ``billing_reconciliation`` — trailing-24h under-count >0.5%
+      (§7.7, gap markers + pending quarantine)
     """
     fired: list[AlertRow] = []
     now = _utcnow()
@@ -208,6 +231,7 @@ def evaluate_alerts(store: PlaneStore, *, now_ts: float) -> list[AlertRow]:
     _eval_approvals(store, fired, now, now_ts)
     _eval_pull(store, fired, now, now_ts)
     _eval_billing(store, fired, now, now_ts)
+    _eval_reconciliation(store, fired, now, now_ts)
     return fired
 
 

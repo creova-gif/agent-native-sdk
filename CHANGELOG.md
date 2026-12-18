@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Billing reconciliation** (`control-plane`, spec §7.7, ADR-025):
+  `GET /v1/billing/reconciliation` cross-checks ingested vs metered
+  events per org — gap markers + pending-quarantined rows are
+  disclosed under-count line items (`expected = ingested + gaps`),
+  flagged at the spec's >0.5% threshold (`threshold` rides the wire).
+  Derived at read on both backends — no job, nothing stored. A new
+  `billing_reconciliation` alert condition fires on trailing-24h
+  discrepancy (org-scoped, deep-link → billing); the Billing view
+  renders a Reconciliation card.
 - **Actuate credential rotation + rotate-on-leave** (`control-plane`,
   spec §7.4, ADR-024): `POST /v1/actuate/grants/{id}/rotate` mints a
   successor grant and keeps the old credential invocable for a

@@ -163,3 +163,23 @@ def test_alerts_read_auth(plane: Any) -> None:
     secret = mint_key(client, scopes=["ingest-read"])
     r = client.get("/v1/alerts", headers=auth(secret))
     assert r.status_code == 200
+
+
+def test_billing_reconciliation_alert(plane: Any) -> None:
+    """§7.7 — trailing-24h under-count >0.5% fires a billing deep-link."""
+    client, _ = plane
+    _owner_session(client)
+    secret = mint_key(client)
+    _seed(client, secret, [
+        event("rc-1"), event("rc-2"),
+        event("rc-gap", kind="gap.marker", record_seq=None),
+        event("rc-held", state="PENDING", record_seq=None),
+    ])
+    r = client.get("/v1/alerts")
+    assert r.status_code == 200, r.text
+    alerts = r.json()["alerts"]
+    recon = [a for a in alerts if a["condition"] == "billing_reconciliation"]
+    assert len(recon) == 1
+    assert recon[0]["org_id"] == "org-a"
+    assert recon[0]["deep_link"] == "billing"
+    assert "unaccounted" in recon[0]["detail"]

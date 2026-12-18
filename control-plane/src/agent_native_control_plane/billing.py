@@ -53,6 +53,8 @@ from agent_native_control_plane.models import (
     BillingTracks,
     DunningInfo,
     LicenseInfo,
+    ReconciliationLine,
+    ReconciliationReport,
     UsageLine,
     UsagePeriod,
 )
@@ -313,7 +315,10 @@ def _install_impl(store: PlaneStore, body: _InstallLicenseBody, actor: str) -> o
     return _license_info(row, store)
 
 
-def _usage_impl(store: PlaneStore, month: str | None) -> object:
+RECONCILIATION_THRESHOLD = 0.005  # §7.7 — >0.5% discrepancy alerts
+
+
+def _month_window(month: str | None) -> tuple[datetime, datetime] | None:
     now = datetime.now(UTC)
     if month is None:
         start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -321,14 +326,22 @@ def _usage_impl(store: PlaneStore, month: str | None) -> object:
         try:
             start = datetime.strptime(month, "%Y-%m").replace(tzinfo=UTC)
         except ValueError:
-            return typed_error(
-                422, "USAGE_PERIOD_INVALID",
-                "month must be YYYY-MM.", retryable=False,
-            )
+            return None
     if start.month == 12:
         end = start.replace(year=start.year + 1, month=1)
     else:
         end = start.replace(month=start.month + 1)
+    return start, end
+
+
+def _usage_impl(store: PlaneStore, month: str | None) -> object:
+    window = _month_window(month)
+    if window is None:
+        return typed_error(
+            422, "USAGE_PERIOD_INVALID",
+            "month must be YYYY-MM.", retryable=False,
+        )
+    start, end = window
     return UsagePeriod(
         month=start.strftime("%Y-%m"),
         rows=[
@@ -341,6 +354,46 @@ def _usage_impl(store: PlaneStore, month: str | None) -> object:
                 start=start.isoformat(), end=end.isoformat(),
             )
         ],
+    )
+
+
+def _reconciliation_impl(store: PlaneStore, month: str | None) -> object:
+    """§7.7 daily cross-check, derived at read — under-counts are
+    customer-visible line items, never silently corrected (§4.8/DD-4a)."""
+    window = _month_window(month)
+    if window is None:
+        return typed_error(
+            422, "USAGE_PERIOD_INVALID",
+            "month must be YYYY-MM.", retryable=False,
+        )
+    start, end = window
+    lines = [
+        ReconciliationLine(
+            org_id=r.org_id,
+            events_total=r.events_total,
+            committed_records=r.committed_records,
+            gap_markers=r.gap_markers,
+            pending_quarantined=r.pending_quarantined,
+            discrepancy_ratio=(
+                (r.gap_markers + r.pending_quarantined)
+                / (r.events_total + r.gap_markers)
+                if r.events_total + r.gap_markers
+                else 0.0
+            ),
+            flagged=(
+                (r.gap_markers + r.pending_quarantined)
+                > RECONCILIATION_THRESHOLD * (r.events_total + r.gap_markers)
+            ),
+        )
+        for r in store.billing_reconciliation(
+            start=start.isoformat(), end=end.isoformat(),
+            quarantine_before=datetime.now(UTC).isoformat(),
+        )
+    ]
+    return ReconciliationReport(
+        month=start.strftime("%Y-%m"),
+        threshold=RECONCILIATION_THRESHOLD,
+        rows=lines,
     )
 
 
@@ -538,6 +591,28 @@ async def _stripe_webhook_impl(request: Request) -> object:
     return {"received": True, "deduped": not inserted}
 
 
+
+def _read_routes(router: APIRouter) -> None:
+    """Usage / reconciliation read routes — split out of
+    ``create_billing_router`` to keep route complexity within limits."""
+
+    @router.get("/v1/billing/usage")
+    async def usage(
+        request: Request,
+        _actor: Annotated[str, Depends(require_billing_actor)],
+        month: str | None = None,
+    ) -> object:
+        return _usage_impl(request.app.state.store, month)
+
+    @router.get("/v1/billing/reconciliation")
+    async def reconciliation(
+        request: Request,
+        _actor: Annotated[str, Depends(require_billing_actor)],
+        month: str | None = None,
+    ) -> object:
+        return _reconciliation_impl(request.app.state.store, month)
+
+
 def create_billing_router() -> APIRouter:
     router = APIRouter()
 
@@ -585,14 +660,6 @@ def create_billing_router() -> APIRouter:
     ) -> object:
         return _dunning_impl(request.app.state.store)
 
-    @router.get("/v1/billing/usage")
-    async def usage(
-        request: Request,
-        _actor: Annotated[str, Depends(require_billing_actor)],
-        month: str | None = None,
-    ) -> object:
-        return _usage_impl(request.app.state.store, month)
-
     @router.get("/v1/billing/events")
     async def events(
         request: Request,
@@ -615,6 +682,7 @@ def create_billing_router() -> APIRouter:
     async def stripe_webhook(request: Request) -> object:
         return await _stripe_webhook_impl(request)
 
+    _read_routes(router)
     return router
 
 

@@ -448,3 +448,65 @@ def test_dunning_scoped_by_org_metadata(
     assert r.status_code == 200
     rows = client.get("/v1/billing/dunning", headers=ADMIN).json()
     assert [x["org_id"] for x in rows] == ["org-a"]
+
+
+def test_reconciliation_surfaces_under_counts(
+    plane: tuple[TestClient, Any], lic_env: None
+) -> None:
+    """§7.7 — gap markers + pending-quarantined events are customer-
+    visible reconciliation line items; flagged past the 0.5% threshold."""
+    client, _store = plane
+    secret_a = mint_key(client, "org-a")
+    secret_b = mint_key(client, "org-b")
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch(
+            [
+                event("ra1", org_id="org-a", instance="a-i"),
+                event("ra2", org_id="org-a", instance="a-i"),
+                event("ra3", org_id="org-a", instance="a-i"),
+                event("ra-gap", kind="gap.marker", record_seq=None,
+                      org_id="org-a", instance="a-i"),
+                event("ra-held", state="PENDING", record_seq=None,
+                      org_id="org-a", instance="a-i"),
+            ],
+            instance="a-i", batch_id="recon-a",
+        ),
+        headers={"Authorization": f"Bearer {secret_a}"},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch([event("rb1", org_id="org-b", instance="b-i")],
+                   instance="b-i", batch_id="recon-b"),
+        headers={"Authorization": f"Bearer {secret_b}"},
+    )
+    assert r.status_code == 200, r.text
+
+    r = client.get("/v1/billing/reconciliation", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["threshold"] == 0.005
+    rows = {row["org_id"]: row for row in body["rows"]}
+    a = rows["org-a"]
+    assert a["events_total"] == 5
+    assert a["committed_records"] == 3
+    assert a["gap_markers"] == 1
+    assert a["pending_quarantined"] == 1
+    # under=2, expected=5+1=6 -> 33% — flagged
+    assert a["discrepancy_ratio"] > 0.005
+    assert a["flagged"] is True
+    b = rows["org-b"]
+    assert b["flagged"] is False
+    assert b["discrepancy_ratio"] == 0.0
+
+    # period-bound like usage
+    r = client.get("/v1/billing/reconciliation?month=2020-01", headers=ADMIN)
+    assert r.json()["rows"] == []
+    r = client.get("/v1/billing/reconciliation?month=bad", headers=ADMIN)
+    assert r.status_code == 422
+
+
+def test_reconciliation_requires_auth(plane: tuple[TestClient, Any]) -> None:
+    client, _ = plane
+    assert client.get("/v1/billing/reconciliation").status_code == 401

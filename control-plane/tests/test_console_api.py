@@ -66,6 +66,9 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "revoke-all" in body
     assert "rotate-on-leave" in body
     assert "overlap_until" in body
+    # §7.7 reconciliation card
+    assert "/v1/billing/reconciliation" in body
+    assert "Reconciliation" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

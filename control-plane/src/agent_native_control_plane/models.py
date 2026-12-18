@@ -217,6 +217,32 @@ class UsagePeriod(BaseModel):
     rows: list[UsageLine]
 
 
+class ReconciliationLine(BaseModel):
+    """§7.7 reconciliation line item — ingest-vs-expected for one org.
+
+    ``under_count`` = gap markers (events the SDK reported lost) +
+    pending-quarantined events (held, not yet billable); the
+    discrepancy ratio is ``under_count / (events_total + gap_markers)``.
+    ``flagged`` at >0.5% — surfaced as a customer-visible line item,
+    never silently corrected (§4.8/DD-4a)."""
+
+    org_id: str
+    events_total: int
+    committed_records: int
+    gap_markers: int
+    pending_quarantined: int
+    discrepancy_ratio: float
+    flagged: bool
+
+
+class ReconciliationReport(BaseModel):
+    """Monthly reconciliation report (spec §7.7)."""
+
+    month: str
+    threshold: float
+    rows: list[ReconciliationLine]
+
+
 class BillingEventInfo(BaseModel):
     """A deduped billing-provider webhook event — payload stays server-
     side; only the envelope is listed."""

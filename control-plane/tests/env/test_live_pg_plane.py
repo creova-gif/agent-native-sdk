@@ -436,6 +436,15 @@ def test_pg_billing_license_usage_webhook(live_plane: Any) -> None:
     assert usage["rows"], usage
     assert usage["rows"][0]["committed_records"] >= 1
 
+    # §7.7 reconciliation on real PG — FILTER syntax parity
+    recon = client.get(
+        "/v1/billing/reconciliation", headers={"X-Admin-Token": BOOTSTRAP}
+    ).json()
+    assert recon["threshold"] == 0.005
+    assert {r["org_id"] for r in recon["rows"]} >= {"live-org"}
+    lorg = next(r for r in recon["rows"] if r["org_id"] == "live-org")
+    assert lorg["events_total"] >= 2
+
     # signed Stripe webhook — insert + replay dedupe on PG
     event_id = "evt_pg_1"
     payload = json.dumps({

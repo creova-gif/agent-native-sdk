@@ -77,7 +77,12 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   effective actuate scope in the cluster health pane; degraded-health
   role=alert banner app-wide. **T11b.16 §7.4 rotation landed
   (2026-12):** actuate grant rotation with derived overlap window +
-  rotate-on-leave `revoke-all` (ADR-024). **Demand-gated
+  rotate-on-leave `revoke-all` (ADR-024). **T11b.17 §7.7
+  reconciliation landed (2026-12):** GET /v1/billing/reconciliation
+  derived ingest-vs-metered cross-check (gap+quarantine under-counts
+  disclosed, >0.5% flag, threshold on the wire); billing_reconciliation
+  alert on trailing-24h discrepancy → billing deep-link; Billing-view
+  card (ADR-025). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A
