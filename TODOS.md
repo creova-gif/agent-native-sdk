@@ -56,7 +56,11 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   `stale` + `ingest_lag_seconds` from `PLANE_FRESH_SECONDS`
   (§5.1/D30), fleet/drill coverage rendering (never a flat %), and a
   click-time fresh-read confirm on mutating actuate invokes
-  (ADR-019). **Demand-gated
+  (ADR-019). **T11b.11 diagnostics consumption landed (2026-12):**
+  `cluster.health`/`cluster.diagnostics` read-only actuate actions →
+  `/mcp/health`+`/mcp/diagnostics`; pull-gated "Embedded diagnostics"
+  card on cluster drill (gateway liveness, tenant counters,
+  actions_by_reversibility by class, §6.6/§5.2, ADR-020). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

@@ -51,6 +51,10 @@ ACTUATE_ACTIONS: dict[str, tuple[str, str]] = {
     # manifest name; diff takes base/target via the invoke body's query
     "manifest.get": ("GET", "/mcp/manifests/{target}"),
     "manifest.diff": ("GET", "/mcp/manifests/{target}/diff"),
+    # read-side cluster diagnostics (§6.6) — target-less GETs on the
+    # embedded SDK; diagnostics carries actions_by_reversibility (§5.2)
+    "cluster.health": ("GET", "/mcp/health"),
+    "cluster.diagnostics": ("GET", "/mcp/diagnostics"),
 }
 _MANIFEST_ACTIONS = frozenset(
     a for a in ACTUATE_ACTIONS if a.startswith("manifest.")

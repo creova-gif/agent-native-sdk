@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Embedded diagnostics consumption** (`control-plane`, ADR-020, spec
+  §6.6): `cluster.health` + `cluster.diagnostics` join `ACTUATE_ACTIONS`
+  as target-less read-only invokes mapping to `/mcp/health` +
+  `/mcp/diagnostics` on pull-reachable SDKs. The drill view renders a
+  pull-gated "Embedded diagnostics" card — gateway liveness, tenant
+  counters, and `actions_by_reversibility` by class (§5.2) — showing
+  SDK-declared action coverage alongside the event-derived
+  `reversibility_coverage`. Read-only, so it bypasses the §5.1 stale
+  gate; `/mcp/metrics` (Prometheus text) deliberately excluded.
 - **Reversibility coverage + stale-data mutation gate** (SDK + `control-plane`,
   ADR-019, spec §5.2 + §5.1/D30): the egress `record.committed` payload now
   stamps the resolved `reversibility` + `rollback_confidence` on both mirrors

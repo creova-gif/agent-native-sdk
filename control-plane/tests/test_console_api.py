@@ -39,6 +39,10 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "revPill" in body
     assert "staleGate" in body
     assert "reversibility_coverage" in body
+    # §6.6 embedded diagnostics consumption (pull-gated actuate reads)
+    assert "cluster.diagnostics" in body
+    assert "cluster.health" in body
+    assert "actions_by_reversibility" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

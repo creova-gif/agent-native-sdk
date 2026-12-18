@@ -325,6 +325,7 @@ def test_actions_endpoint_lists_contract(plane: Any) -> None:
         "rollback.preview", "rollback.record",
         "rollback.transaction.preview", "rollback.transaction",
         "rollback.all", "manifest.get", "manifest.diff",
+        "cluster.health", "cluster.diagnostics",
     }
     assert actions["rollback.preview"]["read_only"] is True
     assert actions["rollback.all"]["read_only"] is False
@@ -394,6 +395,41 @@ def test_manifest_get_and_diff_via_actuate(
         if a["action"] == "actuate.invoke.manifest.diff"
     ]
     assert len(audits) == 1
+
+
+def test_cluster_diagnostics_actions_via_actuate(
+    plane: Any,
+    customer_app: tuple[FastAPI, list[dict[str, Any]], AgentNativeSDK],
+    master_key: str,
+) -> None:
+    """§6.6 — the plane consumes the cluster's embedded /mcp/health +
+    /mcp/diagnostics over read-only actuate actions; diagnostics carries
+    actions_by_reversibility for §5.2 per-class rendering."""
+    client, store = plane
+    customer, _observed, _sdk = customer_app
+    _register_pull(client)
+    _grant(client, actions=["cluster.health", "cluster.diagnostics"])
+    _bind_actuator(client.app, customer, store)
+
+    r = _invoke(client, "cluster.health", target=None)
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+    result = r.json()["result"]
+    assert result["status"] == "ok"
+    assert result["registered_actions"] >= 1
+
+    r = _invoke(client, "cluster.diagnostics", target=None)
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+    diag = r.json()["result"]
+    assert "actions_by_reversibility" in diag
+    assert diag["known_org"] is True or diag["org_id"]
+
+    # read-only classification feeds the console's stale-gate exemption
+    r = client.get("/v1/actuate/actions", headers={"X-Admin-Token": BOOTSTRAP})
+    actions = {a["action"]: a for a in r.json()["actions"]}
+    assert actions["cluster.health"]["read_only"] is True
+    assert actions["cluster.diagnostics"]["read_only"] is True
 
 
 def test_invoke_rejects_path_injection(

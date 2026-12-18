@@ -639,6 +639,42 @@ async function drill(clusterId) {
 
   main.innerHTML = "";
   main.appendChild(back); main.appendChild(head);
+  // §6.6 — pull-gated embedded-SDK diagnostics consumption: gateway health,
+  // tenant counters, and actions_by_reversibility rendered by class (§5.2)
+  if (pull) {
+    const diag = el(`<section class="card" style="cursor:default">
+      <h2>Embedded diagnostics</h2><p class="mut" id="dg-out">Loading&hellip;</p></section>`);
+    main.appendChild(diag);
+    const out = diag.querySelector("#dg-out");
+    Promise.all([
+      api(`/v1/actuate/clusters/${encodeURIComponent(clusterId)}/invoke`,
+        { method: "POST", body: JSON.stringify({ action: "cluster.health" }) }),
+      api(`/v1/actuate/clusters/${encodeURIComponent(clusterId)}/invoke`,
+        { method: "POST", body: JSON.stringify({ action: "cluster.diagnostics" }) }),
+    ]).then(([h, d]) => {
+      const hh = h.status === 200 && h.body.ok ? (h.body.result || {}) : null;
+      const dd = d.status === 200 && d.body.ok ? (d.body.result || {}) : null;
+      if (!hh && !dd) {
+        out.innerHTML = `<span class="err">${esc(
+          (h.body && (h.body.message || h.body.error)) || errText(h))}</span>`;
+        return;
+      }
+      out.className = "";
+      const cov = dd && dd.actions_by_reversibility || {};
+      out.innerHTML = `${
+        hh ? `<p>${statusPill(hh.status || "?")} <span class="mono">${
+          esc(hh.app_name || "")} ${esc(hh.app_version || "")}</span>
+          <span class="mut">· ${esc(hh.mode || "")} · store ${esc(hh.store_backend || "?")}
+          ${hh.store_healthy === false ? "(unhealthy)" : ""} · ${
+          hh.registered_actions ?? "?"} actions · up ${Math.round((hh.uptime_seconds || 0) / 60)}m</span></p>` : ""}
+        ${dd ? `<p class="mut">${dd.total_requests ?? 0} requests · ${
+          dd.dry_runs ?? 0} dry-runs · ${dd.idempotent_replays ?? 0} replays · ${
+          dd.rollbacks ?? 0} rollbacks · ${dd.self_healed_count ?? 0} self-healed</p>
+          <p class="mut">actions: rev ${cov.reversible ?? 0} · comp ${
+          cov.compensatable ?? 0} · irrev ${cov.irreversible ?? 0} · unknown ${
+          cov.unknown ?? 0}</p>` : ""}`;
+    });
+  }
   main.appendChild(selWrap); main.appendChild(tabs); main.appendChild(pane);
 
   async function renderPane(tab) {
