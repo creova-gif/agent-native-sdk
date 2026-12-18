@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Pull-credential scope visibility + degraded-ingest banner**
+  (`control-plane`, spec §7.4/§7.8): the cluster health pane now renders
+  the effective actuate scope — granted action list, "OFF — no active
+  grants (default posture)", or "owner-scope" for non-owner sessions —
+  so the customer always sees what the plane can invoke; `/v1/health`
+  degraded now prepends a `role=alert` banner to every view.
 - **Dunning journey** (`control-plane`, ADR-023, spec §5.8): Stripe
   events bind to orgs via `metadata.org_id`; `dunning_state()` derives
   grace (14d from `invoice.payment_failed` `created`) and suspension

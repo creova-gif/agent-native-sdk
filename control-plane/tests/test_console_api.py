@@ -58,6 +58,9 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "/v1/billing/dunning" in body
     assert "Dunning suspension" in body
     assert "grace remaining" in body
+    # §7.4 effective-scope visibility + §7.8 degraded-ingest banner
+    assert "actuate scope" in body
+    assert "degraded-banner" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]

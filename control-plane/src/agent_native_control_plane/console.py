@@ -351,7 +351,14 @@ function shell(inner) {
     const c = wrap.querySelector("#health-chip");
     if (!c) return;
     const ok = r.status === 200 && (r.body || {}).status !== "degraded";
-    c.innerHTML = `<span class="dot ${ok ? "ok" : "warn"}"></span>${ok ? "healthy" : "degraded"}`;
+    c.innerHTML = `<span class="dot ${ok ? "ok" : "warn"}" aria-hidden="true"></span>${ok ? "healthy" : "degraded"}`;
+    // §7.8 — in-app banner on degraded ingest/health.
+    if (!ok && !wrap.querySelector("#degraded-banner")) {
+      main.prepend(el(`<section class="notice warn" role="alert" id="degraded-banner">
+        <p><strong>Plane degraded</strong> — ingestion or storage is not
+        healthy. Records shown may be stale; mutating actions are
+        unaffected but data freshness is not guaranteed.</p></section>`));
+    }
   }).catch(() => {});
   return main;
 }
@@ -622,8 +629,9 @@ function mintPanel(orgId) {
 let curCluster = null, curPull = null;
 async function drill(clusterId) {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
-  const [cl, og, pc] = await Promise.all([
-    api("/v1/clusters"), api("/v1/orgs"), api("/v1/pull/clusters")]);
+  const [cl, og, pc, gr] = await Promise.all([
+    api("/v1/clusters"), api("/v1/orgs"), api("/v1/pull/clusters"),
+    api(`/v1/actuate/clusters/${encodeURIComponent(clusterId)}/grants`)]);
   for (const r of [cl, og]) {
     if (r.status === 401) return gate(r);
     if (r.status !== 200) { main.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
@@ -633,6 +641,19 @@ async function drill(clusterId) {
   const pull = pc.status === 200
     ? (pc.body.pull_clusters || []).find(c => c.cluster_id === clusterId) : null;
   curCluster = clusterId; curPull = pull;
+  // §7.4 — effective actuate scope shown in the health pane: the
+  // customer always sees exactly what the plane can invoke here.
+  const grants = gr.status === 200 ? (gr.body.grants || []) : [];
+  const activeActions = [...new Set(
+    grants.filter(g => g.status === "active")
+      .flatMap(g => g.allowed_actions || []))].sort();
+  const scopeLine = pull === null
+    ? "actuate: not pull-registered — no control surface"
+    : gr.status === 403
+      ? "actuate scope: owner-scope — sign in as owner to view"
+      : activeActions.length
+        ? "actuate scope: " + activeActions.join(" · ")
+        : "actuate: OFF — no active grants (default posture, §7.4)";
   if (!row && !mine.length) {
     main.innerHTML = `<p class="mut">Cluster <span class="mono">${esc(clusterId)}</span> has no data yet.</p>`;
     return;
@@ -659,6 +680,7 @@ async function drill(clusterId) {
       ${degraded ? ' — credential/rotate actions under Pull topology (owner)' : ""}
       · <a class="mono" href="${esc(pull.endpoint_url)}/mcp/console" target="_blank"
         rel="noopener">embedded console ↗</a></p>` : ""}
+    <p class="mut" style="margin:.4rem 0 0">${esc(scopeLine)}</p>
   </section>`);
 
   const back = el(`<p><button class="act" id="bk">&larr; Fleet</button></p>`);
