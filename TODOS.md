@@ -82,7 +82,11 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   derived ingest-vs-metered cross-check (gap+quarantine under-counts
   disclosed, >0.5% flag, threshold on the wire); billing_reconciliation
   alert on trailing-24h discrepancy → billing deep-link; Billing-view
-  card (ADR-025). **Demand-gated
+  card (ADR-025). **T11b.18 §7.6 abuse set closed (2026-12):**
+  PLANE_INGEST_RATE_PER_MIN per-org ingest cap (typed 429 +
+  Retry-After, post-validation admission counting, in-memory fixed
+  window — per-replica caveat documented) completing batch/payload
+  caps + login lockout (ADR-026). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

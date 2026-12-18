@@ -52,6 +52,8 @@ Env: `PLANE_DSN` (Postgres; default local SQLite file),
 `PLANE_PULL_MASTER_KEY` (urlsafe-b64 32-byte key — required to register
 pull clusters; generate with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`),
 `PLANE_PULL_INTERVAL_SECONDS` (>0 enables the background pull loop),
+`PLANE_INGEST_RATE_PER_MIN` (per-org ingest events/min cap, default
+10000; ≤0 disables — in-memory fixed window, per replica),
 `PLANE_LICENSE_PUBLIC_KEY` (urlsafe-b64 Ed25519 verify key — required
 to install license keys), `PLANE_STRIPE_WEBHOOK_SECRET` (`whsec_...` —
 required for the Stripe webhook ingress).

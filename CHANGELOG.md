@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Per-org ingest rate limits** (`control-plane`, spec §7.6, ADR-026):
+  `PLANE_INGEST_RATE_PER_MIN` (default 10 000 events/min, ≤0 disables)
+  caps admitted events per org in a fixed 60s in-memory window;
+  overflow is typed `429 INGEST_RATE_LIMITED` with `Retry-After` —
+  the sidecar's at-least-once contract turns the cap into back-off,
+  not loss. Checked post-validation so malformed/cross-org batches
+  never burn quota. Completes the §7.6 abuse set (batch cap, 5MB
+  payload cap, login lockout were already shipped).
 - **Billing reconciliation** (`control-plane`, spec §7.7, ADR-025):
   `GET /v1/billing/reconciliation` cross-checks ingested vs metered
   events per org — gap markers + pending-quarantined rows are

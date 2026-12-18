@@ -48,6 +48,7 @@ from agent_native_control_plane.store import PlaneStore
 
 DEFAULT_QUARANTINE_SECONDS = 300.0
 MAX_BODY_BYTES = 5 * 1024 * 1024
+DEFAULT_INGEST_RATE_PER_MIN = 10_000
 
 
 def store_from_env() -> PlaneStore:
@@ -72,6 +73,14 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     fresh_seconds = float(os.environ.get("PLANE_FRESH_SECONDS", "900"))
 
     pull_interval = float(os.environ.get("PLANE_PULL_INTERVAL_SECONDS", "0"))
+    # §7.6 — per-org ingest rate cap (events/min). In-memory fixed
+    # window: correct for the single-process self-host artifact; a
+    # multi-replica hosted deploy must move this to the store.
+    ingest_rate_per_min = int(
+        os.environ.get(
+            "PLANE_INGEST_RATE_PER_MIN", str(DEFAULT_INGEST_RATE_PER_MIN)
+        )
+    )
     puller = PullPoller(plane_store)
     actuator = Actuator(plane_store)
     alerter = Alerter(plane_store)
@@ -100,6 +109,8 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.state.actuator = actuator
     app.state.alerter = alerter
     app.state.fresh_seconds = fresh_seconds
+    app.state.ingest_rate_per_min = ingest_rate_per_min
+    app.state.ingest_windows = {}
 
     @app.middleware("http")
     async def _body_cap(request: Request, call_next):  # type: ignore[no-untyped-def]

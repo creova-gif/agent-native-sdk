@@ -324,3 +324,75 @@ def test_export_range_and_org_scope(plane) -> None:  # type: ignore[no-untyped-d
 def test_export_requires_auth(plane) -> None:  # type: ignore[no-untyped-def]
     client, _ = plane
     assert client.get("/v1/records/export?org_id=org-a").status_code == 401
+
+
+def test_ingest_rate_limit_per_org(plane) -> None:  # type: ignore[no-untyped-def]
+    """§7.6 — per-org events/min cap; 429 typed + Retry-After; rejected
+    payloads don't burn quota; windows are org-isolated."""
+    client, _ = plane
+    client.app.state.ingest_rate_per_min = 3
+    secret_a = mint_key(client, "org-a")
+    secret_b = mint_key(client, "org-b")
+
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch([event(f"rl{i}", org_id="org-a", instance="a-i")
+                    for i in range(3)], instance="a-i", batch_id="rl-1"),
+        headers=auth(secret_a),
+    )
+    assert r.status_code == 200, r.text
+
+    # over the cap — typed 429 carrying Retry-After
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch([event("rl-x", org_id="org-a", instance="a-i")],
+                   instance="a-i", batch_id="rl-2"),
+        headers=auth(secret_a),
+    )
+    assert r.status_code == 429
+    assert r.json()["error_code"] == "INGEST_RATE_LIMITED"
+    assert r.json()["retryable"] is True
+    assert int(r.headers["retry-after"]) >= 1
+
+    # rejected events never reached the counter: dedupe-safe org-b is fine
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch([event("rl-b1", org_id="org-b", instance="b-i")],
+                   instance="b-i", batch_id="rl-3"),
+        headers=auth(secret_b),
+    )
+    assert r.status_code == 200, r.text
+
+    # a batch rejected by validation doesn't consume quota
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch([event("rl-bad", org_id="org-b", instance="a-i")],
+                   instance="a-i", batch_id="rl-4"),
+        headers=auth(secret_a),
+    )
+    assert r.status_code == 403  # ORG_SCOPE_MISMATCH — not counted
+
+    # window rollover admits again
+    client.app.state.ingest_windows.clear()
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch([event("rl-ok", org_id="org-a", instance="a-i")],
+                   instance="a-i", batch_id="rl-5"),
+        headers=auth(secret_a),
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_ingest_rate_limit_disabled(plane) -> None:  # type: ignore[no-untyped-def]
+    """limit <= 0 disables the cap (operator opt-out)."""
+    client, _ = plane
+    client.app.state.ingest_rate_per_min = 0
+    secret = mint_key(client, "org-a")
+    for i in range(3):
+        r = client.post(
+            "/v1/ingest/events",
+            json=batch([event(f"off{i}", instance="a-i")],
+                       instance="a-i", batch_id=f"off-{i}"),
+            headers=auth(secret),
+        )
+        assert r.status_code == 200, r.text
