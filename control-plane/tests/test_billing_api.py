@@ -355,3 +355,96 @@ def test_tracks_malformed_bands_ignored(
 def test_tracks_requires_billing_actor(plane: tuple[TestClient, Any]) -> None:
     client, _store = plane
     assert client.get("/v1/billing/tracks").status_code == 401
+
+
+# ---------- dunning (spec §5.8) ----------
+
+
+def _stripe_event(
+    event_type: str, org_id: str, *, eid: str, created: int,
+) -> dict[str, Any]:
+    return {
+        "id": eid,
+        "type": event_type,
+        "created": created,
+        "livemode": False,
+        "data": {"object": {"metadata": {"org_id": org_id}}},
+    }
+
+
+def _post_stripe(client: TestClient, event: dict[str, Any]) -> None:
+    body = json.dumps(event).encode()
+    r = client.post(
+        "/v1/billing/stripe-webhook", content=body,
+        headers={"Stripe-Signature": _signed(_WEBHOOK_SECRET, body)},
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_dunning_grace_then_paid_clears(
+    plane: tuple[TestClient, Any], lic_env: None,
+) -> None:
+    client, _store = plane
+    now = int(datetime.now(UTC).timestamp())
+    _post_stripe(client, _stripe_event(
+        "invoice.payment_failed", "org-a", eid="evt_f1", created=now - 3600))
+    r = client.get("/v1/billing/dunning", headers=ADMIN)
+    assert r.status_code == 200
+    rows = r.json()
+    assert len(rows) == 1 and rows[0]["org_id"] == "org-a"
+    assert rows[0]["state"] == "grace"
+    assert rows[0]["grace_until"] is not None
+    assert rows[0]["retention_until"] is None
+    # a later successful payment clears the grace
+    _post_stripe(client, _stripe_event(
+        "invoice.paid", "org-a", eid="evt_p1", created=now - 100))
+    assert client.get("/v1/billing/dunning", headers=ADMIN).json() == []
+
+
+def test_dunning_suspension_on_subscription_deleted(
+    plane: tuple[TestClient, Any], lic_env: None,
+) -> None:
+    client, _store = plane
+    now = int(datetime.now(UTC).timestamp())
+    _post_stripe(client, _stripe_event(
+        "customer.subscription.deleted", "org-a", eid="evt_d1",
+        created=now - 100))
+    rows = client.get("/v1/billing/dunning", headers=ADMIN).json()
+    assert rows[0]["state"] == "suspended"
+    until = datetime.fromisoformat(rows[0]["retention_until"])
+    since = datetime.fromisoformat(rows[0]["since"])
+    assert (until - since).days == 90
+
+
+def test_dunning_grace_expiry_suspends(
+    plane: tuple[TestClient, Any], lic_env: None,
+) -> None:
+    client, _store = plane
+    now = int(datetime.now(UTC).timestamp())
+    _post_stripe(client, _stripe_event(
+        "invoice.payment_failed", "org-a", eid="evt_old",
+        created=now - 15 * 86400))  # past the 14-day grace
+    rows = client.get("/v1/billing/dunning", headers=ADMIN).json()
+    assert rows[0]["state"] == "suspended"
+    assert rows[0]["retention_until"] is not None
+
+
+def test_dunning_scoped_by_org_metadata(
+    plane: tuple[TestClient, Any], lic_env: None,
+) -> None:
+    client, _store = plane
+    now = int(datetime.now(UTC).timestamp())
+    _post_stripe(client, _stripe_event(
+        "invoice.payment_failed", "org-a", eid="evt_a", created=now))
+    # a Stripe event with no org metadata binds to no org
+    body = json.dumps({
+        "id": "evt_n", "type": "invoice.payment_failed",
+        "created": now, "data": {"object": {}},
+    }).encode()
+    r = client.post(
+        "/v1/billing/stripe-webhook", content=body,
+        headers={"Stripe-Signature": _signed(_WEBHOOK_SECRET, body)},
+    )
+    assert r.status_code == 200
+    rows = client.get("/v1/billing/dunning", headers=ADMIN).json()
+    assert [x["org_id"] for x in rows] == ["org-a"]

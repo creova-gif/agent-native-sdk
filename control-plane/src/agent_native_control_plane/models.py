@@ -248,6 +248,17 @@ class BillingTracks(BaseModel):
     eval_report_url: str | None = None
 
 
+class DunningInfo(BaseModel):
+    """An org's derived dunning state (spec §5.8) — derived at read from
+    retained billing webhook payloads, never stored."""
+
+    org_id: str
+    state: str  # "grace" | "suspended"
+    since: str
+    grace_until: str | None = None
+    retention_until: str | None = None
+
+
 class ApprovalInfo(BaseModel):
     """One dry-run approval grant derived from ``approval.granted``
     egress events (spec §4.4) — expiry-ordered by the endpoint.

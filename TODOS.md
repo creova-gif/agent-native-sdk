@@ -69,7 +69,11 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   `GET /v1/billing/tracks` config-priced options (metered tiers, flat
   cluster-bands, trial/refund windows, proof URLs — all env); Billing
   view renders "Choose a track" pre-paywall with inline objections +
-  risk reversal (§5.7/DD-2a, ADR-022). **Demand-gated
+  risk reversal (§5.7/DD-2a, ADR-022).
+  **T11b.14 dunning journey landed (2026-12):** Stripe metadata.org_id
+  binding; derived grace(14d)/suspension; GET /v1/billing/dunning; 403
+  ORG_SUSPENDED on actuate invokes; Billing banners w/ 90d retention
+  (§5.8, ADR-023). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

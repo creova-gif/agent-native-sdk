@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import secrets
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -448,3 +449,40 @@ def test_invoke_rejects_path_injection(
         r = _invoke(client, "manifest.get", target=bad)
         assert r.status_code == 403, (bad, r.status_code, r.text)
         assert r.json()["error_code"] == "ACTUATE_ACTION_NOT_ALLOWED"
+
+
+def test_invoke_denied_when_org_in_dunning_suspension(
+    plane: Any,
+    customer_app: tuple[FastAPI, list[dict[str, Any]], AgentNativeSDK],
+    master_key: str,
+) -> None:
+    """§5.8 — suspended orgs downgrade to read-only ingest: every
+    control-actuate invoke is denied; ingest/export are unaffected."""
+    import json as _json
+
+    client, store = plane
+    customer, observed, _sdk = customer_app
+    _register_pull(client)
+    _grant(client, actions=["rollback.record", "rollback.preview"])
+    _bind_actuator(client.app, customer, store)
+
+    now = int(datetime.now(UTC).timestamp())
+    payload = _json.dumps({
+        "id": "evt_dun", "type": "customer.subscription.deleted",
+        "created": now, "data": {"object": {"metadata": {"org_id": "org-a"}}},
+    }, sort_keys=True, separators=(",", ":"))
+    store.put_billing_event(
+        event_id="evt_dun", provider="stripe",
+        event_type="customer.subscription.deleted",
+        livemode=0, payload_json=payload,
+    )
+
+    for action in ("rollback.preview", "rollback.record"):
+        r = _invoke(client, action)
+        assert r.status_code == 403, r.text
+        assert r.json()["error_code"] == "ORG_SUSPENDED"
+        assert "dunning" in r.json()["message"].lower()
+    assert observed == []  # nothing ran customer-side
+
+    # a later recovery event cannot revive — suspension is terminal until
+    # a new subscription/retention path is wired (derived state wins).

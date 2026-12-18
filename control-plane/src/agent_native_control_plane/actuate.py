@@ -24,6 +24,7 @@ import httpx
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
+from agent_native_control_plane.billing import dunning_state
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.models import ActuateGrantInfo, ActuateInvokeResult
 from agent_native_control_plane.pull import (
@@ -130,6 +131,17 @@ class Actuator:
                 ok=False, status_code=None,
                 error="cluster is not pull-registered — actuate requires a "
                 "reachable customer endpoint",
+            )
+        # §5.8 — dunning suspension downgrades the org to read-only
+        # ingest: control-actuate is suspended entirely; ingest/export
+        # continue and data is retained (90d post-cancellation).
+        dun = dunning_state(self._store, reg.org_id)
+        if dun is not None and dun.state == "suspended":
+            return ActuateInvokeResult(
+                ok=False, status_code=None,
+                error="control-actuate suspended — org is in dunning "
+                "suspension (§5.8); ingest and export continue "
+                f"(retained until {dun.retention_until or 'deletion'}).",
             )
         grants = self._store.list_actuate_grants(cluster_id, status="active")
         grant = next(
@@ -399,6 +411,9 @@ async def _invoke_endpoint(
         return typed_error(
             403, "ACTUATE_ACTION_NOT_ALLOWED", err, retryable=False
         )
+    if "dunning suspension" in err:
+        # §5.8 — not retryable: resolves via payment, not a retry.
+        return typed_error(403, "ORG_SUSPENDED", err, retryable=False)
     code = 409 if "not pull-registered" in err else 502
     return typed_error(code, "ACTUATE_UPSTREAM_ERROR", err, retryable=True)
 

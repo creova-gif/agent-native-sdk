@@ -51,6 +51,7 @@ from agent_native_control_plane.models import (
     BillingEventInfo,
     BillingTier,
     BillingTracks,
+    DunningInfo,
     LicenseInfo,
     UsageLine,
     UsagePeriod,
@@ -343,6 +344,92 @@ def _usage_impl(store: PlaneStore, month: str | None) -> object:
     )
 
 
+_DUNNING_GRACE_SECONDS = 14 * 86400
+_DUNNING_RETENTION_SECONDS = 90 * 86400
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).isoformat()
+
+
+def _event_org(event: dict[str, Any]) -> str | None:
+    """Convention: the Stripe object's ``metadata.org_id`` binds the
+    event to a plane org (documented in §5.8/ADR)."""
+    obj = event.get("data") or {}
+    meta = (obj.get("object") or {}).get("metadata") or {}
+    oid = meta.get("org_id")
+    return oid if isinstance(oid, str) and oid else None
+
+
+def _event_ts(event: dict[str, Any], received_at: str) -> float:
+    try:
+        return float(event["created"])
+    except (KeyError, TypeError, ValueError):
+        try:
+            return datetime.fromisoformat(
+                received_at.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+
+
+def dunning_state(
+    store: PlaneStore, org_id: str, *, now_ts: float | None = None,
+) -> DunningInfo | None:
+    """Derive one org's dunning state from retained billing events
+    (§5.8): payment_failed → 14d grace → suspended (read-only ingest,
+    control-actuate suspended, data retained 90d from suspension);
+    invoice.paid clears a grace; subscription.deleted suspends
+    immediately with the same 90d retention clock."""
+    now = now_ts if now_ts is not None else datetime.now(UTC).timestamp()
+    last_fail: float | None = None
+    last_paid: float | None = None
+    cancelled: float | None = None
+    for row in store.list_billing_events(limit=500):
+        try:
+            ev = json.loads(row.payload_json)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or _event_org(ev) != org_id:
+            continue
+        ts = _event_ts(ev, row.received_at)
+        if row.event_type == "invoice.payment_failed":
+            last_fail = ts if last_fail is None else max(last_fail, ts)
+        elif row.event_type == "invoice.paid":
+            last_paid = ts if last_paid is None else max(last_paid, ts)
+        elif row.event_type == "customer.subscription.deleted":
+            cancelled = ts if cancelled is None else max(cancelled, ts)
+    if cancelled is not None:
+        return DunningInfo(
+            org_id=org_id, state="suspended", since=_iso(cancelled),
+            retention_until=_iso(cancelled + _DUNNING_RETENTION_SECONDS))
+    if last_fail is not None and (last_paid is None or last_paid < last_fail):
+        grace_end = last_fail + _DUNNING_GRACE_SECONDS
+        if now <= grace_end:
+            return DunningInfo(
+                org_id=org_id, state="grace", since=_iso(last_fail),
+                grace_until=_iso(grace_end))
+        return DunningInfo(
+            org_id=org_id, state="suspended", since=_iso(grace_end),
+            grace_until=_iso(grace_end),
+            retention_until=_iso(grace_end + _DUNNING_RETENTION_SECONDS))
+    return None
+
+
+def _dunning_impl(store: PlaneStore) -> object:
+    orgs: set[str] = set()
+    for row in store.list_billing_events(limit=500):
+        try:
+            ev = json.loads(row.payload_json)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            oid = _event_org(ev)
+            if oid:
+                orgs.add(oid)
+    return [d for o in sorted(orgs)
+            if (d := dunning_state(store, o)) is not None]
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, ""))
@@ -490,6 +577,13 @@ def create_billing_router() -> APIRouter:
         _actor: Annotated[str, Depends(require_billing_actor)],
     ) -> object:
         return _tracks_impl()
+
+    @router.get("/v1/billing/dunning")
+    async def dunning(
+        request: Request,
+        _actor: Annotated[str, Depends(require_billing_actor)],
+    ) -> object:
+        return _dunning_impl(request.app.state.store)
 
     @router.get("/v1/billing/usage")
     async def usage(

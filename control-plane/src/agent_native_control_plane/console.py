@@ -1155,9 +1155,9 @@ async function actuateView(clusterId) {
 /* ---------- Billing ---------- */
 async function billingView() {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
-  const [lic, use, evs, trk] = await Promise.all([
+  const [lic, use, evs, trk, dun] = await Promise.all([
     api("/v1/billing/license"), api("/v1/billing/usage"), api("/v1/billing/events"),
-    api("/v1/billing/tracks")]);
+    api("/v1/billing/tracks"), api("/v1/billing/dunning")]);
   if (lic.status === 401) return gate(lic);
   const wrap = el("<div><h1>Billing</h1></div>");
   if (lic.status === 403) {
@@ -1169,6 +1169,24 @@ async function billingView() {
     main.innerHTML = `<p class="err" role="alert">${esc(errText(lic))}</p>`; return;
   }
   const L = lic.body || {};
+
+  // §5.8 — dunning banner: grace countdown and/or suspension with the
+  // 90-day retention date; ingest/export continue throughout.
+  for (const d of (dun.status === 200 && Array.isArray(dun.body) ? dun.body : [])) {
+    if (d.state === "grace") {
+      wrap.appendChild(el(`<section class="notice warn" role="alert">
+        <p><strong>Payment failed</strong> — org <span class="mono">${esc(d.org_id)}</span>
+        has ${esc(Math.max(0, Math.ceil((new Date(d.grace_until) - Date.now()) / 86400000)))} days
+        of grace remaining (until ${esc(d.grace_until)}). Control-actuate
+        suspends when grace lapses; ingest and export continue.</p></section>`));
+    } else if (d.state === "suspended") {
+      wrap.appendChild(el(`<section class="notice warn" role="alert">
+        <p><strong>Dunning suspension</strong> — org <span class="mono">${esc(d.org_id)}</span>
+        is read-only (control-actuate suspended). Data is retained until
+        ${esc(d.retention_until || "deletion per retention policy")} —
+        export remains available throughout.</p></section>`));
+    }
+  }
 
   // §5.7 PERSUADE — track selection renders pre-paywall (no active
   // license): named objections inline, proof links, risk reversal.

@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Dunning journey** (`control-plane`, ADR-023, spec §5.8): Stripe
+  events bind to orgs via `metadata.org_id`; `dunning_state()` derives
+  grace (14d from `invoice.payment_failed` `created`) and suspension
+  (`customer.subscription.deleted` or grace expiry) at read — nothing
+  stored. `GET /v1/billing/dunning` lists non-clean states; suspended
+  orgs get `403 ORG_SUSPENDED` on every actuate invoke (read-only
+  ingest + export continue, `retention_until` = suspension + 90d);
+  Billing view renders `role=alert` grace/suspension banners. The
+  `billing_failure` alert (webhook destinations = the documented email
+  transport) was already landing.
 - **PERSUADE track selection** (`control-plane`, ADR-022, spec §5.7/DD-2a):
   `GET /v1/billing/tracks` returns config-priced track options —
   metered tiers via `PLANE_PRICE_METERED_{STARTER,GROWTH,SCALE}_CENTS`

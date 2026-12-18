@@ -54,6 +54,10 @@ def test_console_serves_html(plane) -> None:  # type: ignore[no-untyped-def]
     assert "Choose a track" in body
     assert "metered_tiers" in body
     assert "flat_bands" in body
+    # §5.8 dunning — grace/suspension banners in the Billing view
+    assert "/v1/billing/dunning" in body
+    assert "Dunning suspension" in body
+    assert "grace remaining" in body
 
 
 def test_console_security_headers(plane) -> None:  # type: ignore[no-untyped-def]
