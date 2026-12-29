@@ -1,0 +1,43 @@
+# Product Completion Tracker — agent-native-sdk
+
+Autonomous completion loop per the product-completion directive. One product:
+this repository (Python SDK + TypeScript client + control plane + embedded
+console). Tracks Gate A–E evidence; keep current as slices land.
+
+## Release Gates
+
+| Gate | Scope | Status | Evidence |
+|------|-------|--------|----------|
+| A — Product functionality | Primary workflows, persistence, no critical mocks | In progress | 138 plane + 278 SDK + 8 live-PG tests green; spec §5–§7 coverage shipped through ADR-027 |
+| B — UI/UX excellence | Console audit, Impeccable + Unslop passes, responsive, a11y | Not started | §5.11 responsive + 44px targets shipped; full audit pending |
+| C — Engineering | Build/lint/typecheck/tests green, security | Mostly green | ruff + mypy --strict + pytest green; THREAT_MODEL.md exists |
+| D — Operations | Config, logging, monitoring, deploy docs, backup | Partial | OPERATIONS_RUNBOOK.md exists; deployment target/env validation TBD |
+| E — Commercial readiness | Marketing site, onboarding, docs, demo, feedback | Not started | No marketing site; no public pricing page; no demo env doc |
+
+## Known findings (audit baseline)
+
+- DESIGN.md lacks colors/typography/components sections (impeccable doctor:
+  design-md-coverage) — `document` pass needed before Gate B work.
+- DESIGN.md sprawl: `impeccable design-compact` offered but requires consent.
+- §7.8 partial: status page, notification emails, runbook templates unshipped.
+- Rate limits are single-process (ADR-026); multi-replica deploy needs store.
+- Bootstrap is single-use by design; reseed flow must reset state.
+- No marketing site, signup/onboarding funnel, or pilot workflow (Gate E gap).
+
+## Backlog (prioritized)
+
+1. Deep audit baseline (Gate A/C evidence: architecture, mock/demo scan,
+   auth/authz, error paths).
+2. Incumbent design-system capture (`impeccable document`) → DESIGN.md
+   colors/type/components.
+3. Gate B audit: impeccable audit + unslop pass on every console view
+   (login, orgs, clusters, drill, actuate, billing, alerts, admin).
+4. Gate E: marketing/landing surface (comp-first per buildPath),
+   onboarding doc, demo workflow.
+5. Gate D: deployment validation + post-deploy smoke checklist.
+
+## Verification gates (every slice)
+
+`ruff check` + `mypy --strict` + `pytest control-plane/tests` (138) +
+`pytest control-plane/tests/env` live-PG (8) + SDK suite (278) +
+Playwright browser check where UI changed.
