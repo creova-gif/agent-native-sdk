@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Retention sweep** (`control-plane`, spec §7.2, ADR-027):
+  `PLANE_RETENTION_DAYS` (default 395 ≈ 13mo) and
+  `PLANE_AUDIT_RETENTION_DAYS` (default 731 ≈ 24mo) bound the
+  governance-metadata and operator-audit windows; `prune_events` /
+  `prune_operator_audit` on both backends run once at open then daily
+  via a lifespan task. Issued billing/audit exports are immutable
+  artifacts and unaffected.
 - **Per-org ingest rate limits** (`control-plane`, spec §7.6, ADR-026):
   `PLANE_INGEST_RATE_PER_MIN` (default 10 000 events/min, ≤0 disables)
   caps admitted events per org in a fixed 60s in-memory window;

@@ -445,6 +445,17 @@ def test_pg_billing_license_usage_webhook(live_plane: Any) -> None:
     lorg = next(r for r in recon["rows"] if r["org_id"] == "live-org")
     assert lorg["events_total"] >= 2
 
+    # §7.2 retention prune on real PG — backdated row dies, recent stays
+    store._conn().cursor().execute(  # type: ignore[attr-defined]
+        "INSERT INTO operator_audit (actor, action, target, org_id, "
+        "occurred_at, detail_json) VALUES ('sys','x','t',NULL,"
+        "'2023-01-01T00:00:00+00:00','{}')"
+    )
+    cut = "2025-01-01T00:00:00+00:00"
+    assert store.prune_events(before=cut) == 0
+    assert store.prune_operator_audit(before=cut) == 1
+    assert store.prune_operator_audit(before=cut) == 0
+
     # signed Stripe webhook — insert + replay dedupe on PG
     event_id = "evt_pg_1"
     payload = json.dumps({

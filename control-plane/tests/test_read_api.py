@@ -6,6 +6,11 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
+from fastapi.testclient import TestClient
+
+from agent_native_control_plane.app import create_app
+from agent_native_control_plane.models import IngestEvent
+from agent_native_control_plane.store import SQLitePlaneStore
 from conftest import auth, batch, event, mint_key
 
 
@@ -396,3 +401,49 @@ def test_ingest_rate_limit_disabled(plane) -> None:  # type: ignore[no-untyped-d
             headers=auth(secret),
         )
         assert r.status_code == 200, r.text
+
+
+def test_retention_prune(plane) -> None:  # type: ignore[no-untyped-def]
+    """§7.2 — governance-metadata + operator-audit retention windows."""
+    client, store = plane
+    secret = mint_key(client, "org-a")
+    r = client.post(
+        "/v1/ingest/events",
+        json=batch([event("old-1", instance="a-i")],
+                   instance="a-i", batch_id="ret-1"),
+        headers=auth(secret),
+    )
+    assert r.status_code == 200, r.text
+    conn = store._require()  # type: ignore[attr-defined]
+    conn.execute(
+        "UPDATE ingest_events SET occurred_at='2024-01-01T00:00:00+00:00'"
+    )
+    conn.execute(
+        "INSERT INTO operator_audit (actor, action, target, org_id, "
+        "occurred_at, detail_json) VALUES ('sys', 'x', 't', NULL, "
+        "'2023-01-01T00:00:00+00:00', '{}')"
+    )
+    conn.commit()
+    cut = "2025-01-01T00:00:00+00:00"
+    assert store.prune_events(before=cut) == 1
+    assert store.prune_events(before=cut) == 0
+    assert store.prune_operator_audit(before=cut) == 1
+    assert store.prune_operator_audit(before=cut) == 0
+
+
+def test_retention_sweep_on_open(  # type: ignore[no-untyped-def]
+    tmp_path, monkeypatch
+) -> None:
+    """The lifespan sweep applies PLANE_RETENTION_DAYS once at open —
+    the 2026-12-12 fixture timestamp is older than a 10-day window."""
+    monkeypatch.setenv("PLANE_RETENTION_DAYS", "10")
+    store = SQLitePlaneStore(str(tmp_path / "p.db"))
+    store.open()
+    store.insert_event_batch(
+        batch_id="sweep-1",
+        cluster_instance_id="a-i",
+        events=[IngestEvent(**event("sw-1", instance="a-i"))],
+    )
+    client = TestClient(create_app(store))
+    with client:
+        assert store.iter_events(org_id="org-a", limit=10) == []

@@ -498,6 +498,18 @@ class PlaneStore(Protocol):
         Called lazily on login. Returns the rowcount."""
         ...
 
+    def prune_events(self, *, before: str) -> int:
+        """Governance-metadata retention (spec §7.2) — drop ingest
+        events older than the retention window (default 13 months).
+        Billing/audit exports issued from those rows are immutable
+        artifacts and unaffected. Returns the rowcount."""
+        ...
+
+    def prune_operator_audit(self, *, before: str) -> int:
+        """Operator-audit retention (spec §7.2) — the operator audit
+        log keeps a separate 24-month window. Returns the rowcount."""
+        ...
+
     def set_operator_role(
         self, operator_id: str, *, role: str, actor: str
     ) -> bool: ...
@@ -2004,6 +2016,24 @@ class SQLitePlaneStore:
             conn.commit()
             return cur.rowcount
 
+    def prune_events(self, *, before: str) -> int:
+        with self._lock:
+            conn = self._require()
+            cur = conn.execute(
+                "DELETE FROM ingest_events WHERE occurred_at < ?", (before,)
+            )
+            conn.commit()
+            return cur.rowcount
+
+    def prune_operator_audit(self, *, before: str) -> int:
+        with self._lock:
+            conn = self._require()
+            cur = conn.execute(
+                "DELETE FROM operator_audit WHERE occurred_at < ?", (before,)
+            )
+            conn.commit()
+            return cur.rowcount
+
     def set_operator_role(
         self, operator_id: str, *, role: str, actor: str
     ) -> bool:
@@ -3233,6 +3263,22 @@ class PostgresPlaneStore:
                 "DELETE FROM sessions WHERE expires_at < %s OR "
                 "(revoked_at IS NOT NULL AND revoked_at < %s)",
                 (before, before),
+            )
+            return int(cur.rowcount)
+
+    def prune_events(self, *, before: str) -> int:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "DELETE FROM ingest_events WHERE occurred_at < %s", (before,)
+            )
+            return int(cur.rowcount)
+
+    def prune_operator_audit(self, *, before: str) -> int:
+        conn = self._conn()
+        with conn.cursor() as cur, conn.transaction():
+            cur.execute(
+                "DELETE FROM operator_audit WHERE occurred_at < %s", (before,)
             )
             return int(cur.rowcount)
 

@@ -86,7 +86,11 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   PLANE_INGEST_RATE_PER_MIN per-org ingest cap (typed 429 +
   Retry-After, post-validation admission counting, in-memory fixed
   window — per-replica caveat documented) completing batch/payload
-  caps + login lockout (ADR-026). **Demand-gated
+  caps + login lockout (ADR-026). **T11b.19 §7.2 retention
+  landed (2026-12):** prune_events/prune_operator_audit cutoff
+  deletes (13mo governance / 24mo audit defaults, env-configurable),
+  lifespan sweeper at open + daily; _PlaneConfig env parsing
+  extracted (ADR-027). **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A
