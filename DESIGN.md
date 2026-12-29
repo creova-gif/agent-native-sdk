@@ -1,3 +1,98 @@
+---
+name: AgentNativeSDK
+description: Control-plane governance console for agent-native SDKs — dark ops-console, green-tinted
+colors:
+  bg: "#0B100E"
+  surface: "#141C18"
+  surface2: "#1C2620"
+  border: "#26332C"
+  border-hover: "#3A5548"
+  ink: "#E8EDE9"
+  ink2: "#B7C2BB"
+  muted: "#8B9890"
+  faint: "#5F6D65"
+  accent: "#3FB6D4"
+  accent-ink: "#9ADCE9"
+  accent-deep: "#0E7490"
+  ok: "#3FB97F"
+  err: "#F26D6D"
+  warn: "#E0A04B"
+  info: "#7EA6F5"
+  prev: "#C4B0F5"
+typography:
+  body:
+    fontFamily: '"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif'
+    fontSize: "14px"
+    fontWeight: 400
+    lineHeight: 1.55
+  heading-1:
+    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
+    fontSize: "26px"
+    fontWeight: 600
+    letterSpacing: "-0.015em"
+  heading-2:
+    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
+    fontSize: "15px"
+    fontWeight: 600
+  section-label:
+    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
+    fontSize: "10.5px"
+    fontWeight: 600
+    letterSpacing: "0.14em"
+  mono:
+    fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
+    fontSize: "12px"
+    lineHeight: 1.7
+rounded:
+  sm: "6px"
+  md: "10px"
+  lg: "16px"
+  pill: "999px"
+spacing:
+  card-pad: "16px 18px"
+  main-pad: "28px 32px 72px"
+  gap-grid: "12px"
+components:
+  button-primary:
+    backgroundColor: "{colors.accent-deep}"
+    textColor: "#FFFFFF"
+    rounded: "{rounded.sm}"
+    padding: "7px 14px"
+    height: "44px"
+  button-primary-hover:
+    backgroundColor: "{colors.accent}"
+    textColor: "#062630"
+  button-secondary:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink2}"
+    rounded: "{rounded.sm}"
+    padding: "7px 14px"
+    height: "44px"
+  button-secondary-hover:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink}"
+  card:
+    backgroundColor: "{colors.surface}"
+    rounded: "{rounded.md}"
+    padding: "16px 18px"
+  input:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.sm}"
+    padding: "8px 10px"
+    height: "44px"
+  badge:
+    textColor: "{colors.muted}"
+    rounded: "{rounded.pill}"
+    padding: "2px 10px"
+    typography: mono
+  chip:
+    textColor: "{colors.ink2}"
+    rounded: "{rounded.pill}"
+    padding: "4px 12px"
+    typography: mono
+---
+
 # DESIGN — AgentNativeSDK
 
 Architecture source of truth for the SDK core. For wire contracts see
@@ -75,36 +170,38 @@ Canonical system for the control plane (`control-plane/`, D17/D21). The
 embedded `/mcp/console` keeps its own zero-build constraints (documented
 below) — divergence is intentional, not drift.
 
-### Color tokens (console.py 9-token palette — canonical)
+### Color tokens
 
-```css
---bg-canvas: #0F172A;      /* app background */
---bg-card: #1E293B;        /* cards, panels */
---bg-elevated: #0B1120;    /* elevated surfaces, modals */
---border-slate: #334155;   /* all borders */
---text-primary: #F8FAFC;
---text-secondary: #CBD5E1;
---accent-sky: #38BDF8;     /* primary accent, links, info */
---accent-emerald: #10B981; /* healthy, committed, success */
---accent-amber: #F59E0B;   /* warning, TTL expiring, degraded */
---accent-rose: #F43F5E;    /* error, irreversible, breaker-open */
-```
+Canonical values live in the YAML frontmatter above — extracted from the
+shipped console stylesheet (`control-plane/src/agent_native_control_plane/
+console.py`, `:root`). The earlier 9-token slate/sky palette recorded here
+(`--bg-canvas:#0F172A`, `--accent-sky:#38BDF8`, ...) was an aspirational
+spec for a Next.js plane shell that was never built; the shipped console
+uses the green-tinted palette now canonical in frontmatter. Treat the
+slate block as superseded — do not reintroduce it.
 
-Semantic mapping for the plane: health badges, reversibility classes
-(`reversible` → emerald, `compensatable` → amber, `irreversible` → rose),
-buffer states (`saturated`/`breaker-open` → rose, `draining` → sky,
-`filling` → secondary text), topology badges (push → sky, pull → emerald).
+Semantic mapping: health badges, reversibility classes
+(`reversible` → `ok`, `compensatable` → `warn`, `irreversible` → `err`),
+buffer states (`saturated`/`breaker-open` → `err`, `draining` → `accent`,
+`filling` → secondary ink), topology badges (push → `accent`, pull → `ok`).
 **Non-color signal is mandatory** on every badge — icon + text, never
 color alone (WCAG 2.1 AA, §5.11 of the UI spec).
 
-### Typography (D33 — named fork)
+### Typography
 
-- **Plane:** IBM Plex Sans (UI) + JetBrains Mono (data/records/seq/
-  trace_ids), base 13px / line-height 1.45.
-- **Embedded console:** `system-ui` stack + `ui-monospace` at 15px —
-  **documented zero-build constraint** (single-file HTML, no font
-  dependencies). The plane's richer stack is a Next.js affordance; the
-  console's system stack is a constraint, not a drift.
+- **Plane console (canonical):** IBM Plex Sans (UI), IBM Plex Mono
+  (data/records/seq/trace_ids/crumbs/footer), base 14px / line-height 1.55.
+- **Embedded `/mcp/console`:** `system-ui` stack + `ui-monospace` at 15px —
+  documented zero-build constraint (single-file HTML, no font deps).
+
+### Components
+
+Frontmatter carries `button-primary`/`button-secondary` (44px targets),
+`card`, `input`, `badge`, `chip`. Derived patterns in the stylesheet:
+`.notice` left-border callout (accent), `.warn`/`secret-box` (warn),
+`.kpal` command-palette overlay, `.diff` two-column diff grid, `.pill`
+inline status. All interactive elements meet 44px minimum targets and
+show a 2px `accent` `:focus-visible` outline.
 
 ### Keyboard map (D34 — plane canonical)
 
@@ -146,3 +243,18 @@ rollback coverage **by reversibility class**, never a flat "self-healed %"
 (invariant 3 applies to UI copy). Typed error states carry a `fix`-style
 action, matching the agent-ready error contract's `fix`/`hint` voice —
 "Expired — this approval's TTL lapsed. Request a new dry-run."
+
+## Do's and Don'ts
+
+- **Do** keep chrome quiet: dark green-tinted neutrals, one accent, color
+  reserved for semantic state — never decorative gradients or glows.
+- **Do** pair every badge with icon + text; color alone never carries
+  meaning (WCAG 2.1 AA).
+- **Do** use mono type for identifiers (ids, keys, seq, trace) and sans
+  for prose; never mix decorative fonts.
+- **Do** report reversibility coverage by class, never a flat percentage.
+- **Don't** reintroduce the superseded slate/sky palette or add emoji
+  icons, purple gradients, gradient text, or glowing elements.
+- **Don't** invent components outside the frontmatter vocabulary; new
+  primitives get documented here first.
+- **Don't** ship controls under 44px or without visible focus rings.
