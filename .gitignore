@@ -43,3 +43,6 @@ npm-debug.log*
 
 # Agent tooling scratch state
 .gstack/
+
+# Impeccable local machine config
+.impeccable/config.local.json

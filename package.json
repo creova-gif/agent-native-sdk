@@ -1,0 +1,8 @@
+{
+  "name": "agent-native-sdk-tooling",
+  "private": true,
+  "description": "Repo-root dev tooling for design/QA skills (unslop snapshots, console verification). Not published; product packages live in typescript/.",
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
+}

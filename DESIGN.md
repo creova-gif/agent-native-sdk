@@ -49,7 +49,7 @@ IdempotencyStore protocol (store.py)
 - **Telemetry:** `telemetry.py` — per-org metrics, traceparent extraction,
   self-heal counters (4xx→2xx same-trace), Prometheus 0.0.4 endpoint,
   bounded FIFO org map.
-- **Governance reads:** `console.py` builders + `routes/endpoints.py` —
+- **Governance reads:** `console.py` builders + `sdk.py` endpoints —
   records, approvals, diagnostics, metrics; redaction by default.
 - **MCP surface:** `rpc.py` JSON-RPC 2.0 (`tools/list`, `tools/call`),
   `generate_mcp_manifest`, `generate_llms_txt`.
