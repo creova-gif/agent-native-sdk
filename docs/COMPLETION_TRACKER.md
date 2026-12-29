@@ -8,13 +8,16 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 
 | Gate | Scope | Status | Evidence |
 |------|-------|--------|----------|
-| A — Product functionality | Primary workflows, persistence, no critical mocks | In progress | 138 plane + 278 SDK + 8 live-PG tests green; spec §5–§7 coverage shipped through ADR-027 |
+| A — Product functionality | Primary workflows, persistence, no critical mocks | Passing (local evidence) | Mock/demo scan clean (2025-12-29): no fake data, dead controls, or placeholder impls; all console CTAs wired + browser-verified; 138 plane + 278 SDK + 8 live-PG tests green; spec §5–§7 through ADR-027 |
 | B — UI/UX excellence | Console audit, Impeccable + Unslop passes, responsive, a11y | Not started | §5.11 responsive + 44px targets shipped; full audit pending |
-| C — Engineering | Build/lint/typecheck/tests green, security | Mostly green | ruff + mypy --strict + pytest green; THREAT_MODEL.md exists |
-| D — Operations | Config, logging, monitoring, deploy docs, backup | Partial | OPERATIONS_RUNBOOK.md exists; deployment target/env validation TBD |
+| C — Engineering | Build/lint/typecheck/tests green, security | Passing (local evidence) | Secrets scan clean; CI runs ruff + mypy --strict + pytest (SDK, plane, TS) + benchmark check; THREAT_MODEL.md exists |
+| D — Operations | Config, logging, monitoring, deploy docs, backup | Partial | Dockerfile (non-root) + control-plane compose + OPERATIONS_RUNBOOK.md (probes, Prometheus, rollout); no live deployment yet |
 | E — Commercial readiness | Marketing site, onboarding, docs, demo, feedback | Not started | No marketing site; no public pricing page; no demo env doc |
 
-## Known findings (audit baseline)
+## Known findings (audit baseline — audited 2025-12-29)
+
+- No mock/demo/placeholder production code found (scan clean).
+- No dead UI controls; all console CTAs have wired listeners.
 
 - DESIGN.md lacks colors/typography/components sections (impeccable doctor:
   design-md-coverage) — `document` pass needed before Gate B work.
@@ -26,8 +29,7 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 
 ## Backlog (prioritized)
 
-1. Deep audit baseline (Gate A/C evidence: architecture, mock/demo scan,
-   auth/authz, error paths).
+1. ~~Deep audit baseline~~ done: scans clean, CI/deploy verified.
 2. Incumbent design-system capture (`impeccable document`) → DESIGN.md
    colors/type/components.
 3. Gate B audit: impeccable audit + unslop pass on every console view
