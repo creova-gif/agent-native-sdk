@@ -90,7 +90,17 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   landed (2026-12):** prune_events/prune_operator_audit cutoff
   deletes (13mo governance / 24mo audit defaults, env-configurable),
   lifespan sweeper at open + daily; _PlaneConfig env parsing
-  extracted (ADR-027). **Demand-gated
+  extracted (ADR-027). **T11b.20 §7.8 incident & disclosure
+  landed (2026-12):** `ingest_outage` alert condition at the spec's
+  15-minute customer-notification threshold; `mailto:` alert
+  destinations delivered via `PLANE_SMTP_*` (stdlib smtplib off the
+  event loop, channel disabled when unconfigured); `GET /status` +
+  `GET /v1/status` public coarse component rollup; self-host runbook
+  templates under `control-plane/runbooks/` (INCIDENT/INGEST_OUTAGE/
+  NOTIFY_INGEST_OUTAGE/SECURITY_INCIDENT/NOTIFY_SECURITY). Residual
+  for the hosted half: org-contact capture (orgs carry no contact
+  email today — mailto destinations are operator-configured) and a
+  hosted deployment to point the status page at. **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

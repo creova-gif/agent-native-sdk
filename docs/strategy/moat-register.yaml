@@ -3,7 +3,7 @@
 # M4 commercial · M5 compounding · M6 durable.
 # Rule: never mark a documented capability above its evidence. Update on meaningful dev.
 
-register_version: "2026-12-10"
+register_version: "2026-12-30"
 product: agent-native-sdk
 last_audit: docs/strategy/REPLICATION_CHALLENGE.md (2026-12-10)
 
@@ -286,11 +286,15 @@ moats:
     hypothesis: In a market of vaporware agent tooling, reproducible benchmarks and
       explicit unknowns (known_org=false, side_effects=unknown) earn trust.
     capabilities: [published-benchmark-table, honest-unknown-semantics,
-      redaction-by-default, threat-model-doc]
+      redaction-by-default, threat-model-doc, incident-status-surface,
+      ingest-outage-notification-channel, incident-runbook-templates]
     implementation_status: shipped
     maturity: M3
     code_locations: [README.md, benchmarks/, docs/THREAT_MODEL.md,
-      src/agent_native_sdk/security.py, src/agent_native_sdk/eval_harness.py]
+      src/agent_native_sdk/security.py, src/agent_native_sdk/eval_harness.py,
+      control-plane/src/agent_native_control_plane/status.py,
+      control-plane/src/agent_native_control_plane/alerts.py,
+      control-plane/runbooks/]
     evaluation: run_redaction_eval — 13-surface secret-leakage scan on the
       real HTTP pipeline (records, dry-run preview, 422/428/409 error bodies,
       rollback preview/result, audit export JSONL, telemetry logs, metrics,
