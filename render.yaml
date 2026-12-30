@@ -1,6 +1,10 @@
-# Render Blueprint: hosted control plane (Docker web service + managed Postgres).
+# Render Blueprint: hosted control plane (Docker web service).
 # Deploy: https://dashboard.render.com/blueprint/new?repo=https://github.com/creova-gif/agent-native-sdk
-# The image bakes PLANE_PORT=8400, so PLANE_PORT is pinned to Render's 10000 here.
+#
+# Postgres is supplied externally (Render's free tier allows one DB per
+# workspace): set PLANE_DSN as a manual env var when applying the Blueprint —
+# or in the Dashboard afterwards. A free Neon project works well.
+# The image bakes PLANE_PORT=8400, so PLANE_PORT is pinned to Render's 10000.
 
 services:
   - type: web
@@ -15,9 +19,7 @@ services:
     healthCheckPath: /v1/health
     envVars:
       - key: PLANE_DSN
-        fromDatabase:
-          name: plane-db
-          property: connectionString
+        sync: false
       - key: PLANE_PORT
         value: "10000"
       - key: PLANE_BOOTSTRAP_TOKEN
@@ -27,11 +29,3 @@ services:
       # Optional: set PLANE_SMTP_HOST/PORT/USER/PASSWORD/FROM in the Dashboard
       # to enable mailto: alert delivery; absent PLANE_SMTP_HOST the channel
       # stays disabled.
-
-databases:
-  - name: plane-db
-    databaseName: plane
-    user: plane
-    plan: free
-    postgresMajorVersion: "16"
-    ipAllowList: []
