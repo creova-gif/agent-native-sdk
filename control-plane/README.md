@@ -162,3 +162,11 @@ cluster. `POST /v1/actuate/clusters/{cluster_id}/invoke` runs an
 allowlisted action; `suspend`/`resume`/`DELETE` on
 `/v1/actuate/grants/{grant_id}` is the kill switch. Every invoke —
 allowed or denied — writes a full `operator_audit` row.
+
+## Incident runbooks (`runbooks/`)
+
+Spec §7.8 — self-host incidents are customer-managed; `runbooks/` ships
+pre-written templates: master incident record, ingest-outage runbook
+(>15 min customer notification), security-incident runbook (72h DPA
+disclosure), and customer-facing email templates. All referenced plane
+endpoints exist on this API surface.
