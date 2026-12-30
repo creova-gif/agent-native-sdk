@@ -1,6 +1,6 @@
 # AgentNativeSDK
 
-[![CI](https://github.com/justinmafie/agent-native-sdk/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![CI](https://github.com/creova-gif/agent-native-sdk/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version 0.3.0](https://img.shields.io/badge/Version-0.3.0-10B981.svg)](pyproject.toml)
 [![Coverage 93%](https://img.shields.io/badge/Coverage-93%25-10B981.svg)](.github/workflows/ci.yml)

@@ -14,7 +14,7 @@ Security patches are published for the `0.4.x` and `0.3.x` minor release series 
 
 Do not open public GitHub issues or pull requests for undisclosed security vulnerabilities.
 
-1. Submit a private report through [GitHub Security Advisories](https://github.com/justinmafie/agent-native-sdk/security/advisories/new).
+1. Submit a private report through [GitHub Security Advisories](https://github.com/creova-gif/agent-native-sdk/security/advisories/new).
 2. Include the affected version, endpoint or module (`sdk.py`, `security.py`, `jwt_auth.py`, `store.py`, `distributed_stores.py`, `diff.py`, `rpc.py`, `console.py`, `errors.py`, `typescript/src/index.ts`, or `typescript/src/jwt.ts`), minimal reproduction payload, and impact assessment.
 3. **Response SLAs:**
    - **Initial triage and acknowledgment:** within **48 hours**.

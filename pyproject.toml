@@ -28,11 +28,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/justinmafie/agent-native-sdk"
-Repository = "https://github.com/justinmafie/agent-native-sdk"
-Documentation = "https://github.com/justinmafie/agent-native-sdk/blob/main/docs/API_REFERENCE.md"
-Security = "https://github.com/justinmafie/agent-native-sdk/blob/main/SECURITY.md"
-Changelog = "https://github.com/justinmafie/agent-native-sdk/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/creova-gif/agent-native-sdk"
+Repository = "https://github.com/creova-gif/agent-native-sdk"
+Documentation = "https://github.com/creova-gif/agent-native-sdk/blob/main/docs/API_REFERENCE.md"
+Security = "https://github.com/creova-gif/agent-native-sdk/blob/main/SECURITY.md"
+Changelog = "https://github.com/creova-gif/agent-native-sdk/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 crypto = [
