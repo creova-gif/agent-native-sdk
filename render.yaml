@@ -1,0 +1,43 @@
+# Render Blueprint: hosted control plane (Docker web service + managed Postgres).
+# Deploy: https://dashboard.render.com/blueprint/new?repo=https://github.com/creova-gif/agent-native-sdk
+# The image bakes PLANE_PORT=8400, so PLANE_PORT is pinned to Render's 10000 here.
+
+services:
+  - type: web
+    name: agent-native-plane
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    autoDeploy: true
+    dockerfilePath: ./control-plane/Dockerfile
+    dockerContext: .
+    healthCheckPath: /v1/health
+    envVars:
+      - key: PLANE_DSN
+        fromDatabase:
+          name: plane-db
+          property: connectionString
+      - key: PLANE_PORT
+        value: "10000"
+      - key: PLANE_BOOTSTRAP_TOKEN
+        generateValue: true
+      - key: PLANE_PULL_MASTER_KEY
+        generateValue: true
+      # Optional: fill in the Dashboard to enable mailto: alert delivery.
+      - key: PLANE_SMTP_HOST
+        sync: false
+      - key: PLANE_SMTP_FROM
+        sync: false
+      - key: PLANE_SMTP_USER
+        sync: false
+      - key: PLANE_SMTP_PASSWORD
+        sync: false
+
+databases:
+  - name: plane-db
+    databaseName: plane
+    user: plane
+    plan: free
+    postgresMajorVersion: "16"
+    ipAllowList: []
