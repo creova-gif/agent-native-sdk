@@ -23,8 +23,10 @@ console). Tracks Gate A–E evidence; keep current as slices land.
   YAML tokens synced to shipped CSS incl. `--faint`/`--err-deep`).
 - DESIGN.md sprawl: `impeccable design-compact` offered but requires consent.
 - Gate B residual judgment items (unslop): audit-table detail column renders
-  raw stored JSON — honest data, acceptable for ops console; mobile card-mode
-  `td::before` labels not yet browser-verified at 375px width.
+  raw stored JSON — honest data, acceptable for ops console; long mono tokens
+  wrap mid-string in mobile card mode (acceptable). Mobile 375px pass done:
+  card-mode `td::before` labels verified, nav scrolls horizontally, detect
+  0 findings.
 - §7.8 partial: status page, notification emails, runbook templates unshipped.
 - Rate limits are single-process (ADR-026); multi-replica deploy needs store.
 - Bootstrap is single-use by design; reseed flow must reset state.
@@ -35,8 +37,8 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 1. ~~Deep audit baseline~~ done: scans clean, CI/deploy verified.
 2. Incumbent design-system capture (`impeccable document`) → DESIGN.md
    colors/type/components.
-3. ~~Gate B audit~~ done: detect 0 findings; unslop pass applied
-   (ADR-028). Mobile 375px capture still open.
+3. ~~Gate B audit~~ done: detect 0 findings at 1440px + 375px; unslop
+   pass applied (ADR-028).
 4. Gate E: marketing/landing surface (comp-first per buildPath),
    onboarding doc, demo workflow.
 5. Gate D: deployment validation + post-deploy smoke checklist.

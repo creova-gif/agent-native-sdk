@@ -2,20 +2,22 @@ import { chromium } from 'playwright';
 import fs from 'fs';
 
 const BASE = process.env.PLANE_BASE || 'http://127.0.0.1:8400';
+const VP = (process.env.VIEWPORT || '1440x900').split('x').map(Number);
+const TAG = process.env.VIEWPORT ? `${VP[0]}-` : '';
 const SHOTS = '/tmp/plane_dev/shots';
 const DOM = '/tmp/plane_dev/dom';
 const errors = [];
 
 const browser = await chromium.launch();
-const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const ctx = await browser.newContext({ viewport: { width: VP[0], height: VP[1] } });
 const page = await ctx.newPage();
 page.on('console', m => { if (m.type() === 'error') errors.push(`[console] ${m.text()}`); });
 page.on('pageerror', e => errors.push(`[pageerror] ${e.message}`));
 
 async function snap(name) {
   await page.waitForTimeout(600);
-  fs.writeFileSync(`${DOM}/${name}.html`, await page.content());
-  await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: false });
+  fs.writeFileSync(`${DOM}/${TAG}${name}.html`, await page.content());
+  await page.screenshot({ path: `${SHOTS}/${TAG}${name}.png`, fullPage: false });
   console.log('snap', name);
 }
 
@@ -29,6 +31,7 @@ await emailInput.fill('owner@dev.local');
 const secretInput = page.locator('input[type="password"]').first();
 await secretInput.fill(secret);
 await page.locator('button[type="submit"], button:has-text("Sign in"), button:has-text("Log in"), button:has-text("Continue")').first().click();
+await page.waitForLoadState('networkidle').catch(() => {});
 await page.waitForTimeout(1500);
 await snap('01-fleet');
 
