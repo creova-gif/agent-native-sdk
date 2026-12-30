@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy — AgentNativeSDK</title>
+<meta name="description" content="Privacy practices for the AgentNativeSDK site and self-hosted software.">
+<link rel="stylesheet" href="site.css">
+<style>.doc{max-width:720px;padding:64px 40px 96px}.doc h1{font-size:30px;margin-bottom:8px}.doc .upd{font:12px var(--mono);color:var(--faint);margin-bottom:36px}.doc h2{font-size:17px;margin:32px 0 8px}.doc p,.doc li{color:var(--muted);font-size:14px;line-height:1.7}.doc ul{padding-left:20px}</style>
+</head>
+<body>
+<header class="mast"><div class="wrap"><span class="mark" aria-hidden="true"></span><div class="brand"><a href="index.html" style="color:var(--ink)">agent-native-sdk</a><small>control plane</small></div><nav class="nav" aria-label="Primary"><a href="index.html">Home</a></nav></div></header>
+<main><div class="wrap doc">
+<h1>Privacy</h1>
+<div class="upd">effective 2026-12-30 · covers this site and the self-hosted software</div>
+
+<h2>This site</h2>
+<p>This page runs no analytics, sets no cookies, and loads no third-party trackers. The only external requests are font files fetched from Google Fonts' stylesheet; self-hosting the fonts removes even that. No account exists on this site, so there is nothing to collect.</p>
+
+<h2>The SDK</h2>
+<p>The MIT SDK is a library that runs inside your own application. It emits no telemetry and phones nowhere. Everything it stores — idempotency records, dry-run approvals, egress buffer — lives in a SQLite or Postgres database you operate. Data portability is a design requirement: your records are queryable and exportable from your own store at any time.</p>
+
+<h2>The control plane</h2>
+<p>The control plane is self-hostable by design. When you run it, you hold all data: ingested governance events (metadata only, never request/response bodies), operator audit rows, org keys, and billing aggregates. Retention is bounded by spec: governance metadata sweeps at 13 months, operator audit at 24 months, both configurable via environment variables.</p>
+
+<h2>Hosted tier (planned)</h2>
+<p>When the hosted tier launches, this document will be updated with its data-processing terms before any customer traffic is accepted. Nothing on this page should be read as a commitment about a service that does not yet exist.</p>
+
+<h2>What the plane does not ingest</h2>
+<ul>
+<li>Request and response bodies of your application traffic — only governance metadata (event kind, state, reversibility class, org/cluster identifiers, timestamps).</li>
+<li>Agent prompts or completions — those stay inside your app.</li>
+<li>Personal data your actions touch — redaction of sensitive fields is applied before records are exposed to inspection surfaces.</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Questions: open an issue on the <a href="https://github.com/creova-gif/agent-native-sdk/issues">repository</a>. Security disclosures follow <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+</div></main>
+<footer><div class="fbase"><div class="wrap"><span>agent-native-sdk · MIT</span><span><a href="index.html">home</a> · <a href="terms.html">terms</a></span></div></div></footer>
+</body></html>
