@@ -330,7 +330,7 @@ curl -sS http://localhost:8000/mcp/transactions/tx_99/preview-rollback \
 
 ## Control Plane
 
-`control-plane/` is the self-host companion service the egress outbox feeds: ingestion API for the `agent-sdk-egress/1` wire contract, org ingestion keys, operator sessions & RBAC (ADR-013), pull-topology federation, control-actuate grants over the SDK `/mcp` reversibility surface, and a zero-build operator console at `GET /console` (ADR-014). Run it with `python -m agent_native_control_plane` or the shipped image / `docker compose` — see [control-plane/README.md](control-plane/README.md).
+`control-plane/` is the self-host companion service the egress outbox feeds: ingestion API for the `agent-sdk-egress/1` wire contract, org ingestion keys, operator sessions & RBAC (ADR-013), pull-topology federation, control-actuate grants over the SDK `/mcp` reversibility surface, derived alert triage with `https:`/`mailto:` destinations (`PLANE_SMTP_*` enables the §7.8 customer-notification email channel), a public status surface at `GET /status` + `/v1/status`, and a zero-build operator console at `GET /console` (ADR-014). Run it with `python -m agent_native_control_plane` or the shipped image / `docker compose` — see [control-plane/README.md](control-plane/README.md).
 
 ## Reproducible Benchmark Results
 
