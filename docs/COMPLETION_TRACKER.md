@@ -11,8 +11,8 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 | A — Product functionality | Primary workflows, persistence, no critical mocks | Passing (local evidence) | Mock/demo scan clean (2025-12-29): no fake data, dead controls, or placeholder impls; all console CTAs wired + browser-verified; 138 plane + 278 SDK + 8 live-PG tests green; spec §5–§7 through ADR-027 |
 | B — UI/UX excellence | Console audit, Impeccable + Unslop passes, responsive, a11y | Detector-clean | `impeccable detect` 0 findings over 15 seeded views (2025-12-29); audit fixes in ADR-028: AA contrast floor (`--faint`→`#7C8B83`, `--err-deep`), sentence-case labels, copy punctuation, inset/square-off fixes; unslop visual review clean — remaining judgment calls noted below |
 | C — Engineering | Build/lint/typecheck/tests green, security | Passing (local evidence) | Secrets scan clean; CI runs ruff + mypy --strict + pytest (SDK, plane, TS) + benchmark check; THREAT_MODEL.md exists |
-| D — Operations | Config, logging, monitoring, deploy docs, backup | Deploy-validated | control-plane image builds clean (2025-12-30); compose stack (plane+PG) booted, health-gated, non-root uid 10001; full smoke run on deployed container — /v1/health on PostgresPlaneStore, bootstrap→login→rotate→authed reads→console all green; post-deploy smoke checklist added to OPERATIONS_RUNBOOK §5; still no live hosted deployment |
-| E — Commercial readiness | Marketing site, onboarding, docs, demo, feedback | Substantially landed | `site/` marketing homepage (Split Console, seed 20b7397130faffda) + privacy/terms; impeccable finish-review `ship` after fix round; detect 0 findings, first-viewport green at 1440px + 390px; docs/ONBOARDING.md + docs/DEMO.md shipped; pilot pricing band on site; §7.8 residual: status page, notification emails, runbook templates |
+| D — Operations | Config, logging, monitoring, deploy docs, backup | Deploy-validated | control-plane image builds clean (2025-12-30); compose stack (plane+PG) booted, health-gated, non-root uid 10001; full smoke run on deployed container — /v1/health on PostgresPlaneStore, bootstrap→login→rotate→authed reads→console all green; post-deploy smoke checklist added to OPERATIONS_RUNBOOK §5; §7.8 self-host surface shipped (/status + /v1/status, ingest_outage → mailto: via PLANE_SMTP_*, runbooks); still no live hosted deployment |
+| E — Commercial readiness | Marketing site, onboarding, docs, demo, feedback | Substantially landed | `site/` marketing homepage (Split Console, seed 20b7397130faffda) + privacy/terms; impeccable finish-review `ship` after fix round; detect 0 findings, first-viewport green at 1440px + 390px; live on GitHub Pages (creova-gif.github.io/agent-native-sdk); docs/ONBOARDING.md + docs/DEMO.md shipped; §7.8 self-host surface shipped (status page, ingest_outage mail channel, runbooks); residual: hosted pilot endpoint |
 
 ## Known findings (audit baseline — audited 2025-12-29)
 
@@ -27,7 +27,13 @@ console). Tracks Gate A–E evidence; keep current as slices land.
   wrap mid-string in mobile card mode (acceptable). Mobile 375px pass done:
   card-mode `td::before` labels verified, nav scrolls horizontally, detect
   0 findings.
-- §7.8 partial: status page, notification emails, runbook templates unshipped.
+- §7.8 shipped for self-host: `/status` + `/v1/status` (coarse public
+  rollup), `ingest_outage` alert at the 15-min notification threshold,
+  `mailto:` destinations via `PLANE_SMTP_*`, runbook templates in
+  `control-plane/runbooks/`. Residual: hosted deployment + status-page
+  hosting is still a platform decision; hosted-product org-contact
+  capture (orgs carry no contact email today — mailto destinations are
+  operator-configured).
 - Rate limits are single-process (ADR-026); multi-replica deploy needs store.
 - Bootstrap is single-use by design; reseed flow must reset state.
 - Marketing site shipped (site/index.html + privacy/terms); pilot request is a link band, not a hosted signup flow — no backend endpoint yet.
@@ -42,11 +48,12 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 4. ~~Gate E core~~ done: site/ shipped through impeccable code-led
    workflow (structure roll → Split Console locked → build → detect 0 →
    finish-review fix round → ship verdict); ONBOARDING.md + DEMO.md landed.
-   Residual: hosted pilot-request endpoint, status page, notification
-   emails, runbook templates (§7.8).
+   Site live on GitHub Pages (creova-gif.github.io/agent-native-sdk).
+   Residual: hosted pilot-request endpoint (GitHub-issues funnel today).
 5. ~~Gate D validation~~ done: image build + compose boot + container
-   smoke green; runbook §5 post-deploy checklist. Residual: live hosted
-   deployment + status page (§7.8).
+   smoke green; runbook §5 post-deploy checklist. §7.8 self-host half
+   shipped: status surface + ingest_outage email channel + runbooks.
+   Residual: live hosted plane deployment (platform decision).
 
 ## Verification gates (every slice)
 

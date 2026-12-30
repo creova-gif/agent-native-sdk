@@ -2,7 +2,10 @@
 
 ``PLANE_DSN`` selects the Postgres store (production); otherwise a local
 SQLite file (dev/self-host-lite). ``PLANE_BOOTSTRAP_TOKEN`` guards the
-key-admin endpoints. ``PLANE_QUARANTINE_SECONDS`` (default 300) bounds how
+key-admin endpoints. ``PLANE_SMTP_*`` (host/port/from/user/password/
+starttls) enables ``mailto:`` alert destinations — the §7.8
+customer-notification channel. ``PLANE_QUARANTINE_SECONDS`` (default
+300) bounds how
 long a PENDING event may sit before the read path reports it quarantined.
 A ``Content-Length`` cap (default 5MB) backs §7.6's payload cap — a
 ``--max-http-buffer``-style limit belongs to the deploy layer too.
@@ -22,7 +25,11 @@ from fastapi.responses import JSONResponse, Response
 
 from agent_native_control_plane.actuate import Actuator, create_actuate_router
 from agent_native_control_plane.admin import create_admin_router
-from agent_native_control_plane.alerts import Alerter, create_alerts_router
+from agent_native_control_plane.alerts import (
+    Alerter,
+    create_alerts_router,
+    smtp_from_env,
+)
 from agent_native_control_plane.auth import (
     InsufficientRole,
     OperatorAuthRequired,
@@ -46,6 +53,7 @@ from agent_native_control_plane.pull import (
     create_pull_router,
 )
 from agent_native_control_plane.read import create_read_router
+from agent_native_control_plane.status import create_status_router
 from agent_native_control_plane.store import PlaneStore
 
 DEFAULT_QUARANTINE_SECONDS = 300.0
@@ -146,7 +154,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     cfg = config_from_env()
     puller = PullPoller(plane_store)
     actuator = Actuator(plane_store)
-    alerter = Alerter(plane_store)
+    alerter = Alerter(plane_store, smtp=smtp_from_env())
     poll_task: asyncio.Task[None] | None = None
 
     @asynccontextmanager
@@ -221,6 +229,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.include_router(create_pull_router())
     app.include_router(create_actuate_router())
     app.include_router(create_alerts_router())
+    app.include_router(create_status_router())
     app.include_router(create_console_router())
     return app
 

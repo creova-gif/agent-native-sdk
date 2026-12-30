@@ -13,7 +13,10 @@ these templates so the operator's response is pre-written, not improvised.
   templates with the fields the plane can supply (`/v1/alerts`,
   `/v1/quarantine`, `/v1/audit`, `/v1/billing/reconciliation`).
 
-Plane endpoints referenced: `GET /v1/health`, `GET /v1/alerts`,
+Plane endpoints referenced: `GET /v1/health`, `GET /v1/status` +
+`GET /status` (operator status surface), `GET /v1/alerts`,
+`POST /v1/alerts/destinations` (`https:` webhook or `mailto:` email via
+`PLANE_SMTP_*`),
 `GET /v1/quarantine`, `GET /v1/clusters`, `GET /v1/orgs`, `GET /v1/audit`,
 `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{id}`,
 `POST /v1/auth/users/{id}/logout-all|disable`,

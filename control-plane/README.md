@@ -59,7 +59,11 @@ pull clusters; generate with `python -c "import secrets,base64;print(base64.urls
 ≤0 disables each sweep),
 `PLANE_LICENSE_PUBLIC_KEY` (urlsafe-b64 Ed25519 verify key — required
 to install license keys), `PLANE_STRIPE_WEBHOOK_SECRET` (`whsec_...` —
-required for the Stripe webhook ingress).
+required for the Stripe webhook ingress),
+`PLANE_SMTP_HOST`/`PLANE_SMTP_PORT` (default 587)/`PLANE_SMTP_FROM`/
+`PLANE_SMTP_USER`/`PLANE_SMTP_PASSWORD`/`PLANE_SMTP_STARTTLS` (default
+true) — the SMTP relay for `mailto:` alert destinations (§7.8
+notification path; absent host disables the channel).
 
 ## Operator sessions (ADR-013, spec §3 D36)
 
@@ -89,6 +93,16 @@ quarantined-event inspection, owner-only operator management, and an
 owner-only Billing view; auditors see read views only. The
 Approvals view (expiry-ordered TTL countdowns, amber under 120 s,
 pending/consumed/expired pills) sits under Govern after Fleet.
+
+## Status surface (§7.8)
+
+`GET /status` serves an operator-facing status page and `GET /v1/status`
+its JSON feed — unauthenticated and coarse by design: component states
+(store / ingest / pull federation) plus affected counts, no org or
+cluster identifiers. `ingest` reports `degraded` when any cluster has
+been quiet past the 15-minute `ingest_outage` threshold; the same
+derivation fires the `ingest_outage` alert condition that `mailto:`
+destinations deliver as customer notification email.
 
 ## Read path
 

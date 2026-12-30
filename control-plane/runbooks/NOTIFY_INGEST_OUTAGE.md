@@ -2,6 +2,14 @@
 
 > Email template. Send to each affected org's operator contact once the
 > outage exceeds 15 minutes (spec §7.8). Send a RESOLVED follow-up.
+>
+> **Automated path:** the plane fires the `ingest_outage` alert
+> condition at the same 15-minute threshold. With `PLANE_SMTP_*`
+> configured and a `mailto:` alert destination registered
+> (`POST /v1/alerts/destinations`), affected operators are emailed
+> automatically. `GET /status` shows the live component rollup. Use this
+> template for the human follow-up (status detail, ETAs, resolution
+> notes) the automated alert does not carry.
 
 Subject: [AgentNative] Ingest delayed for your traffic — INC-<id>
 

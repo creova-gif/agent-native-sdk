@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import smtplib
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_native_control_plane.alerts import validate_webhook_url
+from agent_native_control_plane.alerts import (
+    Alerter,
+    SmtpConfig,
+    smtp_from_env,
+    validate_webhook_url,
+)
 from conftest import BOOTSTRAP, auth, batch, event, mint_key
 
 ADMIN = {"X-Admin-Token": BOOTSTRAP}
@@ -106,6 +115,124 @@ def test_approval_ttl_alert(plane: Any) -> None:
     r = client.get("/v1/alerts")
     conds = {a["condition"] for a in r.json()["alerts"]}
     assert "approval_ttl" in conds
+
+
+def test_ingest_outage_alert(plane: Any) -> None:
+    """§7.8 — a cluster quiet >15min fires ``ingest_outage`` (the
+    customer-notification threshold); a quiet >1h still also fires
+    ``stale_cluster``."""
+    client, _ = plane
+    _owner_session(client)
+    secret = mint_key(client)
+    old = event("old-1")
+    old["occurred_at"] = (
+        datetime.now(UTC) - timedelta(minutes=20)
+    ).isoformat()
+    _seed(client, secret, [old])
+    alerts = client.get("/v1/alerts").json()["alerts"]
+    outage = [a for a in alerts if a["condition"] == "ingest_outage"]
+    assert len(outage) == 1
+    assert outage[0]["cluster_id"] == "prod-1"
+    assert outage[0]["deep_link"] == "cluster"
+    # 20min < 1h — no stale_cluster yet
+    assert not any(a["condition"] == "stale_cluster" for a in alerts)
+    # dedup: re-evaluating while open does not refire
+    n = len(alerts)
+    assert len(client.get("/v1/alerts").json()["alerts"]) == n
+
+
+def test_ingest_outage_not_fired_for_fresh_cluster(plane: Any) -> None:
+    client, _ = plane
+    _owner_session(client)
+    secret = mint_key(client)
+    fresh = event("f-1")
+    fresh["occurred_at"] = datetime.now(UTC).isoformat()
+    _seed(client, secret, [fresh])
+    conds = {a["condition"] for a in client.get("/v1/alerts").json()["alerts"]}
+    assert "ingest_outage" not in conds
+    assert "stale_cluster" not in conds
+
+
+def test_mailto_destination(plane: Any) -> None:
+    client, _ = plane
+    _owner_session(client)
+    r = client.post("/v1/alerts/destinations",
+                    json={"url": "mailto:ops@acme.dev"})
+    assert r.status_code == 200, r.text
+    assert r.json()["url"] == "mailto:ops@acme.dev"
+    r = client.post("/v1/alerts/destinations",
+                    json={"url": "mailto:not-an-email"})
+    assert r.status_code == 422
+    # bare smtp / http schemes still rejected
+    for url in ("smtp://relay:25", "http://example.com/hook"):
+        r = client.post("/v1/alerts/destinations", json={"url": url})
+        assert r.status_code == 422, url
+
+
+def test_smtp_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("PLANE_SMTP_HOST", "PLANE_SMTP_PORT", "PLANE_SMTP_FROM",
+                "PLANE_SMTP_USER", "PLANE_SMTP_PASSWORD",
+                "PLANE_SMTP_STARTTLS"):
+        monkeypatch.delenv(var, raising=False)
+    assert smtp_from_env() is None
+    monkeypatch.setenv("PLANE_SMTP_HOST", "relay.acme.dev")
+    monkeypatch.setenv("PLANE_SMTP_FROM", "plane@acme.dev")
+    cfg = smtp_from_env()
+    assert cfg is not None
+    assert cfg.port == 587 and cfg.starttls
+    # a malformed sender disables the channel rather than sending junk
+    monkeypatch.setenv("PLANE_SMTP_FROM", "not-an-address")
+    assert smtp_from_env() is None
+
+
+def _insert_alert(store: Any) -> None:
+    """Direct store insert — bypasses /v1/alerts, which auto-dispatches
+    the app's own Alerter on read (races a manual deliver)."""
+    now = datetime.now(UTC)
+    store.upsert_alert(
+        alert_id="al_test_mail", condition="ingest_outage",
+        dedup_key="ingest_outage:c1:", org_id=None, cluster_id="c1",
+        detail="no events for over 15 minutes", deep_link="cluster",
+        fired_at=now.isoformat(), now_ts=now.timestamp(),
+    )
+
+
+def test_mailto_delivery_sends_email(
+    plane: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open alert is delivered to a mailto: destination via SMTP."""
+    client, store = plane
+    _owner_session(client)
+    r = client.post("/v1/alerts/destinations",
+                    json={"url": "mailto:ops@acme.dev"})
+    assert r.status_code == 200, r.text
+    _insert_alert(store)
+    smtp = mock.MagicMock()
+    monkeypatch.setattr(smtplib, "SMTP", smtp)
+    cfg = SmtpConfig(host="relay.acme.dev", port=587,
+                     sender="plane@acme.dev", username="u",
+                     password="p", starttls=True)
+    asyncio.run(Alerter(store, smtp=cfg).deliver())
+    conn = smtp.return_value.__enter__.return_value
+    conn.starttls.assert_called_once()
+    conn.login.assert_called_once_with("u", "p")
+    msg = conn.send_message.call_args.args[0]
+    assert msg["To"] == "ops@acme.dev"
+    assert "ingest_outage" in msg["Subject"]
+    # alert marked delivered after the mailto pass
+    alerts = client.get("/v1/alerts").json()["alerts"]
+    assert all(a["delivered_at"] for a in alerts)
+
+
+def test_mailto_delivery_skipped_without_smtp(plane: Any) -> None:
+    """No PLANE_SMTP_* config → mailto dests skip delivery silently
+    (the channel is disabled, never faked)."""
+    client, store = plane
+    _owner_session(client)
+    client.post("/v1/alerts/destinations",
+                json={"url": "mailto:ops@acme.dev"})
+    _insert_alert(store)
+    asyncio.run(Alerter(store, smtp=None).deliver())
 
 
 def test_ack_flow(plane: Any) -> None:

@@ -1,10 +1,12 @@
-"""Alert triage + webhook delivery (spec §5.3 + §7.3).
+"""Alert triage + webhook/email delivery (spec §5.3 + §7.3 + §7.8).
 
 Alerts are *derived* — conditions are evaluated over plane data (gap
 markers, quarantine backlog, approval TTL, pull loss, stale clusters,
-billing failures) and land in ``alerts`` with a dedup key. Delivery to
-operator-configured webhook destinations is fire-and-forget with bounded
-retry; every alert carries the console surface it resolves to (§5.3).
+ingest outage, billing failures) and land in ``alerts`` with a dedup
+key. Delivery to operator-configured destinations is fire-and-forget
+with bounded retry; every alert carries the console surface it resolves
+to (§5.3). Destination schemes: ``https:`` webhooks, ``mailto:`` email
+via the ``PLANE_SMTP_*`` env config (§7.8 notification path).
 
 SSRF rules (§7.3): https-only; DNS resolve-check at registration AND at
 send time; RFC1918/loopback/link-local/multicast/unspecified blocked
@@ -16,10 +18,15 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+import smtplib
 import socket
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.message import EmailMessage
+from email.utils import parseaddr
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -44,13 +51,50 @@ DEEP_LINKS = {
     "approval_ttl": "approvals",
     "pull_loss": "cluster",
     "stale_cluster": "cluster",
+    "ingest_outage": "cluster",
     "billing_failure": "billing",
     "billing_reconciliation": "billing",
 }
 
 STALE_CLUSTER_SECONDS = 3600
+# §7.8 — an ingest gap past this fires ``ingest_outage``, the condition
+# the customer-notification path (mailto: destinations) keys on.
+INGEST_OUTAGE_SECONDS = 900
 APPROVAL_TTL_SECONDS = 120
 MAX_WEBHOOK_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class SmtpConfig:
+    """§7.8 notification channel — stdlib-only SMTP client config for
+    ``mailto:`` destinations. Absent ``PLANE_SMTP_HOST`` disables the
+    channel entirely (mailto deliveries are skipped, never faked)."""
+
+    host: str
+    port: int
+    sender: str
+    username: str
+    password: str
+    starttls: bool
+
+
+def smtp_from_env() -> SmtpConfig | None:
+    host = os.environ.get("PLANE_SMTP_HOST", "")
+    if not host:
+        return None
+    sender = os.environ.get("PLANE_SMTP_FROM", "")
+    if "@" not in parseaddr(sender)[1]:
+        return None
+    return SmtpConfig(
+        host=host,
+        port=int(os.environ.get("PLANE_SMTP_PORT") or "587"),
+        sender=sender,
+        username=os.environ.get("PLANE_SMTP_USER", ""),
+        password=os.environ.get("PLANE_SMTP_PASSWORD", ""),
+        starttls=os.environ.get(
+            "PLANE_SMTP_STARTTLS", "true"
+        ).lower() == "true",
+    )
 
 
 def _utcnow() -> str:
@@ -79,12 +123,18 @@ def _ip_blocked(ip: str) -> bool:
 
 
 def validate_webhook_url(url: str) -> str | None:
-    """§7.3 SSRF check at registration — returns an error string or None."""
-    from urllib.parse import urlparse
-
+    """§7.3 SSRF check at registration — returns an error string or None.
+    ``mailto:`` destinations skip network checks: delivery goes through
+    the configured SMTP relay, not a direct socket (§7.8)."""
     parsed = urlparse(url)
+    if parsed.scheme == "mailto":
+        _, addr = parseaddr(parsed.path)
+        if (parsed.params or parsed.query or parsed.fragment
+                or not addr or addr != parsed.path or "@" not in addr):
+            return "mailto: destination must be a bare email address"
+        return None
     if parsed.scheme != "https":
-        return "webhook destinations must be https:// (SSRF rule §7.3)"
+        return "destinations must be https:// or mailto: (SSRF rule §7.3)"
     host = parsed.hostname
     if not host:
         return "webhook destination has no hostname"
@@ -105,8 +155,6 @@ def validate_webhook_url(url: str) -> str | None:
 
 def _blocked_at_send(url: str) -> bool:
     """Re-resolve at send time (rebind defense — §7.3)."""
-    from urllib.parse import urlparse
-
     host = urlparse(url).hostname or ""
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
@@ -152,6 +200,10 @@ def _eval_clusters(store: PlaneStore, fired: list[AlertRow],
                 c.last_event_at.replace("Z", "+00:00")).timestamp()
         except ValueError:
             last = now_ts
+        if now_ts - last > INGEST_OUTAGE_SECONDS:
+            _fire(store, fired, "ingest_outage", None, c.cluster_id,
+                  "no events for over 15 minutes; the customer-"
+                  "notification threshold (§7.8)", now, now_ts)
         if now_ts - last > STALE_CLUSTER_SECONDS:
             _fire(store, fired, "stale_cluster", None, c.cluster_id,
                   "no events for over an hour; cluster may be offline",
@@ -219,6 +271,9 @@ def evaluate_alerts(store: PlaneStore, *, now_ts: float) -> list[AlertRow]:
     - ``gap_marker`` / ``quarantine_backlog`` per cluster (→ Egress view)
     - ``approval_ttl`` — a pending approval inside 120 s of expiry
     - ``pull_loss`` — pull cluster not ``active`` or carrying last_error
+    - ``ingest_outage`` — last event older than 15 minutes (§7.8
+      customer-notification threshold; ``stale_cluster`` still fires at
+      the one-hour mark for fleet triage)
     - ``stale_cluster`` — last event older than one hour
     - ``billing_failure`` — a billing webhook event_type containing
       ``failed`` in the last 24 h
@@ -243,9 +298,11 @@ class Alerter:
     Re-resolves DNS at send time (rebind defense)."""
 
     def __init__(self, store: PlaneStore, *,
-                 http: httpx.AsyncClient | None = None) -> None:
+                 http: httpx.AsyncClient | None = None,
+                 smtp: SmtpConfig | None = None) -> None:
         self._store = store
         self._http = http
+        self._smtp = smtp
 
     async def _client(self) -> httpx.AsyncClient:
         if self._http is None:
@@ -277,6 +334,9 @@ class Alerter:
                 "fired_at": alert.fired_at,
             }
             for dest in dests:
+                if dest.url.startswith("mailto:"):
+                    await self._send_email(dest.url[7:], body)
+                    continue
                 if _blocked_at_send(dest.url):
                     continue
                 for attempt in range(MAX_WEBHOOK_ATTEMPTS):
@@ -288,6 +348,39 @@ class Alerter:
                         pass
                     await asyncio.sleep(2 ** attempt)
             store.mark_alert_delivered(alert.alert_id)
+
+    async def _send_email(self, address: str, body: dict[str, Any]) -> None:
+        """§7.8 — mailto: delivery through the configured SMTP relay.
+        Skipped silently when unconfigured; failures do not block
+        webhook destinations (delivery is best-effort by contract)."""
+        cfg = self._smtp
+        if cfg is None:
+            return
+        msg = EmailMessage()
+        target = body["cluster_id"] or body["org_id"] or "plane"
+        msg["Subject"] = (
+            f"[agent-native plane] {body['condition']}: {target}")
+        msg["From"] = cfg.sender
+        msg["To"] = address
+        msg.set_content(
+            f"condition: {body['condition']}\n"
+            f"org_id: {body['org_id']}\ncluster_id: {body['cluster_id']}\n"
+            f"detail: {body['detail']}\nfired_at: {body['fired_at']}\n"
+            f"console surface: {body['deep_link']}\n"
+        )
+        await asyncio.to_thread(self._smtp_send, cfg, msg)
+
+    @staticmethod
+    def _smtp_send(cfg: SmtpConfig, msg: EmailMessage) -> None:
+        try:
+            with smtplib.SMTP(cfg.host, cfg.port, timeout=15) as s:
+                if cfg.starttls:
+                    s.starttls()
+                if cfg.username:
+                    s.login(cfg.username, cfg.password)
+                s.send_message(msg)
+        except (OSError, smtplib.SMTPException):
+            pass
 
 
 class DestinationBody(BaseModel):

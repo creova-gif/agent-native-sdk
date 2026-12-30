@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Incident & disclosure surface** (`control-plane`, spec §7.8):
+  `GET /status` operator-facing status page + `GET /v1/status` JSON feed
+  — unauthenticated, coarse component rollup (store / ingest / pull
+  federation, no org or cluster identifiers), derived live. New
+  `ingest_outage` alert condition fires at the spec's 15-minute
+  notification threshold; `mailto:` alert destinations deliver customer
+  notification email through `PLANE_SMTP_*` (host/port/from/user/
+  password/starttls — absent host disables the channel, never fakes).
+  Compose passes the `PLANE_SMTP_*` env through; runbook
+  `NOTIFY_INGEST_OUTAGE.md` now documents the automated path alongside
+  the manual template.
+
 ### Changed
 - **Console audit pass** (Gate B, ADR-028): `--faint` retokened to
   `#7C8B83` (WCAG AA 4.5:1 floor — was 3.5:1), new `--err-deep`
