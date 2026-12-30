@@ -24,15 +24,9 @@ services:
         generateValue: true
       - key: PLANE_PULL_MASTER_KEY
         generateValue: true
-      # Optional: fill in the Dashboard to enable mailto: alert delivery.
-      - key: PLANE_SMTP_HOST
-        sync: false
-      - key: PLANE_SMTP_FROM
-        sync: false
-      - key: PLANE_SMTP_USER
-        sync: false
-      - key: PLANE_SMTP_PASSWORD
-        sync: false
+      # Optional: set PLANE_SMTP_HOST/PORT/USER/PASSWORD/FROM in the Dashboard
+      # to enable mailto: alert delivery; absent PLANE_SMTP_HOST the channel
+      # stays disabled.
 
 databases:
   - name: plane-db
