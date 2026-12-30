@@ -20,6 +20,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   the manual template.
 
 ### Changed
+- **Hosted control plane deployment**: `render.yaml` Blueprint at the repo
+  root provisions the Docker web service (`control-plane/Dockerfile`,
+  repo-root context, `/v1/health` healthcheck) on Render; `PLANE_DSN` is a
+  manual env var pointing at external Postgres (Neon). `__main__` now
+  honors the PaaS `PORT` convention. Live at
+  `agent-native-plane.onrender.com` — bootstrap → login → rotate → authed
+  reads → console smoke verified on `PostgresPlaneStore`; `/status` linked
+  from the marketing-site footer.
 - **Console audit pass** (Gate B, ADR-028): `--faint` retokened to
   `#7C8B83` (WCAG AA 4.5:1 floor — was 3.5:1), new `--err-deep`
   `#A8383C` + `button.danger` variant replaces white-on-`--err` for

@@ -360,6 +360,29 @@ Ingest structured JSON logs (`agent_native_sdk`), probe `GET /mcp/health`, scrap
 
 The plane self-hosts as `python -m agent_native_control_plane` (port `8400`), the `control-plane/Dockerfile` image, or `control-plane/docker-compose.yml` (plane + Postgres, health-gated). `GET /v1/health` probes the store — `503 degraded` means the DB, not the process, is down.
 
+### Hosted deployment (Render + Neon)
+
+The reference hosted topology — committed as `render.yaml` at the repo root,
+applied by Blueprint (Render reads the repo, so push first):
+
+- **Web service** `agent-native-plane`: `runtime: docker`,
+  `dockerfilePath: control-plane/Dockerfile`, repo-root build context,
+  `healthCheckPath: /v1/health`. Free plan sleeps on idle — first request
+  after ~15 min idle takes a cold-start round trip.
+- **Postgres**: external. Render's free tier permits one Postgres per
+  workspace, so `PLANE_DSN` is a manual env var — a free Neon project
+  (0.5 GB, `aws-us-west-2`, `sslmode=require`) serves this deployment.
+- **Secrets**: `PLANE_BOOTSTRAP_TOKEN` + `PLANE_PULL_MASTER_KEY` via
+  `generateValue: true`; `PLANE_SMTP_*` absent → `mailto:` channel disabled
+  by default (set in Dashboard to enable).
+- **Port**: the image bakes `PLANE_PORT=8400`; the blueprint pins
+  `PLANE_PORT=10000` (Render's injected `PORT`), and `__main__` falls back
+  to `PORT` for other PaaS hosts.
+- **Caution**: `PUT /v1/services/{id}/env-vars` replaces the full set —
+  always PUT the complete list, not a diff.
+- Public surfaces: `/status` + `/v1/status` (unauthenticated coarse
+  rollup), `/console` (session-gated), `https://<service>.onrender.com`.
+
 ### First-run bootstrap
 
 1. Set `PLANE_BOOTSTRAP_TOKEN` (guards `POST /v1/auth/bootstrap` + the `X-Admin-Token` machine path) and `PLANE_DSN` (Postgres; default is local SQLite at `PLANE_SQLITE_PATH`).
