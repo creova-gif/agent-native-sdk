@@ -50,3 +50,4 @@ npm-debug.log*
 # Impeccable capture + question scratch state
 .impeccable/review/
 .impeccable/questions/
+.claude/skills/gstack/
