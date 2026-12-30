@@ -234,7 +234,7 @@ moats:
       backends only — PG/Redis manifest stores are a follow-up if demanded]
     next_milestone: EXP-A server surface complete including the
       approvals wire kind (approval.granted, additive on
-      agent-sdk-egress/1) — remaining items need external input:
+      agent-sdk-egress/1) — remaining items need external input —
       Stripe needs live provider credentials to exercise real
       webhook deliveries, OIDC needs an external IdP, Docker image
       build needs a running daemon to verify
