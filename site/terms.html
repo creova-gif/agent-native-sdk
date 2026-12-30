@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms — AgentNativeSDK</title>
+<meta name="description" content="Terms of use for the AgentNativeSDK site and software.">
+<link rel="stylesheet" href="site.css">
+<style>.doc{max-width:720px;padding:64px 40px 96px}.doc h1{font-size:30px;margin-bottom:8px}.doc .upd{font:12px var(--mono);color:var(--faint);margin-bottom:36px}.doc h2{font-size:17px;margin:32px 0 8px}.doc p,.doc li{color:var(--muted);font-size:14px;line-height:1.7}.doc ul{padding-left:20px}</style>
+</head>
+<body>
+<header class="mast"><div class="wrap"><span class="mark" aria-hidden="true"></span><div class="brand"><a href="index.html" style="color:var(--ink)">agent-native-sdk</a><small>control plane</small></div><nav class="nav" aria-label="Primary"><a href="index.html">Home</a></nav></div></header>
+<main><div class="wrap doc">
+<h1>Terms of use</h1>
+<div class="upd">effective 2026-12-30</div>
+
+<h2>Software license</h2>
+<p>AgentNativeSDK (the SDK, the control plane, and associated tooling in the repository) is distributed under the <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/LICENSE">MIT License</a>. That license is the operative grant; this page summarizes posture, it does not modify it.</p>
+
+<h2>This site</h2>
+<p>Content on this site is provided as-is to describe the software. Statements about performance are measurements produced by the in-repo benchmark harness on the version referenced; they are reproducible via <code>benchmarks/run_benchmarks.py --check</code> and are not a guarantee about your workload.</p>
+
+<h2>No warranty on claimed guarantees</h2>
+<p>Features described as contracts — dry-run previews, idempotent writes, compensating rollback, grants, approvals, audit, reconciliation — are documented behaviors of the shipped code, verified by its test suite. They are not a service-level commitment, and the MIT License's warranty disclaimer applies to all of it.</p>
+
+<h2>What we do not claim</h2>
+<ul>
+<li>Universal rollback: external side effects (emails, payments, third-party calls) are compensatable at best.</li>
+<li>Exactly-once external effects: lease fencing prevents duplicate recorded execution; a handler that dispatched externally before a crash may have applied it once.</li>
+<li>A hosted service: the control plane is self-hostable today; a hosted tier is planned, not operated.</li>
+</ul>
+
+<h2>Acceptable use</h2>
+<p>Standard open-source terms: do not misrepresent the software's origin, do not use it to violate law, and follow the license's notice requirements when redistributing.</p>
+
+<h2>Contact</h2>
+<p>Questions: open an issue on the <a href="https://github.com/justinmafie/agent-native-sdk/issues">repository</a>.</p>
+</div></main>
+<footer><div class="fbase"><div class="wrap"><span>agent-native-sdk · MIT</span><span><a href="index.html">home</a> · <a href="privacy.html">privacy</a></span></div></div></footer>
+</body></html>

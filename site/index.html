@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentNativeSDK — governed agent traffic for your product</title>
+<meta name="description" content="MIT SDK mounts dry-run previews, idempotent writes and compensating rollback onto FastAPI and TypeScript apps. The control plane governs grants, approvals, audit and billing across your agent traffic.">
+<meta property="og:title" content="AgentNativeSDK — governed agent traffic">
+<meta property="og:description" content="Dry-run previews, idempotency and LIFO rollback on your existing app; grants, approvals, audit and billing on the control plane.">
+<meta property="og:type" content="website">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="mast">
+  <div class="wrap">
+    <span class="mark" aria-hidden="true"></span>
+    <div class="brand">agent-native-sdk<small>control plane</small></div>
+    <nav class="nav" aria-label="Primary">
+      <a href="#wire">How it works</a>
+      <a href="#contracts">Contracts</a>
+      <a href="#proof">Proof</a>
+      <a href="#paths">Onboarding</a>
+      <a class="btn p" href="https://github.com/justinmafie/agent-native-sdk/issues/new?labels=pilot&amp;title=Pilot%20access%20request">Request pilot</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<!-- first viewport: split console -->
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <h1>Agent traffic you can <em>govern</em>, not just observe.</h1>
+      <p class="sub">One MIT SDK mounts the agent surface on your existing FastAPI or TypeScript app: dry-run previews, idempotent writes, compensating rollback. The control plane runs grants, approvals, audit and billing reconciliation over every action agents take.</p>
+      <div class="cta-row">
+        <a class="btn p" href="#paths">Read the quickstart</a>
+        <a class="btn s" href="https://github.com/justinmafie/agent-native-sdk">View on GitHub</a>
+      </div>
+      <span class="cmd">$ pip install agent-native-sdk</span>
+      <div class="proof-line"><span>sample run · in-repo harness · 10-task CRM suite</span><br><b>100%</b> task completion (raw REST: 70%)&nbsp;·&nbsp;<b>−62.4%</b> tokens&nbsp;·&nbsp;<b>100%</b> exact state restore on rollback</div>
+    </div>
+
+    <!-- operable product plate: cluster drill -->
+    <div class="plate" role="group" aria-label="Product preview: control plane cluster drill">
+      <div class="plate-top">
+        <span class="td"></span><span class="td"></span><span class="td"></span>
+        <span class="path">/console · cluster drill · sample data</span>
+        <span class="pulse"><i></i>sample feed</span>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Drill views">
+        <button class="tab" role="tab" id="t-records" aria-selected="true" aria-controls="p-records" data-pane="p-records">records</button>
+        <button class="tab" role="tab" id="t-grants" aria-selected="false" aria-controls="p-grants" data-pane="p-grants">grants</button>
+        <button class="tab" role="tab" id="t-audit" aria-selected="false" aria-controls="p-audit" data-pane="p-audit">audit</button>
+      </div>
+      <div class="plate-body">
+        <div class="p-head">
+          <span class="name">prod-live</span>
+          <span class="pill a">pull · healthy</span>
+        </div>
+        <div class="p-id">ci-prod-live · org acme · seeded sample</div>
+
+        <div class="pane" id="p-records" role="tabpanel" aria-labelledby="t-records">
+          <table class="tbl">
+            <tr><td>records</td><td>6</td><td>rev 2 · comp 3 · irrev 1</td></tr>
+            <tr><td>events (24h)</td><td>8</td><td class="g">COMMIT_CONFIRMED ×7</td></tr>
+            <tr><td>quarantined</td><td>2</td><td class="w2">schema gate · pending</td></tr>
+            <tr><td>reconciliation</td><td>0.0%</td><td class="g">within 0.5% threshold</td></tr>
+            <tr><td>last pull</td><td>2m ago</td><td>ok</td></tr>
+          </table>
+          <div class="badges">
+            <span class="pill">reversible</span><span class="pill">compensatable</span><span class="pill w">irreversible</span>
+          </div>
+          <div class="p-note">every action carries its reversibility class; irreversible verbs queue for approval</div>
+        </div>
+
+        <div class="pane" id="p-grants" role="tabpanel" aria-labelledby="t-grants" hidden>
+          <table class="tbl">
+            <tr><td>actuate.invoke</td><td>acme / prod-live</td><td class="g">active</td></tr>
+            <tr><td>actuate.cluster.restart</td><td>acme / prod-live</td><td class="w2">approval-gated</td></tr>
+            <tr><td>actuate.*</td><td>globex / legacy-live</td><td class="a2">no grant · deny</td></tr>
+          </table>
+          <div class="badges"><span class="pill a">pull-gated</span><span class="pill">scoped per org</span></div>
+          <div class="p-note">a cluster receives only what an explicit grant covers; denies land in the audit log</div>
+        </div>
+
+        <div class="pane" id="p-audit" role="tabpanel" aria-labelledby="t-audit" hidden>
+          <table class="tbl">
+            <tr><td>seq 16</td><td>actuate.invoke.cluster.diagnostic</td><td class="w2">denied · no grant</td></tr>
+            <tr><td>seq 15</td><td>actuate.invoke.cluster.health</td><td class="w2">denied · no grant</td></tr>
+            <tr><td>seq 14</td><td>ingest.batch · 3 events</td><td>accepted</td></tr>
+            <tr><td>seq 13</td><td>grant.issue · actuate.invoke</td><td class="g">issued</td></tr>
+          </table>
+          <div class="badges"><span class="pill">append-only</span><span class="pill a">24-month retention</span></div>
+          <div class="p-note">operator audit is a first-class record: every actuate, grant and admin write, plus the denies</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- wire -->
+<section class="band" id="wire">
+  <div class="wrap">
+    <h2>One wire from agent to <em>governed execution</em>.</h2>
+    <p class="lead">Every hop is an open contract. Reversibility is structural: each commit carries the compensating path back, so an agent that overshoots can be unwound without a human rebuilding state by hand.</p>
+    <div class="wire">
+      <div class="wnode"><div class="wh">agent</div><div class="wd">LLM or scripted client; reads /llms.txt, speaks JSON-RPC, branches on typed errors.</div></div>
+      <div class="wnode"><div class="wh">SDK middleware</div><div class="wp">/llms.txt · /mcp/tools.json · POST /mcp/rpc</div><div class="wd">Dry-run preview, idempotency dedupe, self-correcting error contract.</div></div>
+      <div class="wnode"><div class="wh">your app</div><div class="wp">@agent_action</div><div class="wd">Existing handlers, unchanged. Actions declare their compensation.</div></div>
+      <div class="wnode"><div class="wh">control plane</div><div class="wp">grants · approvals · audit · billing</div><div class="wd">Pull-gated actuate, append-only audit, per-org reconciliation.</div></div>
+    </div>
+    <div class="wret"><span class="rl">rollback · LIFO · compensating</span><span class="rt"></span></div>
+  </div>
+</section>
+
+<!-- contracts -->
+<section class="band" id="contracts">
+  <div class="wrap">
+    <h2>Guarantees, not adjectives.</h2>
+    <p class="lead">Each row is a wire contract in the shipped code. Every one is checkable: header names, status codes, and store behavior are in the repo and in the test suite.</p>
+    <div class="rows">
+      <div class="crow"><span class="n">01</span><span class="s">X-Dry-Run: true</span><span class="d">Every mutation previews its diff before it commits.<small>428 DRY_RUN_REQUIRED until the agent previews; snapshot + reversibility class in the response.</small></span></div>
+      <div class="crow"><span class="n">02</span><span class="s">Idempotency-Key</span><span class="d">Retried writes replay the stored response.<small>Same key + mutated payload returns 409 with a redacted diff; lease fencing prevents double execution.</small></span></div>
+      <div class="crow"><span class="n">03</span><span class="s">rollback · LIFO</span><span class="d">Compensating actions unwind a transaction in reverse order.<small>Coverage reported by class: reversible, compensatable, irreversible. Irreversible is flagged, never implied undoable.</small></span></div>
+      <div class="crow"><span class="n">04</span><span class="s">grants + approvals</span><span class="d">Actuate runs only what an operator granted.<small>Pull-gated per cluster; irreversible-class actions queue for human approval.</small></span></div>
+      <div class="crow"><span class="n">05</span><span class="s">billing reconciliation</span><span class="d">Ingested vs metered events, per org.<small>Gap markers and quarantined rows disclosed as under-counts past the 0.5% threshold.</small></span></div>
+      <div class="crow"><span class="n">06</span><span class="s">retention + rate limits</span><span class="d">Bounded windows and honest back-off.<small>13-month governance / 24-month audit sweeps; per-org ingest caps return 429 + Retry-After.</small></span></div>
+    </div>
+  </div>
+</section>
+
+<!-- proof -->
+<section class="band" id="proof">
+  <div class="wrap">
+    <h2>Measured, <em>reproducible</em>.</h2>
+    <p class="lead">The benchmark harness ships in the repo and runs deterministically against the demo CRM. These are the numbers it produced; run it yourself before believing them.</p>
+    <div class="bench">
+      <div class="bcell"><div class="v">70 → 100% <i>pass</i></div><div class="l">10-task agent completion vs raw REST baseline</div></div>
+      <div class="bcell"><div class="v">−62.4% <i>pass</i></div><div class="l">tokens consumed on the same tasks (10,376 → 3,900)</div></div>
+      <div class="bcell"><div class="v">−87.9% <i>pass</i></div><div class="l">agent retries to task completion</div></div>
+      <div class="bcell"><div class="v">100% <i>exact</i></div><div class="l">database state restored after rollback</div></div>
+    </div>
+    <p class="repro">reproduce: <code>python -m benchmarks.run_benchmarks --check</code> · protocol: <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/docs/PARTNER_EVAL.md">docs/PARTNER_EVAL.md</a></p>
+  </div>
+</section>
+
+<!-- audiences -->
+<section class="band" id="paths">
+  <div class="wrap">
+    <h2>Two doors in.</h2>
+    <p class="lead">Evaluators start at the SDK and never need the plane. Operators start at the plane and govern the traffic the SDK produces.</p>
+    <div class="aud">
+      <div class="acard">
+        <h3><span class="tag">evaluators</span>Mount the agent surface</h3>
+        <ol>
+          <li><b>Install</b> — <code>pip install agent-native-sdk</code> or <code>npm i @agent-native-sdk/typescript</code>. Zero added dependencies.</li>
+          <li><b>Annotate</b> — <code>@agent_action</code> on mutating handlers, plus <code>rollback_fn</code> where compensation exists.</li>
+          <li><b>Verify</b> — run the quickstart, then the benchmark harness against your own tasks.</li>
+          <li><b>Point an agent</b> — it reads <code>/llms.txt</code> and <code>/mcp/tools.json</code>; the error contract teaches it the rest.</li>
+        </ol>
+      </div>
+      <div class="acard">
+        <h3><span class="tag">operators</span>Run the control plane</h3>
+        <ul>
+          <li><b>Govern</b> — grants scope actuate per org and cluster; denies are audited, not silent.</li>
+          <li><b>Approve</b> — irreversible-class actions queue until an operator signs off.</li>
+          <li><b>Reconcile</b> — billing cross-checks ingested vs metered events and discloses under-counts.</li>
+          <li><b>Retain</b> — governance metadata and operator audit sweep on spec-mandated windows.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- pilot -->
+<section class="band pilot" id="pilot">
+  <div class="wrap">
+    <div class="pbox">
+      <div>
+        <h2>Pilot the control plane.</h2>
+        <p class="d">The SDK is MIT and self-host; it stays that way. The control plane is in pilot: self-hostable today (SQLite or Postgres), hosted tier in development. Design partners get the eval protocol, a seeded plane, and direct issue access. Intended pricing on the hosted tier tracks the spec's range below; pilot terms are set per engagement.</p>
+      </div>
+      <div class="tiers">
+        <div class="tier"><span>SDK · MIT</span><b>free, self-host</b></div>
+        <div class="tier"><span>Control plane · self-host</span><b>open, same repo</b></div>
+        <div class="tier"><span>Hosted tier (planned)</span><b>$149–499 / mo per org</b></div>
+        <div class="tier"><span>Pilot</span><b><a href="https://github.com/justinmafie/agent-native-sdk/issues/new?labels=pilot&amp;title=Pilot%20access%20request">request access</a></b></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="fbrand">
+      <span class="mark" aria-hidden="true" style="display:inline-block;vertical-align:middle"></span>
+      <span style="font-weight:600;margin-left:8px">agent-native-sdk</span>
+      <p>Open-core agent-native infrastructure: an MIT SDK for agent-safe endpoints and a control plane for the governance layer. No telemetry on this page; no cookies, no trackers.</p>
+    </div>
+    <div class="fcol"><div class="fh">PRODUCT</div>
+      <a href="https://github.com/justinmafie/agent-native-sdk">Repository</a>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/docs/ONBOARDING.md">Onboarding</a>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/docs/DEMO.md">Demo workflow</a>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/docs/PARTNER_EVAL.md">Partner evaluation</a>
+    </div>
+    <div class="fcol"><div class="fh">DOCS</div>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/docs/API_REFERENCE.md">API reference</a>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/docs/OPERATIONS_RUNBOOK.md">Operations runbook</a>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/docs/THREAT_MODEL.md">Threat model</a>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/CHANGELOG.md">Changelog</a>
+    </div>
+    <div class="fcol"><div class="fh">LEGAL</div>
+      <a href="https://github.com/justinmafie/agent-native-sdk/blob/main/LICENSE">MIT license</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="terms.html">Terms</a>
+      <a href="https://github.com/justinmafie/agent-native-sdk/security/advisories/new">Security advisories</a>
+    </div>
+  </div>
+  <div class="fbase"><div class="wrap"><span>agent-native-sdk · MIT SDK + self-hostable control plane</span><span>built in the open</span></div></div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>

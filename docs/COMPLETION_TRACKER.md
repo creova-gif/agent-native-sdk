@@ -12,7 +12,7 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 | B — UI/UX excellence | Console audit, Impeccable + Unslop passes, responsive, a11y | Detector-clean | `impeccable detect` 0 findings over 15 seeded views (2025-12-29); audit fixes in ADR-028: AA contrast floor (`--faint`→`#7C8B83`, `--err-deep`), sentence-case labels, copy punctuation, inset/square-off fixes; unslop visual review clean — remaining judgment calls noted below |
 | C — Engineering | Build/lint/typecheck/tests green, security | Passing (local evidence) | Secrets scan clean; CI runs ruff + mypy --strict + pytest (SDK, plane, TS) + benchmark check; THREAT_MODEL.md exists |
 | D — Operations | Config, logging, monitoring, deploy docs, backup | Partial | Dockerfile (non-root) + control-plane compose + OPERATIONS_RUNBOOK.md (probes, Prometheus, rollout); no live deployment yet |
-| E — Commercial readiness | Marketing site, onboarding, docs, demo, feedback | Not started | No marketing site; no public pricing page; no demo env doc |
+| E — Commercial readiness | Marketing site, onboarding, docs, demo, feedback | Substantially landed | `site/` marketing homepage (Split Console, seed 20b7397130faffda) + privacy/terms; impeccable finish-review `ship` after fix round; detect 0 findings, first-viewport green at 1440px + 390px; docs/ONBOARDING.md + docs/DEMO.md shipped; pilot pricing band on site; §7.8 residual: status page, notification emails, runbook templates |
 
 ## Known findings (audit baseline — audited 2025-12-29)
 
@@ -30,7 +30,7 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 - §7.8 partial: status page, notification emails, runbook templates unshipped.
 - Rate limits are single-process (ADR-026); multi-replica deploy needs store.
 - Bootstrap is single-use by design; reseed flow must reset state.
-- No marketing site, signup/onboarding funnel, or pilot workflow (Gate E gap).
+- Marketing site shipped (site/index.html + privacy/terms); pilot request is a link band, not a hosted signup flow — no backend endpoint yet.
 
 ## Backlog (prioritized)
 
@@ -39,8 +39,11 @@ console). Tracks Gate A–E evidence; keep current as slices land.
    colors/type/components.
 3. ~~Gate B audit~~ done: detect 0 findings at 1440px + 375px; unslop
    pass applied (ADR-028).
-4. Gate E: marketing/landing surface (comp-first per buildPath),
-   onboarding doc, demo workflow.
+4. ~~Gate E core~~ done: site/ shipped through impeccable code-led
+   workflow (structure roll → Split Console locked → build → detect 0 →
+   finish-review fix round → ship verdict); ONBOARDING.md + DEMO.md landed.
+   Residual: hosted pilot-request endpoint, status page, notification
+   emails, runbook templates (§7.8).
 5. Gate D: deployment validation + post-deploy smoke checklist.
 
 ## Verification gates (every slice)

@@ -46,3 +46,7 @@ npm-debug.log*
 
 # Impeccable local machine config
 .impeccable/config.local.json
+
+# Impeccable capture + question scratch state
+.impeccable/review/
+.impeccable/questions/

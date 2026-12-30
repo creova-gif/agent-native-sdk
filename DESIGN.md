@@ -20,6 +20,8 @@ colors:
   warn: "#E0A04B"
   info: "#7EA6F5"
   prev: "#C4B0F5"
+  accent-on: "#06222B"
+  shadow: "rgba(0,0,0,.5)"
 typography:
   body:
     fontFamily: '"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif'
@@ -44,6 +46,33 @@ typography:
     fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
     fontSize: "12px"
     lineHeight: 1.7
+  display-1:
+    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
+    fontSize: "44px"
+    fontWeight: 600
+    letterSpacing: "-0.025em"
+    lineHeight: 1.12
+  display-1-mobile:
+    fontSize: "34px"
+  display-2:
+    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
+    fontSize: "30px"
+    fontWeight: 600
+    letterSpacing: "-0.02em"
+  display-3:
+    fontSize: "17px"
+    fontWeight: 600
+  site-body:
+    fontSize: "15px"
+  lead:
+    fontSize: "16px"
+    fontWeight: 400
+  ui-small:
+    fontSize: "13px"
+  ui-mid:
+    fontSize: "13.5px"
+  mono-sm:
+    fontSize: "12.5px"
 rounded:
   sm: "6px"
   md: "10px"
