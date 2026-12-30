@@ -103,7 +103,7 @@ def _iter_export(
         "chain_sha256": hashlib.sha256(
             "".join(entry_hashes).encode("ascii")).hexdigest(),
         "algorithm": "sha256",
-        "integrity_note": "unsigned export per D11 — recompute verifies "
+        "integrity_note": "unsigned export per D11; recompute verifies "
                           "integrity, not authenticity",
         "exported_by": actor,
         "exported_at": datetime.now(UTC).isoformat(),
@@ -272,7 +272,7 @@ def create_read_router() -> APIRouter:
         if org is None:
             return typed_error(
                 400, "ORG_REQUIRED",
-                "Session-authed reads must pass ?org_id= — records are "
+                "Session-authed reads must pass ?org_id=; records are "
                 "org-scoped.",
                 retryable=False,
             )
@@ -337,7 +337,7 @@ def create_read_router() -> APIRouter:
         if to_seq - from_seq + 1 > EXPORT_MAX_RANGE:
             return typed_error(
                 400, "EXPORT_RANGE_INVALID",
-                f"export range exceeds {EXPORT_MAX_RANGE} records — "
+                f"export range exceeds {EXPORT_MAX_RANGE} records. "
                 "narrow from_seq/to_seq.",
                 retryable=False,
             )
@@ -434,7 +434,7 @@ def create_read_router() -> APIRouter:
         if org is None:
             return typed_error(
                 400, "ORG_REQUIRED",
-                "Session-authed reads must pass ?org_id= — quarantine is "
+                "Session-authed reads must pass ?org_id=; quarantine is "
                 "org-scoped.",
                 retryable=False,
             )
@@ -483,7 +483,7 @@ def create_read_router() -> APIRouter:
         if org is None:
             return typed_error(
                 400, "ORG_REQUIRED",
-                "Session-authed reads must pass ?org_id= — events are "
+                "Session-authed reads must pass ?org_id=; events are "
                 "org-scoped.",
                 retryable=False,
             )

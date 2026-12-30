@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Console audit pass** (Gate B, ADR-028): `--faint` retokened to
+  `#7C8B83` (WCAG AA 4.5:1 floor — was 3.5:1), new `--err-deep`
+  `#A8383C` + `button.danger` variant replaces white-on-`--err` for
+  destructive actions, `.sec` labels lifted to the 11px floor and
+  de-uppercased (sentence case, tracking retained), `.notice` squared,
+  fieldsets inset, and ` — ` clause separators replaced by
+  colons/periods in UI copy and rendered server-side detail strings.
+  `impeccable detect` reports 0 findings across the 15 captured
+  console views.
+
 ### Added
 - **Retention sweep** (`control-plane`, spec §7.2, ADR-027):
   `PLANE_RETENTION_DAYS` (default 395 ≈ 13mo) and

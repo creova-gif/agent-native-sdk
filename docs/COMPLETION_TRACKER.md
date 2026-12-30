@@ -9,7 +9,7 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 | Gate | Scope | Status | Evidence |
 |------|-------|--------|----------|
 | A — Product functionality | Primary workflows, persistence, no critical mocks | Passing (local evidence) | Mock/demo scan clean (2025-12-29): no fake data, dead controls, or placeholder impls; all console CTAs wired + browser-verified; 138 plane + 278 SDK + 8 live-PG tests green; spec §5–§7 through ADR-027 |
-| B — UI/UX excellence | Console audit, Impeccable + Unslop passes, responsive, a11y | Not started | §5.11 responsive + 44px targets shipped; full audit pending |
+| B — UI/UX excellence | Console audit, Impeccable + Unslop passes, responsive, a11y | Detector-clean | `impeccable detect` 0 findings over 15 seeded views (2025-12-29); audit fixes in ADR-028: AA contrast floor (`--faint`→`#7C8B83`, `--err-deep`), sentence-case labels, copy punctuation, inset/square-off fixes; unslop visual review clean — remaining judgment calls noted below |
 | C — Engineering | Build/lint/typecheck/tests green, security | Passing (local evidence) | Secrets scan clean; CI runs ruff + mypy --strict + pytest (SDK, plane, TS) + benchmark check; THREAT_MODEL.md exists |
 | D — Operations | Config, logging, monitoring, deploy docs, backup | Partial | Dockerfile (non-root) + control-plane compose + OPERATIONS_RUNBOOK.md (probes, Prometheus, rollout); no live deployment yet |
 | E — Commercial readiness | Marketing site, onboarding, docs, demo, feedback | Not started | No marketing site; no public pricing page; no demo env doc |
@@ -19,9 +19,12 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 - No mock/demo/placeholder production code found (scan clean).
 - No dead UI controls; all console CTAs have wired listeners.
 
-- DESIGN.md lacks colors/typography/components sections (impeccable doctor:
-  design-md-coverage) — `document` pass needed before Gate B work.
+- DESIGN.md canonical format merged (colors/typography/components sections,
+  YAML tokens synced to shipped CSS incl. `--faint`/`--err-deep`).
 - DESIGN.md sprawl: `impeccable design-compact` offered but requires consent.
+- Gate B residual judgment items (unslop): audit-table detail column renders
+  raw stored JSON — honest data, acceptable for ops console; mobile card-mode
+  `td::before` labels not yet browser-verified at 375px width.
 - §7.8 partial: status page, notification emails, runbook templates unshipped.
 - Rate limits are single-process (ADR-026); multi-replica deploy needs store.
 - Bootstrap is single-use by design; reseed flow must reset state.
@@ -32,8 +35,8 @@ console). Tracks Gate A–E evidence; keep current as slices land.
 1. ~~Deep audit baseline~~ done: scans clean, CI/deploy verified.
 2. Incumbent design-system capture (`impeccable document`) → DESIGN.md
    colors/type/components.
-3. Gate B audit: impeccable audit + unslop pass on every console view
-   (login, orgs, clusters, drill, actuate, billing, alerts, admin).
+3. ~~Gate B audit~~ done: detect 0 findings; unslop pass applied
+   (ADR-028). Mobile 375px capture still open.
 4. Gate E: marketing/landing surface (comp-first per buildPath),
    onboarding doc, demo workflow.
 5. Gate D: deployment validation + post-deploy smoke checklist.

@@ -62,7 +62,7 @@ def _master_key() -> bytes:
     raw = os.environ.get(_ENV_MASTER_KEY, "")
     if not raw:
         raise PullSecretsUnavailable(
-            f"{_ENV_MASTER_KEY} is not set — generate one with "
+            f"{_ENV_MASTER_KEY} is not set; generate one with "
             "`python -c \"import secrets, base64; "
             "print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())\"`"
         )

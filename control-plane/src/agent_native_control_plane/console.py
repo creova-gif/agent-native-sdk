@@ -2,20 +2,20 @@
 
 ``GET /console`` serves a single self-contained HTML page; all data comes
 from the session-authed JSON API (same-origin ``fetch`` carries the
-``ans_session`` cookie). No build step, no external assets — the CSP is
+``ans_session`` cookie). No build step, no external assets: the CSP is
 ``default-src 'none'`` + inline script/style, matching the SDK's
 governance-console posture.
 
 Views implemented (spec §4): Login (§4.1 incl. session-expired
 interstitial + lockout envelope), Fleet grid (§4.3) with the
-empty-fleet connect ceremony (§4.2 — topology note, copy-once key mint,
+empty-fleet connect ceremony (§4.2: topology note, copy-once key mint,
 config snippet, listening wait state with 60 s dead-air diagnostic +
 test-event affordance, first-event payoff deep-link),
 Cluster Detail (§4.5 health header + tabbed panes), Org Keys (§4.7 mint/list for
-owner/operator; hidden for auditor), Billing (§4.9/§4.10 — license
+owner/operator; hidden for auditor), Billing (§4.9/§4.10: license
 state + entitlement usage, install/uninstall, monthly usage, webhook
 history; owner-only), forced-rotation gate, and logout. Approvals
-(§4.4 — expiry-ordered TTL countdowns, amber under 120 s,
+(§4.4: expiry-ordered TTL countdowns, amber under 120 s,
 pending/consumed/expired pills) under Govern; Egress (§4.8 —
 buffer-state banner, gap-marker reconciliation, the raw event
 stream) under Observe.
@@ -47,14 +47,14 @@ _PAGE: Final[str] = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentNative Control Plane</title>
 <style>
-/* AgentNative design system (Paper file tokens) — dark console register.
+/* AgentNative design system (Paper file tokens): dark console register.
    IBM Plex declared first with graceful fallback: the strict CSP forbids
    external fonts, so installed-local families win when present. */
 :root {
   --bg:#0B100E; --surface:#141C18; --surface2:#1C2620; --border:#26332C;
-  --ink:#E8EDE9; --ink2:#B7C2BB; --muted:#8B9890; --faint:#5F6D65;
+  --ink:#E8EDE9; --ink2:#B7C2BB; --muted:#8B9890; --faint:#7C8B83;
   --acc:#3FB6D4; --acc-ink:#9ADCE9; --acc-deep:#0E7490;
-  --ok:#3FB97F; --err:#F26D6D; --warn:#E0A04B; --info:#7EA6F5; --prev:#C4B0F5;
+  --ok:#3FB97F; --err:#F26D6D; --err-deep:#A8383C; --warn:#E0A04B; --info:#7EA6F5; --prev:#C4B0F5;
   --r-sm:6px; --r-md:10px; --r-lg:16px;
   color-scheme: dark;
 }
@@ -73,8 +73,8 @@ body { margin:0; background:var(--bg); color:var(--ink);
 .brand b { font-size:13px; font-weight:600; letter-spacing:.01em; line-height:1.25; }
 .brand small { display:block; color:var(--muted); font-size:11px; font-weight:400;
   font-family:"IBM Plex Mono",ui-monospace,monospace; }
-.sec { font-size:10.5px; letter-spacing:.14em; color:var(--faint); margin:16px 8px 6px;
-  text-transform:uppercase; font-weight:600; }
+.sec { font-size:11px; letter-spacing:.05em; color:var(--faint); margin:16px 8px 6px;
+  font-weight:600; }
 .side nav { display:flex; flex-direction:column; gap:2px; margin-bottom:4px; }
 .side nav button { text-align:left; background:none; border:none; color:var(--ink2);
   font:inherit; font-size:13px; padding:7px 10px; border-radius:8px; cursor:pointer; }
@@ -108,7 +108,7 @@ h1 { font-size:26px; font-weight:600; letter-spacing:-.015em; margin:0 0 22px; }
 h2 { font-size:15px; font-weight:600; margin:26px 0 12px; }
 table { width:100%; border-collapse:collapse; font-size:13px; }
 th { text-align:left; color:var(--faint); font-weight:500; font-size:11px;
-  letter-spacing:.08em; text-transform:uppercase; padding:10px 16px 10px 0;
+  letter-spacing:.04em; padding:10px 16px 10px 0;
   border-bottom:1px solid var(--border); }
 td { padding:12px 16px 12px 0; border-bottom:1px solid var(--border);
   vertical-align:top; color:var(--ink2); word-break:break-word; }
@@ -120,7 +120,7 @@ td.mono { color:var(--acc-ink); }
 .card h2 { margin-top:0; }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
 .notice { border-left:2px solid var(--acc); padding:10px 14px; margin:14px 0;
-  background:rgba(63,182,212,.06); border-radius:0 var(--r-sm) var(--r-sm) 0; }
+  background:rgba(63,182,212,.06); }
 .warn { border-left-color:var(--warn); background:rgba(224,160,75,.07); }
 .secret-box { border:1px dashed var(--warn); border-radius:var(--r-sm);
   padding:12px 14px; margin:10px 0; background:rgba(224,160,75,.05);
@@ -131,7 +131,8 @@ input, select { background:var(--surface); border:1px solid var(--border);
 input[type=checkbox], input[type=radio] { width:auto; min-height:0; margin:0 8px 0 0; }
 input:focus, select:focus { outline:1px solid var(--acc); border-color:var(--acc); }
 label { display:block; font-size:12px; color:var(--muted); }
-fieldset { border:1px solid var(--border); border-radius:var(--r-sm); margin:0 0 12px; }
+fieldset { border:1px solid var(--border); border-radius:var(--r-sm); margin:0 0 12px;
+  padding:10px 12px 4px; }
 legend { font-size:12px; color:var(--muted); padding:0 6px; }
 button { font:inherit; font-size:13px; cursor:pointer; border-radius:var(--r-sm);
   border:1px solid var(--border); background:var(--surface); color:var(--ink2);
@@ -140,8 +141,11 @@ button:hover { color:var(--ink); border-color:#3A5548; }
 button.act { background:var(--acc-deep); border-color:transparent; color:#fff;
   font-weight:500; }
 button.act:hover { background:var(--acc); color:#062630; }
+button.danger { background:var(--err-deep); border-color:transparent; color:#fff;
+  font-weight:500; }
+button.danger:hover { background:var(--err); color:#2A0D0D; }
 button:disabled { opacity:.45; cursor:default; }
-/* §5.11 — visible keyboard focus on every interactive element (2.4.7). */
+/* §5.11: visible keyboard focus on every interactive element (2.4.7). */
 button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
   outline:2px solid var(--acc); outline-offset:2px; }
 td a { display:inline-flex; align-items:center; min-height:44px; }
@@ -169,10 +173,10 @@ pre { background:var(--surface); border:1px solid var(--border);
 [hidden] { display:none !important; }
 .sr-only { position:absolute; width:1px; height:1px; overflow:hidden;
   clip:rect(0 0 0 0); }
-/* §5.11/D35 — responsive: desktop-primary views degrade gracefully under
+/* §5.11/D35: responsive: desktop-primary views degrade gracefully under
    768px (sidebar collapses to a horizontal strip, cards stack, tables
    become labelled card lists); Approvals/Billing/Settings get the same
-   treatment — they are all single-column card + table layouts. */
+   treatment: they are all single-column card + table layouts. */
 @media (max-width: 767px) {
   #app { grid-template-columns:1fr; }
   .side { position:static; height:auto; border-right:0;
@@ -198,7 +202,7 @@ pre { background:var(--surface); border:1px solid var(--border);
   td { border:0; padding:8px 0; display:flex; justify-content:space-between;
     align-items:baseline; gap:14px; }
   td::before { content:attr(data-label); color:var(--faint); font-size:11px;
-    letter-spacing:.08em; text-transform:uppercase; flex:none; padding-top:2px; }
+    letter-spacing:.04em; flex:none; padding-top:2px; }
   td[data-label=""]::before { content:none; }
 }
 </style>
@@ -212,7 +216,7 @@ const PLANE_VERSION = "__PLANE_VERSION__";
 const app = document.getElementById("app");
 let me = null, nav = "fleet";
 
-/* §5.11 — every td gets its column header as data-label so the ≤768px
+/* §5.11: every td gets its column header as data-label so the ≤768px
    card-list collapse keeps field names. Runs on #app (stable root —
    shell() rebuilds <main> each render) on every mutation. */
 new MutationObserver(() => {
@@ -238,7 +242,7 @@ async function api(path, opts) {
 }
 function errText(res) {
   const b = res.body || {};
-  let t = (b.error_code || res.status) + " — " + (b.message || "request failed");
+  let t = (b.error_code || res.status) + ": " + (b.message || "request failed");
   if (b.retry_after_seconds) t += " (retry in " + b.retry_after_seconds + "s)";
   return t;
 }
@@ -265,7 +269,7 @@ function ago(iso) {
   if (secs < 86400) return Math.floor(secs / 3600) + "h ago";
   return Math.floor(secs / 86400) + "d ago";
 }
-/* §5.2 — reversibility coverage renders by class, never as a flat %.
+/* §5.2: reversibility coverage renders by class, never as a flat %.
    "unknown" counts committed records emitted before the payload field. */
 function covText(c) {
   const cov = c.reversibility_coverage || {};
@@ -275,11 +279,11 @@ function covText(c) {
   return `rev ${rev} · comp ${comp} · irrev ${irrev}` + (unk ? ` · unknown ${unk}` : "");
 }
 function revPill(v) {
-  if (!v) return '<span class="mut">&mdash;</span>';
+  if (!v) return '<span class="mut">&ndash;</span>';
   const cls = v === "reversible" ? "ok" : v === "compensatable" ? "warn" : "err";
   return `<span class="pill"><span class="dot ${cls}"></span>${esc(v)}</span>`;
 }
-/* §5.1/D30 — mutation affordances do a fresh-read at click time; when the
+/* §5.1/D30: mutation affordances do a fresh-read at click time; when the
    cluster is stale the first click demands a confirm round-trip instead of
    silently mutating on data that may have moved. */
 const _staleConfirms = {};
@@ -292,7 +296,7 @@ async function staleGate(clusterId, out) {
     delete _staleConfirms[clusterId]; return true;
   }
   _staleConfirms[clusterId] = Date.now();
-  out.innerHTML = `<p class="err">Stale data &mdash; last ingest ${
+  out.innerHTML = `<p class="err">Stale data: last ingest ${
     c.ingest_lag_seconds != null ? Math.round(c.ingest_lag_seconds) + "s ago" : "never seen"
   } exceeds the freshness budget (&sect;5.1). Mutating on a stale view requires a
   fresh-read confirm: click Invoke again within 30s to proceed anyway.</p>`;
@@ -352,10 +356,10 @@ function shell(inner) {
     if (!c) return;
     const ok = r.status === 200 && (r.body || {}).status !== "degraded";
     c.innerHTML = `<span class="dot ${ok ? "ok" : "warn"}" aria-hidden="true"></span>${ok ? "healthy" : "degraded"}`;
-    // §7.8 — in-app banner on degraded ingest/health.
+    // §7.8: in-app banner on degraded ingest/health.
     if (!ok && !wrap.querySelector("#degraded-banner")) {
       main.prepend(el(`<section class="notice warn" role="alert" id="degraded-banner">
-        <p><strong>Plane degraded</strong> — ingestion or storage is not
+        <p><strong>Plane degraded</strong>: ingestion or storage is not
         healthy. Records shown may be stale; mutating actions are
         unaffected but data freshness is not guaranteed.</p></section>`));
     }
@@ -381,7 +385,7 @@ function loginView(kind) {
     </form>
     <p id="li-err" class="err" role="alert"></p></main>`);
   const note = v.querySelector("#li-note");
-  if (kind === "expired") note.textContent = "Your session expired — sign in again to continue.";
+  if (kind === "expired") note.textContent = "Your session expired: sign in again to continue.";
   else if (kind === "required") note.textContent = "Sign in with your operator credential.";
   v.querySelector("#lf").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -399,8 +403,7 @@ function rotateView() {
   const v = el(`<main class="card centered" style="cursor:default">
     ${brandHead()}
     <h1 style="font-size:20px">Rotate credential</h1>
-    <p class="warn notice">This credential must be rotated before continuing —
-    an admin-held secret does not authorize work.</p>
+    <p class="warn notice">This credential must be rotated before continuing. An admin-held secret does not authorize work.</p>
     <form id="rf">
       <label>Current secret <input name="secret" type="password" required autocomplete="current-password"></label>
       <button class="act" type="submit">Rotate</button></form>
@@ -412,7 +415,7 @@ function rotateView() {
       body: JSON.stringify({ secret: fd.get("secret") }) });
     if (r.status === 200) {
       v.querySelector("#rt-out").innerHTML =
-        `<div class="secret-box"><p><strong>New secret — copy once, it cannot be retrieved again.</strong></p>
+        `<div class="secret-box"><p><strong>New secret: copy once, it cannot be retrieved again.</strong></p>
          <p class="mono">${esc(r.body.secret)}</p></div>
          <button class="act" id="rt-go">Continue</button>`;
       v.querySelector("#rt-go").addEventListener("click", () => location.reload());
@@ -438,7 +441,7 @@ async function fleetView() {
     if (me.role !== "auditor") return connectView();
     wrap.appendChild(el(`<section class="notice" aria-label="Empty fleet">
       <h2>No clusters yet</h2>
-      <p class='mut'>Auditors cannot mint keys — ask an owner/operator to run
+      <p class='mut'>Auditors cannot mint keys: ask an owner/operator to run
       the connect ceremony.</p></section>`));
   } else {
     const g = el(`<div class="grid" role="list"></div>`);
@@ -448,7 +451,7 @@ async function fleetView() {
         <h2>${statusPill("warn")} Ungrouped clusters</h2>
         <p class="mut">${defaults.length} clusters report
         <span class="mono">cluster_id="default"</span>. Rename each at its
-        SDK config — they are never silently merged (§5.4).</p></section>`));
+        SDK config: they are never silently merged (§5.4).</p></section>`));
     }
     for (const c of clusters) {
       g.appendChild(el(`<div class="card" role="listitem" tabindex="0"
@@ -483,7 +486,7 @@ function connectView() {
   const wrap = el("<div><h1>Connect a cluster</h1></div>");
   wrap.appendChild(el(`<p class="mut">The identity contract is asymmetric:
     <code>cluster_id</code> lives at the SDK (the wire identity); the plane
-    name is a display label. Push is the default — the SDK flushes its egress
+    name is a display label. Push is the default: the SDK flushes its egress
     outbox here; pull means this plane polls a reachable instance instead
     (run that under Pull topology).</p>`));
 
@@ -505,7 +508,7 @@ function connectView() {
     const out = mint.querySelector("#cc-out");
     if (r.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
     const secret = r.body.secret;
-    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once — this key
+    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once: this key
       cannot be retrieved again.</strong> It binds to
       <span class="mono">X-Org-Id: ${esc(org)}</span>; a key minted for
       <span class="mono">"default"</span> reports under the ungrouped org.</p>
@@ -517,25 +520,25 @@ function connectView() {
 }
 
 function ceremonyAfterMint(steps, org, secret) {
-  // 3 · config snippet — identity at the SDK (D25)
+  // 3 · config snippet: identity at the SDK (D25)
   steps.innerHTML = "";
   steps.appendChild(el(`<section class="card" style="cursor:default">
     <h2>2 · Configure the SDK</h2>
     <pre class="mono" style="white-space:pre-wrap">AgentNativeSDK(
     app_name="your-app",
     egress_db_path="./sdk_egress_queue.db",
-    cluster_id="prod-1",          # wire identity — pick a stable id
+    cluster_id="prod-1",          # wire identity: pick a stable id
 )
 # env
 AGENT_SDK_EGRESS_URL=${esc(location.origin)}
 AGENT_SDK_EGRESS_KEY=${esc(secret.slice(0, 12))}…  # the key above</pre>
-    <p class="mut">Poll the plane when ready — or leave this open and the
+    <p class="mut">Poll the plane when ready: or leave this open and the
     listener below catches the first batch.</p></section>`));
 
-  // 4 · listening wait state — elapsed timer + dead-air diagnostic
+  // 4 · listening wait state: elapsed timer + dead-air diagnostic
   const wait = el(`<section class="card" style="cursor:default">
     <h2>3 · Listening for the first event</h2>
-    <p id="cc-timer"><span class="dot warn"></span> waiting — 0s elapsed</p>
+    <p id="cc-timer"><span class="dot warn"></span> waiting: 0s elapsed</p>
     <div id="cc-dead"></div>
     <p><button class="act" id="cc-skip">Skip to fleet</button></p></section>`);
   steps.appendChild(wait);
@@ -544,9 +547,9 @@ AGENT_SDK_EGRESS_KEY=${esc(secret.slice(0, 12))}…  # the key above</pre>
   const dead = wait.querySelector("#cc-dead");
   let timerId = setInterval(async () => {
     const secs = Math.floor((Date.now() - t0) / 1000);
-    timer.innerHTML = `<span class="dot warn"></span> waiting — ${secs}s elapsed`;
+    timer.innerHTML = `<span class="dot warn"></span> waiting: ${secs}s elapsed`;
     if (secs >= 60 && !dead.innerHTML) {
-      dead.innerHTML = `<p class="mut">No events yet — check:</p>
+      dead.innerHTML = `<p class="mut">No events yet: check:</p>
         <ul class="mut"><li><code>egress_db_path</code> set on the SDK?</li>
         <li><code>AGENT_SDK_EGRESS_URL</code> points at this plane?</li>
         <li>the key scoped <code>ingest-write</code> for <code>${esc(org)}</code>?</li>
@@ -595,7 +598,7 @@ function payoff(steps, cluster, org) {
   steps.appendChild(el(`<section class="card" style="cursor:default" aria-live="polite">
     <h2>${statusPill("connected")} First batch received</h2>
     <p><b class="mono">${esc(cluster.cluster_id)}</b> reported
-      ${cluster.events_total} event(s) — the wire identity is
+      ${cluster.events_total} event(s): the wire identity is
       <code>cluster_id</code>; set a display name at the SDK, not here.</p>
     <p><button class="act" id="cc-drill">View first records</button></p>
     </section>`));
@@ -616,7 +619,7 @@ function mintPanel(orgId) {
       body: JSON.stringify({ org_id: new FormData(e.target).get("org_id") }) });
     const out = p.querySelector("#mk-out");
     if (r.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
-    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once — this key
+    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once: this key
       cannot be retrieved again.</strong> Scope it to
       <span class="mono">X-Org-Id: ${esc(r.body.org_id || "")}</span>.</p>
       <p class="mono">${esc(r.body.secret)}</p></div>`;
@@ -625,7 +628,7 @@ function mintPanel(orgId) {
 }
 
 /* ---------- Records drill ---------- */
-/* ---------- Cluster detail (§4.5) — Records pane pages per §4.6 ---------- */
+/* ---------- Cluster detail (§4.5): Records pane pages per §4.6 ---------- */
 let curCluster = null, curPull = null;
 async function drill(clusterId) {
   const main = shell(el("<div><p class='mut'>Loading&hellip;</p></div>"));
@@ -641,25 +644,25 @@ async function drill(clusterId) {
   const pull = pc.status === 200
     ? (pc.body.pull_clusters || []).find(c => c.cluster_id === clusterId) : null;
   curCluster = clusterId; curPull = pull;
-  // §7.4 — effective actuate scope shown in the health pane: the
+  // §7.4: effective actuate scope shown in the health pane: the
   // customer always sees exactly what the plane can invoke here.
   const grants = gr.status === 200 ? (gr.body.grants || []) : [];
   const activeActions = [...new Set(
     grants.filter(g => g.status === "active")
       .flatMap(g => g.allowed_actions || []))].sort();
   const scopeLine = pull === null
-    ? "actuate: not pull-registered — no control surface"
+    ? "actuate: not pull-registered: no control surface"
     : gr.status === 403
-      ? "actuate scope: owner-scope — sign in as owner to view"
+      ? "actuate scope: owner-scope: sign in as owner to view"
       : activeActions.length
         ? "actuate scope: " + activeActions.join(" · ")
-        : "actuate: OFF — no active grants (default posture, §7.4)";
+        : "actuate: OFF: no active grants (default posture, §7.4)";
   if (!row && !mine.length) {
     main.innerHTML = `<p class="mut">Cluster <span class="mono">${esc(clusterId)}</span> has no data yet.</p>`;
     return;
   }
 
-  // health header — topology badge, last-ingest age, buffer state, alerts (§4.5 first)
+  // health header: topology badge, last-ingest age, buffer state, alerts (§4.5 first)
   const degraded = pull && pull.status !== "active";
   const head = el(`<section class="card" style="cursor:default">
     <h1 style="margin:0"><span class="mono">${esc(clusterId)}</span>
@@ -671,13 +674,13 @@ async function drill(clusterId) {
       ${row ? row.pending_quarantined : 0} quarantined ·
       ${row ? row.gap_markers : 0} gap markers
       ${row ? " · " + esc(covText(row)) : ""}</p>
-    ${row && row.stale ? `<div class="notice" role="alert"><p><strong>Stale data</strong>
-      &mdash; ingest lag exceeds the freshness budget (&sect;5.1/D30). Mutation
+    ${row && row.stale ? `<div class="notice" role="alert"><p><strong>Stale data</strong>:
+      ingest lag exceeds the freshness budget (&sect;5.1/D30). Mutation
       affordances on this cluster will require a fresh-read confirm.</p></div>` : ""}
     ${pull ? `<p class="${degraded ? "err" : "mut"}" style="margin:.4rem 0 0">
       pull: ${esc(pull.status)} · since_seq ${pull.since_seq}
       ${pull.last_error ? " · " + esc(pull.last_error) : ""}
-      ${degraded ? ' — credential/rotate actions under Pull topology (owner)' : ""}
+      ${degraded ? ': credential/rotate actions under Pull topology (owner)' : ""}
       · <a class="mono" href="${esc(pull.endpoint_url)}/mcp/console" target="_blank"
         rel="noopener">embedded console ↗</a></p>` : ""}
     <p class="mut" style="margin:.4rem 0 0">${esc(scopeLine)}</p>
@@ -714,7 +717,7 @@ async function drill(clusterId) {
 
   main.innerHTML = "";
   main.appendChild(back); main.appendChild(head);
-  // §6.6 — pull-gated embedded-SDK diagnostics consumption: gateway health,
+  // §6.6: pull-gated embedded-SDK diagnostics consumption: gateway health,
   // tenant counters, and actions_by_reversibility rendered by class (§5.2)
   if (pull) {
     const diag = el(`<section class="card" style="cursor:default">
@@ -766,11 +769,11 @@ async function drill(clusterId) {
     const tbl = el(`<table><thead><tr><th>seq</th><th>org</th><th>kind</th><th>state</th>
       <th>class</th><th>idempotency_key</th><th></th></tr></thead><tbody></tbody></table>`);
     const status = el("<p class='mut'></p>");
-    // §4.6 third tier — JSONL export + checksum manifest (agent-sdk-audit-export/1)
+    // §4.6 third tier: JSONL export + checksum manifest (agent-sdk-audit-export/1)
     const exp = el(`<p><a class="act mono" href="/v1/records/export?org_id=${
       encodeURIComponent(org)}&cluster_id=${encodeURIComponent(clusterId)}"
       download>Export JSONL ↓</a>
-      <span class="mut"> — manifest-signed, verify via /v1/exports/{id}</span></p>`);
+      <span class="mut">: manifest-signed, verify via /v1/exports/{id}</span></p>`);
     pane.appendChild(tbl); pane.appendChild(status); pane.appendChild(exp); pane.appendChild(more);
     let since = 0;
     more.querySelector("#more").addEventListener("click", () => load());
@@ -782,7 +785,7 @@ async function drill(clusterId) {
       if (r.status !== 200) { status.innerHTML = `<span class="err">${esc(errText(r))}</span>`; return; }
       const tb = tbl.querySelector("tbody");
       for (const x of r.body.records) {
-        // §5.9 — deep link into the cluster's embedded console with record context
+        // §5.9: deep link into the cluster's embedded console with record context
         const deep = pull && x.idempotency_key
           ? `<a class="mono" href="${esc(pull.endpoint_url)}/mcp/console?record=${
               encodeURIComponent(x.idempotency_key)}" target="_blank"
@@ -817,18 +820,18 @@ async function drill(clusterId) {
     for (const a of rows) tb.appendChild(el(`<tr>
       <td>${esc(a.action_name)}</td><td class="mono">${esc(a.actor_sub || "")}</td>
       <td>${statusPill(a.state)}</td>
-      <td class="mono">${a.state === "pending" ? Math.round(a.ttl_remaining_seconds) + "s" : "—"}</td>
+      <td class="mono">${a.state === "pending" ? Math.round(a.ttl_remaining_seconds) + "s" : "–"}</td>
       <td class="mono">${esc((a.request_fingerprint || "").slice(0, 12))}…</td></tr>`));
     pane.appendChild(tbl);
   }
 
-  // §4.5 manifests pane — pull-gated: reads the cluster's embedded
+  // §4.5 manifests pane: pull-gated: reads the cluster's embedded
   // manifest registry through the actuate path (manifest.get/diff)
   async function manifestsPane() {
     pane.innerHTML = "";
     if (!pull) {
       pane.appendChild(el(`<p class="mut">Manifests live in the cluster's
-        embedded SDK — this cluster is push-only. Register pull topology +
+        embedded SDK: this cluster is push-only. Register pull topology +
         grant <span class="mono">manifest.get</span> to view them.</p>`));
       return;
     }
@@ -854,7 +857,7 @@ async function drill(clusterId) {
       out.innerHTML = "";
       out.appendChild(el(`<p>current: ${m.current
         ? `<span class="mono">${esc(m.current.version)}</span> ·
-          ${esc(m.current.state)} · by ${esc(m.current.actor || "—")}
+          ${esc(m.current.state)} · by ${esc(m.current.actor || "–")}
           ${m.current.published_at ? ` · ${ago(m.current.published_at)}` : ""}`
         : "<span class='mut'>none published</span>"}</p>`));
       if (!vers.length) {
@@ -867,8 +870,8 @@ async function drill(clusterId) {
       const tb = tbl.querySelector("tbody");
       for (const v of vers) tb.appendChild(el(`<tr>
         <td class="mono">${esc(v.version)}</td><td>${statusPill(v.state)}</td>
-        <td class="mono">${esc(v.actor || "—")}</td>
-        <td class="mut">${v.published_at ? ago(v.published_at) : "—"}</td></tr>`));
+        <td class="mono">${esc(v.actor || "–")}</td>
+        <td class="mut">${v.published_at ? ago(v.published_at) : "–"}</td></tr>`));
       out.appendChild(tbl);
       if (vers.length > 1) {
         const opts = vers.map(v => `<option value="${esc(v.version)}">${esc(v.version)}</option>`).join("");
@@ -902,7 +905,7 @@ async function drill(clusterId) {
     pane.innerHTML = "";
     const ev = r.body.events || [];
     const banner = el(`<p class="mut">${row && row.gap_markers ?
-      row.gap_markers + " gap marker(s) — delivery gaps are explicit, never interpolated. " : ""}
+      row.gap_markers + " gap marker(s): delivery gaps are explicit, never interpolated. " : ""}
       ${ev.length} event(s).</p>`);
     pane.appendChild(banner);
     if (!ev.length) return;
@@ -930,7 +933,7 @@ async function keysView() {
     <th>created</th><th>revoked</th></tr></thead><tbody>${
     r.body.keys.map(k => `<tr><td class="mono">${esc(k.key_id)}</td><td class="mono">${esc(k.org_id)}</td>
       <td>${esc((k.scopes || []).join(", "))}</td><td>${esc(k.created_at)}</td>
-      <td>${esc(k.revoked_at || "—")}</td></tr>`).join("")}</tbody></table>`));
+      <td>${esc(k.revoked_at || "–")}</td></tr>`).join("")}</tbody></table>`));
   if (me.role !== "auditor") wrap.appendChild(mintPanel(""));
   main.innerHTML = ""; main.appendChild(wrap);
 }
@@ -945,7 +948,7 @@ async function pullView() {
   const pcs = r.body.pull_clusters || [];
   if (!pcs.length) {
     wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters
-      registered. Pull mode is for clusters that can't reach the plane — register
+      registered. Pull mode is for clusters that can't reach the plane: register
       one via <span class="mono">POST /v1/pull/clusters</span> and the plane polls
       its egress feed.</p></section>`));
   } else {
@@ -958,7 +961,7 @@ async function pullView() {
         <td class="mono">${esc(p.org_id)}</td><td class="mono">${esc(p.endpoint_url)}</td>
         <td>${statusPill(p.status)}</td><td>${p.since_seq}</td>
         <td class="mut">${esc(p.last_polled_at || "never")}</td>
-        <td class="${p.last_error ? "err" : "mut"}">${esc(p.last_error || "—")}</td>
+        <td class="${p.last_error ? "err" : "mut"}">${esc(p.last_error || "–")}</td>
         <td></td></tr>`);
       const cell = row.querySelector("td:last-child");
       const b = el(`<button>${p.status === "paused" ? "Resume" : "Suspend"}</button>`);
@@ -993,7 +996,7 @@ async function auditView() {
       </tr></thead><tbody>${
       rows.map(a => `<tr><td>${a.seq}</td><td class="mut">${esc(a.occurred_at)}</td>
         <td class="mono">${esc(a.actor)}</td><td class="mono">${esc(a.action)}</td>
-        <td class="mono">${esc(a.target)}</td><td class="mono">${esc(a.org_id || "—")}</td>
+        <td class="mono">${esc(a.target)}</td><td class="mono">${esc(a.org_id || "–")}</td>
         <td class="mono mut">${esc(a.detail_json || "")}</td></tr>`).join("")
       }</tbody></table>`));
   }
@@ -1044,7 +1047,7 @@ async function teamView() {
   wrap.appendChild(tbl);
   const mint = el(`<section class="card" style="cursor:default" aria-label="Mint operator">
     <h2>Mint operator credential</h2>
-    <p class="mut">Copy-once — the invitee must rotate on first login.</p>
+    <p class="mut">Copy-once: the invitee must rotate on first login.</p>
     <label>Email <input id="tm-email" type="email" required></label>
     <label>Role <select id="tm-role"><option>operator</option><option>auditor</option><option>owner</option></select></label>
     <button id="tm-go">Mint</button><div id="tm-out"></div></section>`);
@@ -1056,7 +1059,7 @@ async function teamView() {
     const res = await api("/v1/auth/users", { method: "POST",
       body: JSON.stringify({ email, role }) });
     if (res.status !== 200) { out.innerHTML = `<p class="err">${esc(errText(res))}</p>`; return; }
-    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once — this secret cannot be retrieved again.</strong></p>
+    out.innerHTML = `<div class="secret-box"><p><strong>Copy-once: this secret cannot be retrieved again.</strong></p>
       <p class="mono">${esc(res.body.secret)}</p></div>`;
     tb.innerHTML = ""; teamView();
   });
@@ -1079,7 +1082,7 @@ async function actuateView(clusterId) {
     a => [a.action, !!a.read_only]));
   const wrap = el("<div><h1>Actuate grants</h1></div>");
   if (!clusters.length) {
-    wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters —
+    wrap.appendChild(el(`<section class="notice"><p class="mut">No pull clusters.
       actuate needs a reachable customer endpoint. Register one under
       <strong>Pull Topology</strong> first.</p></section>`));
     main.innerHTML = ""; main.appendChild(wrap); return;
@@ -1158,12 +1161,12 @@ async function actuateView(clusterId) {
       });
     }
 
-    // §7.4 rotate-on-leave — revoke every grant on the cluster
+    // §7.4 rotate-on-leave: revoke every grant on the cluster
     const rall = el(`<button>Revoke all grants (rotate-on-leave)</button>`);
     rall.addEventListener("click", async () => {
       if (rall.dataset.arm !== "1") {
         rall.dataset.arm = "1";
-        rall.textContent = "Confirm — revokes every grant on this cluster";
+        rall.textContent = "Confirm: revokes every grant on this cluster";
         return;
       }
       rall.disabled = true;
@@ -1230,7 +1233,7 @@ async function billingView() {
   const wrap = el("<div><h1>Billing</h1></div>");
   if (lic.status === 403) {
     wrap.appendChild(el(`<section class="notice"><p class="mut">Billing is
-      owner-scope — this role cannot see entitlement or usage data.</p></section>`));
+      owner-scope: this role cannot see entitlement or usage data.</p></section>`));
     main.innerHTML = ""; main.appendChild(wrap); return;
   }
   if (lic.status !== 200) {
@@ -1238,25 +1241,25 @@ async function billingView() {
   }
   const L = lic.body || {};
 
-  // §5.8 — dunning banner: grace countdown and/or suspension with the
+  // §5.8: dunning banner: grace countdown and/or suspension with the
   // 90-day retention date; ingest/export continue throughout.
   for (const d of (dun.status === 200 && Array.isArray(dun.body) ? dun.body : [])) {
     if (d.state === "grace") {
       wrap.appendChild(el(`<section class="notice warn" role="alert">
-        <p><strong>Payment failed</strong> — org <span class="mono">${esc(d.org_id)}</span>
+        <p><strong>Payment failed</strong>: org <span class="mono">${esc(d.org_id)}</span>
         has ${esc(Math.max(0, Math.ceil((new Date(d.grace_until) - Date.now()) / 86400000)))} days
         of grace remaining (until ${esc(d.grace_until)}). Control-actuate
         suspends when grace lapses; ingest and export continue.</p></section>`));
     } else if (d.state === "suspended") {
       wrap.appendChild(el(`<section class="notice warn" role="alert">
-        <p><strong>Dunning suspension</strong> — org <span class="mono">${esc(d.org_id)}</span>
+        <p><strong>Dunning suspension</strong>: org <span class="mono">${esc(d.org_id)}</span>
         is read-only (control-actuate suspended). Data is retained until
-        ${esc(d.retention_until || "deletion per retention policy")} —
+        ${esc(d.retention_until || "deletion per retention policy")};
         export remains available throughout.</p></section>`));
     }
   }
 
-  // §5.7 PERSUADE — track selection renders pre-paywall (no active
+  // §5.7 PERSUADE: track selection renders pre-paywall (no active
   // license): named objections inline, proof links, risk reversal.
   // All prices come from billing config via /v1/billing/tracks.
   if (L.state !== "active" && trk.status === 200 && trk.body) {
@@ -1274,11 +1277,11 @@ async function billingView() {
       ${(T.flat_bands || []).length
         ? `<ul>${T.flat_bands.map(b => `<li><b>${cents(b)}</b>
             <span class="mut">${esc(b.name)}</span></li>`).join("")}</ul>`
-        : `<p class="mut">Priced per cluster band — contact for current
+        : `<p class="mut">Priced per cluster band: contact for current
             band pricing.</p>`}
-      <p class="mut"><b>Will this phone home?</b> No — the flat key
+      <p class="mut"><b>Will this phone home?</b> No. The flat key
         verifies offline (Ed25519), no telemetry is required.</p>
-      <p class="mut"><b>Can I self-host?</b> Yes — this track is designed
+      <p class="mut"><b>Can I self-host?</b> Yes. This track is designed
         for self-hosted deployments.</p>
       <p class="mut"><b>Risk reversal:</b> documented ${T.refund_window_days}-day
         refund window.</p></div>`);
@@ -1288,7 +1291,7 @@ async function billingView() {
       <ul>${(T.metered_tiers || []).map(t => `<li><b>${cents(t)}</b>
         <span class="mut">${esc(t.name)}</span></li>`).join("")}</ul>
       <p class="mut"><b>What if I outgrow it?</b> The metered upgrade
-        path keeps every record, grant, and key — no migration.</p>
+        path keeps every record, grant, and key: no migration.</p>
       <p class="mut"><b>Risk reversal:</b> ${T.trial_days}-day metered
         trial before first invoice.</p></div>`);
     grid.appendChild(flat); grid.appendChild(met);
@@ -1298,7 +1301,7 @@ async function billingView() {
     if (T.eval_report_url) proof.push(`<a href="${esc(T.eval_report_url)}"
       target="_blank" rel="noopener">EvalReportCard ↗</a>`);
     pick.appendChild(el(`<p class="mut">${proof.length ? "Proof: " +
-      proof.join(" · ") : "Proof: run benchmarks/run_benchmarks.py — " +
+      proof.join(" · ") : "Proof: run benchmarks/run_benchmarks.py: " +
       "the EvalReportCard ships in this repo."}</p>`));
     wrap.appendChild(pick);
   }
@@ -1306,7 +1309,7 @@ async function billingView() {
   const card = el(`<section class="card" style="cursor:default" aria-label="License">
     <h2>Flat license</h2></section>`);
   if (L.state === "none") {
-    card.appendChild(el(`<p class="mut">No license installed — self-host
+    card.appendChild(el(`<p class="mut">No license installed: self-host
       flat track (offline-signed, no phone-home).</p>`));
   } else {
     card.appendChild(el(`<p>${statusPill(L.state)} <span class="mono">${esc(L.license_id)}</span>
@@ -1316,7 +1319,7 @@ async function billingView() {
       <div class="card" style="cursor:default"><b>Clusters</b><p class="mut">${L.clusters_used} / ${L.clusters} used</p></div>
     </div>`));
     if (L.state === "grace") {
-      card.appendChild(el(`<div class="notice"><p><strong>Grace window</strong> —
+      card.appendChild(el(`<div class="notice"><p><strong>Grace window</strong>:
         the license expired less than 14 days ago. Install a renewal to
         stay entitled.</p></div>`));
     }
@@ -1334,7 +1337,7 @@ async function billingView() {
   const inst = el(`<section class="card" style="cursor:default" aria-label="Install license">
     <h2>Install license</h2>
     <p class="mut">Paste the <span class="mono">ans_lic_</span> key issued
-    for this deployment — verified offline against the configured
+    for this deployment: verified offline against the configured
     verifier key.</p>
     <label>License key <input id="bl-key" autocomplete="off" placeholder="ans_lic_…"></label>
     <button id="bl-go">Verify &amp; install</button><div id="bl-out"></div></section>`);
@@ -1353,7 +1356,7 @@ async function billingView() {
     <h2>Metered usage</h2></section>`);
   if (use.status === 200 && (use.body.rows || []).length) {
     const U = use.body;
-    useCard.appendChild(el(`<p class="mut">${esc(U.month)} — derived from
+    useCard.appendChild(el(`<p class="mut">${esc(U.month)}: derived from
       ingested events (deduped).</p>`));
     useCard.appendChild(el(`<table><thead><tr><th>org</th><th>events</th>
       <th>committed records</th></tr></thead><tbody>${
@@ -1365,13 +1368,13 @@ async function billingView() {
   }
   wrap.appendChild(useCard);
 
-  // §7.7 reconciliation — customer-visible under-count line items
+  // §7.7 reconciliation: customer-visible under-count line items
   if (recon.status === 200 && (recon.body.rows || []).length) {
     const R = recon.body;
     const card = el(`<section class="card" style="cursor:default"
       aria-label="Reconciliation">
       <h2>Reconciliation</h2>
-      <p class="mut">${esc(R.month)} — ingest-vs-expected cross-check.
+      <p class="mut">${esc(R.month)}: ingest-vs-expected cross-check.
       Under-counts are line items, never silently corrected (§4.8/DD-4a);
       flagged at &gt;${(R.threshold * 100).toFixed(1)}%.</p></section>`);
     card.appendChild(el(`<table><thead><tr><th>org</th><th>events</th>
@@ -1416,7 +1419,7 @@ async function quarantineView(orgId) {
     main.innerHTML = ""; main.appendChild(wrap); return;
   }
   wrap.appendChild(el(`<p class="mut">PENDING events older than the quarantine
-    window — held until their egress stream reaches a terminal state.</p>`));
+    window: held until their egress stream reaches a terminal state.</p>`));
   const sel = el(`<select aria-label="Org">${orgs.map(o =>
     `<option value="${esc(o)}">${esc(o)}</option>`).join("")}</select>`);
   wrap.appendChild(sel);
@@ -1437,7 +1440,7 @@ async function quarantineView(orgId) {
       rows.map(q => `<tr><td class="mono">${esc(q.event_uuid)}</td>
         <td class="mono">${esc(q.kind)}</td><td class="mono">${esc(q.cluster_id)}</td>
         <td class="mut">${esc(q.occurred_at)}</td>
-        <td class="mono">${esc(q.idempotency_key || "—")}</td>
+        <td class="mono">${esc(q.idempotency_key || "–")}</td>
         <td class="mono mut">${esc(JSON.stringify(q.payload || {}).slice(0, 120))}</td></tr>`).join("")
       }</tbody></table>`));
   }
@@ -1453,7 +1456,7 @@ async function approvalsView(state) {
     wrap.appendChild(el(`<p class="err" role="alert">${esc(errText(r))}</p>`));
     main.innerHTML = ""; main.appendChild(wrap); return;
   }
-  wrap.appendChild(el(`<p class="mut">Dry-run approval grants — expiry-ordered;
+  wrap.appendChild(el(`<p class="mut">Dry-run approval grants: expiry-ordered;
     amber under 120s remaining. A grant shows <b>consumed</b> when a committed
     record carries its request fingerprint.</p>`));
   const sel = el(`<select aria-label="State"><option value="">all states</option>
@@ -1463,7 +1466,7 @@ async function approvalsView(state) {
   wrap.appendChild(sel);
   const rows = r.body.approvals || [];
   if (!rows.length) {
-    wrap.appendChild(el(`<p class="mut">No approvals — this queue fills when
+    wrap.appendChild(el(`<p class="mut">No approvals: this queue fills when
       agents dry-run gated mutations. <a href="#" id="ap-rec">View records</a></p>`));
   } else {
     wrap.appendChild(el(`<table><thead><tr><th>status</th><th>action</th>
@@ -1479,7 +1482,7 @@ async function approvalsView(state) {
         <td class="mono mut" title="${esc(a.request_fingerprint)}">${esc(a.request_fingerprint.slice(0, 12))}…</td>
         <td${ttlCls ? ` class="${ttlCls}"` : ""}>${a.state === "expired" ? "expired" : ttl + "s"}</td>
         <td class="mut">${esc(a.granted_at)}</td>
-        <td class="mut">${esc(a.consumed_at || "—")}</td></tr>`;
+        <td class="mut">${esc(a.consumed_at || "–")}</td></tr>`;
       }).join("")}</tbody></table>`));
   }
   const rec = wrap.querySelector("#ap-rec");
@@ -1498,7 +1501,7 @@ async function egressView(orgId, clusterId, kind) {
     wrap.appendChild(el("<p class='mut'>No orgs yet.</p>"));
     main.innerHTML = ""; main.appendChild(wrap); return;
   }
-  wrap.appendChild(el(`<p class="mut">The wire as the plane provably saw it —
+  wrap.appendChild(el(`<p class="mut">The wire as the plane provably saw it:
     every kind and state, newest first. <code>gap.marker</code> rows mark
     dropped-capacity windows needing reconciliation.</p>`));
 
@@ -1530,25 +1533,25 @@ async function egressView(orgId, clusterId, kind) {
   if (r.status === 401) return gate(r);
   if (r.status !== 200) { body.innerHTML = `<p class="err">${esc(errText(r))}</p>`; main.innerHTML = ""; main.appendChild(wrap); return; }
 
-  // Buffer-state banner — derived from counters the plane honestly sees.
+  // Buffer-state banner: derived from counters the plane honestly sees.
   if (r.body.gap_markers > 0) {
     const b = el(`<section class="card"><p>${statusPill("saturated")}
-      <b>${r.body.gap_markers} gap marker(s)</b> — the SDK buffer dropped
+      <b>${r.body.gap_markers} gap marker(s)</b>: the SDK buffer dropped
       events in this window. Counts in this stream are under-counted;
       reconcile before treating them as billing truth.</p></section>`);
     body.appendChild(b);
   } else if (r.body.quarantined_pending > 0) {
     body.appendChild(el(`<section class="card"><p>${statusPill("held")}
       ${r.body.quarantined_pending} pending event(s) past the quarantine
-      bound — held until markers arrive.</p></section>`));
+      bound: held until markers arrive.</p></section>`));
   } else {
     body.appendChild(el(`<section class="card"><p>${statusPill("draining")}
-      Stream healthy — no gaps, nothing held.</p></section>`));
+      Stream healthy: no gaps, nothing held.</p></section>`));
   }
 
   const rows = r.body.events || [];
   if (!rows.length) {
-    body.appendChild(el("<p class='mut'>Buffer empty — all events flushed.</p>"));
+    body.appendChild(el("<p class='mut'>Buffer empty: all events flushed.</p>"));
   } else {
     body.appendChild(el(`<table><thead><tr><th>occurred</th><th>kind</th>
       <th>state</th><th>event</th><th>cluster</th><th>seq</th><th>payload</th>
@@ -1557,7 +1560,7 @@ async function egressView(orgId, clusterId, kind) {
         <td class="mono">${esc(e.kind)}</td><td>${statusPill(e.state)}</td>
         <td class="mono">${esc(e.event_uuid.slice(0, 8))}…</td>
         <td class="mono">${esc(e.cluster_id)}</td>
-        <td>${e.record_seq ?? "—"}</td>
+        <td>${e.record_seq ?? "–"}</td>
         <td class="mono mut">${esc(JSON.stringify(e.payload || {}).slice(0, 80))}</td>
       </tr>`).join("")}</tbody></table>`));
   }
@@ -1596,7 +1599,7 @@ async function alertsView() {
   const alerts = r.body.alerts || [];
   const wrap = el("<div><h1>Alerts</h1></div>");
   if (!alerts.length) {
-    wrap.appendChild(el(`<p class="mut">No alerts — conditions evaluated are
+    wrap.appendChild(el(`<p class="mut">No alerts: conditions evaluated are
       gap markers, quarantine backlog, approval TTL &lt;120s, pull loss,
       stale clusters, billing failures.</p>`));
   } else {
@@ -1606,8 +1609,8 @@ async function alertsView() {
     const tb = tbl.querySelector("tbody");
     for (const a of alerts) {
       const tr = el(`<tr><td>${statusPill(a.condition)}</td>
-        <td class="mono">${esc(a.cluster_id || "—")}</td>
-        <td class="mono">${esc(a.org_id || "—")}</td>
+        <td class="mono">${esc(a.cluster_id || "–")}</td>
+        <td class="mono">${esc(a.org_id || "–")}</td>
         <td>${esc(a.detail)}</td><td>${statusPill(a.state)}</td>
         <td class="mono">${esc(ago(a.fired_at))}</td><td></td></tr>`);
       const cell = tr.lastElementChild;
@@ -1643,19 +1646,19 @@ async function settingsView() {
   wrap.appendChild(el(`<section class="card" style="cursor:default">
     <h2>Operator</h2>
     <p>${esc(me.email)} · ${statusPill(me.role)}</p>
-    <p class="mut">Server-side session — idle 12h, absolute 7d. Role changes
+    <p class="mut">Server-side session: idle 12h, absolute 7d. Role changes
     revoke sessions.</p></section>`));
-  // data residency (§7.2) — honest display of the local store
+  // data residency (§7.2): honest display of the local store
   wrap.appendChild(el(`<section class="card" style="cursor:default">
     <h2>Data residency</h2>
-    <p class="mut">Self-hosted — governance metadata stays in this deployment's
+    <p class="mut">Self-hosted: governance metadata stays in this deployment's
     store (SQLite/Postgres per PLANE_DSN). Raw snapshots never leave the
     customer VPC (§7.4 redacted-minimal pull envelope).</p></section>`));
   // alert destinations (owner-only per §7.3)
   if (me.role === "owner") {
     const dsec = el(`<section class="card" style="cursor:default">
       <h2>Alert destinations</h2><div id="dest-list"></div>
-      <form id="dest-add"><label>Webhook URL (https only — §7.3 SSRF rules)
+      <form id="dest-add"><label>Webhook URL (https only: §7.3 SSRF rules)
         <input name="url" required placeholder="https://hooks.example.dev/x"></label>
       <button class="act" type="submit">Add destination</button>
       <p class="mut" id="dest-msg"></p></form></section>`);
@@ -1666,7 +1669,7 @@ async function settingsView() {
       const r = await api("/v1/alerts/destinations");
       if (r.status !== 200) { list.innerHTML = `<p class="err">${esc(errText(r))}</p>`; return; }
       const ds = r.body.destinations || [];
-      list.innerHTML = ds.length ? "" : `<p class="mut">No destinations —
+      list.innerHTML = ds.length ? "" : `<p class="mut">No destinations;
         alerts render here and on the Alerts view only.</p>`;
       for (const d of ds) {
         const row = el(`<p class="mono" style="font-size:.85rem">
@@ -1697,14 +1700,14 @@ async function settingsView() {
     // danger zone (§7.2)
     const dz = el(`<section class="card" style="cursor:default;border-color:var(--err)">
       <h2>Danger zone</h2>
-      <p class="mut">Delete an org's tenant data — ingest events, keys, pull
+      <p class="mut">Delete an org's tenant data: ingest events, keys, pull
       registrations + credentials, actuate grants, alerts. Audit-logged as
       <code>tenant.delete</code>. Irreversible.</p>
       <form id="dz-form"><label>Org id to delete
         <input name="org_id" required></label>
       <label>Type the org id to confirm
         <input name="confirm" required></label>
-      <button class="act" type="submit" style="background:var(--err)">Delete org data</button>
+      <button class="danger" type="submit">Delete org data</button>
       <p id="dz-msg"></p></form></section>`);
     wrap.appendChild(dz);
     dz.querySelector("#dz-form").addEventListener("submit", async (e) => {
@@ -1797,7 +1800,7 @@ function closeOverlays() {
   const m = document.querySelector(".kpal"); if (m) m.remove();
 }
 
-/* Cmd+Z — rollback preview (§5.10; preview always available to render,
+/* Cmd+Z: rollback preview (§5.10; preview always available to render,
    actuation pull-gated). §5.6: side-by-side JSON, field table fallback. */
 async function previewModal(ik) {
   if (!ik) return;
@@ -1817,7 +1820,7 @@ async function previewModal(ik) {
   document.body.appendChild(box);
   const body = box.querySelector("#pv-body");
   if (!cover) {
-    body.innerHTML = `<p class="mut">Preview unavailable — rollback previews are
+    body.innerHTML = `<p class="mut">Preview unavailable: rollback previews are
       pull-gated: this cluster is ${curPull ? "pull " + esc(curPull.status)
         : "push topology"} and has no active <code>rollback.preview</code>
       grant.</p>`;

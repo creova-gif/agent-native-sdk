@@ -10,12 +10,13 @@ colors:
   ink: "#E8EDE9"
   ink2: "#B7C2BB"
   muted: "#8B9890"
-  faint: "#5F6D65"
+  faint: "#7C8B83"
   accent: "#3FB6D4"
   accent-ink: "#9ADCE9"
   accent-deep: "#0E7490"
   ok: "#3FB97F"
   err: "#F26D6D"
+  err-deep: "#A8383C"
   warn: "#E0A04B"
   info: "#7EA6F5"
   prev: "#C4B0F5"
@@ -202,6 +203,15 @@ Frontmatter carries `button-primary`/`button-secondary` (44px targets),
 `.kpal` command-palette overlay, `.diff` two-column diff grid, `.pill`
 inline status. All interactive elements meet 44px minimum targets and
 show a 2px `accent` `:focus-visible` outline.
+
+Contrast floor is WCAG 2.1 AA 4.5:1 for text: `--faint` (`#7C8B83`,
+5.4:1 on `--bg`, 4.9:1 on `--surface`) is the dimmest allowed ink for
+real copy; destructive actions use `.danger` on `--err-deep` (`#A8383C`,
+white 6.5:1) rather than `--err` (`#F26D6D`, 2.9:1 — signal color only,
+never a text or button ground). Section/table labels are sentence case
+with open letter-spacing; never `text-transform:uppercase` (audit
+finding — uppercase tracking reads as generic AI chrome). Empty table
+cells use the en-dash `–` null glyph.
 
 ### Keyboard map (D34 — plane canonical)
 

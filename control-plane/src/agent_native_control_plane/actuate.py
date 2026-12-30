@@ -135,14 +135,14 @@ class Actuator:
             return ActuateInvokeResult(
                 ok=False, status_code=None,
                 error="actuate denied: target must not contain '..', '?', "
-                "or '#' — path injection is refused (manifest actions take "
+                "or '#': path injection is refused (manifest actions take "
                 "a single manifest-name segment)",
             )
         reg = self._store.get_pull_cluster(cluster_id)
         if reg is None:
             return ActuateInvokeResult(
                 ok=False, status_code=None,
-                error="cluster is not pull-registered — actuate requires a "
+                error="cluster is not pull-registered; actuate requires a "
                 "reachable customer endpoint",
             )
         # §5.8 — dunning suspension downgrades the org to read-only
@@ -152,7 +152,7 @@ class Actuator:
         if dun is not None and dun.state == "suspended":
             return ActuateInvokeResult(
                 ok=False, status_code=None,
-                error="control-actuate suspended — org is in dunning "
+                error="control-actuate suspended; org is in dunning "
                 "suspension (§5.8); ingest and export continue "
                 f"(retained until {dun.retention_until or 'deletion'}).",
             )
@@ -285,7 +285,7 @@ def _grant_impl(
     if reg is None:
         return typed_error(
             404, "PULL_CLUSTER_NOT_FOUND",
-            f"pull cluster '{cluster_id}' is not registered — actuate "
+            f"pull cluster '{cluster_id}' is not registered; actuate "
             "requires a reachable customer endpoint (pull topology).",
             retryable=False,
         )
@@ -349,7 +349,7 @@ def _rotate_impl(
             409, "ACTUATE_GRANT_NOT_ROTATABLE",
             f"grant '{grant_id}' is {old.status}"
             + (" (already rotating out)" if old.overlap_until else "")
-            + " — only a plain active grant rotates.",
+            + "; only a plain active grant rotates.",
             retryable=False,
         )
     try:

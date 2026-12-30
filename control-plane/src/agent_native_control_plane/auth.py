@@ -80,14 +80,14 @@ def operator_auth_error(_request: Request, exc: Exception) -> object:
     if isinstance(exc, RotationRequired):
         return typed_error(
             403, "PASSWORD_ROTATION_REQUIRED",
-            "Rotate the minted operator credential before continuing — "
+            "Rotate the minted operator credential before continuing. "
             "an admin-held secret must not authorize real work.",
             retryable=False,
         )
     if isinstance(exc, SessionExpired):
         return typed_error(
             401, "SESSION_EXPIRED",
-            "The session expired (idle 12h or absolute 7d) — log in again.",
+            "The session expired (idle 12h or absolute 7d); log in again.",
             retryable=True,
         )
     return typed_error(
@@ -309,7 +309,7 @@ def create_auth_router() -> APIRouter:
         if row is None:
             return typed_error(
                 409, "BOOTSTRAP_ALREADY_USED",
-                "Bootstrap already ran — owner-minted invites create "
+                "Bootstrap already ran; owner-minted invites create "
                 "additional operators.",
                 retryable=False,
             )
@@ -336,7 +336,7 @@ def create_auth_router() -> APIRouter:
             retry_after = int((_parse(row.locked_until) - now).total_seconds())
             return typed_error(
                 429, "AUTH_LOCKED",
-                "Too many failed attempts — retry after the lock window.",
+                "Too many failed attempts; retry after the lock window.",
                 retryable=True,
                 retry_after_seconds=retry_after,
             )

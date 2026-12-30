@@ -113,7 +113,7 @@ async def _ingest_impl(
             422, "BATCH_TOO_LARGE",
             f"batch carries {len(batch.events)} events; max {MAX_BATCH_EVENTS}.",
             retryable=True,
-            hint="The sidecar flushes at its configured batch_size — lower it.",
+            hint="The sidecar flushes at its configured batch_size; lower it.",
         )
     for e in batch.events:
         if e.org_id != key.org_id:

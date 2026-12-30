@@ -3659,7 +3659,7 @@ def _psycopg() -> Any:
 
     if importlib.util.find_spec("psycopg") is None:
         raise RuntimeError(
-            "PostgresPlaneStore requires psycopg — install "
+            "PostgresPlaneStore requires psycopg; install "
             "agent-native-control-plane[pg]"
         )
     import psycopg

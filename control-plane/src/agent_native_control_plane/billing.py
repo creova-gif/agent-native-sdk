@@ -289,7 +289,7 @@ def _install_impl(store: PlaneStore, body: _InstallLicenseBody, actor: str) -> o
     except LicenseVerificationUnavailable:
         return typed_error(
             503, "LICENSE_VERIFICATION_UNAVAILABLE",
-            f"{_ENV_LICENSE_PUBKEY} is not configured — install a "
+            f"{_ENV_LICENSE_PUBKEY} is not configured; install a "
             "verifier key before accepting licenses.",
             retryable=True,
         )
@@ -535,7 +535,7 @@ async def _stripe_webhook_impl(request: Request) -> object:
     if not secret:
         return typed_error(
             503, "WEBHOOK_NOT_CONFIGURED",
-            f"{_ENV_STRIPE_SECRET} is not configured — metered webhook "
+            f"{_ENV_STRIPE_SECRET} is not configured; metered webhook "
             "ingress is off on this deployment.",
             retryable=True,
         )

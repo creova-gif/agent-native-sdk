@@ -97,7 +97,7 @@ def validate_webhook_url(url: str) -> str | None:
         if _ip_blocked(str(info[4][0])):
             return (
                 f"hostname '{host}' resolves to a blocked address "
-                "(RFC1918/loopback/link-local/multicast) — set "
+                "(RFC1918/loopback/link-local/multicast); set "
                 "ALLOW_PRIVATE_WEBHOOKS=true for customer-VPC self-hosts"
             )
     return None
@@ -137,7 +137,7 @@ def _eval_clusters(store: PlaneStore, fired: list[AlertRow],
             org_id=None, quarantine_before=quarantine_before):
         if c.gap_markers:
             _fire(store, fired, "gap_marker", None, c.cluster_id,
-                  f"{c.gap_markers} gap marker(s) — delivery gaps are explicit",
+                  f"{c.gap_markers} gap marker(s); delivery gaps are explicit",
                   now, now_ts)
         if c.pending_quarantined:
             _fire(store, fired, "quarantine_backlog", None, c.cluster_id,
@@ -154,7 +154,7 @@ def _eval_clusters(store: PlaneStore, fired: list[AlertRow],
             last = now_ts
         if now_ts - last > STALE_CLUSTER_SECONDS:
             _fire(store, fired, "stale_cluster", None, c.cluster_id,
-                  "no events for over an hour — cluster may be offline",
+                  "no events for over an hour; cluster may be offline",
                   now, now_ts)
 
 
@@ -173,7 +173,7 @@ def _eval_pull(store: PlaneStore, fired: list[AlertRow],
         if p.status != "active" or p.last_error:
             _fire(store, fired, "pull_loss", p.org_id, p.cluster_id,
                   f"pull status {p.status}"
-                  + (f" — {p.last_error}" if p.last_error else ""),
+                  + (f": {p.last_error}" if p.last_error else ""),
                   now, now_ts)
 
 
@@ -207,7 +207,7 @@ def _eval_reconciliation(store: PlaneStore, fired: list[AlertRow],
         expected = r.events_total + r.gap_markers
         if expected and under > RECONCILIATION_THRESHOLD * expected:
             _fire(store, fired, "billing_reconciliation", r.org_id, None,
-                  f"{under} unaccounted event(s) in 24h — "
+                  f"{under} unaccounted event(s) in 24h: "
                   f"{under / expected:.1%} of expected volume "
                   "(threshold 0.5%)", now, now_ts)
 
