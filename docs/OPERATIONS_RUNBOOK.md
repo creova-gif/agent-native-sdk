@@ -366,6 +366,31 @@ The plane self-hosts as `python -m agent_native_control_plane` (port `8400`), th
 2. `POST /v1/auth/bootstrap` with `X-Admin-Token` — creates the first Owner and returns a copy-once `ans_op_` secret. **Single-use**: a second call fails once any operator exists.
 3. `POST /v1/auth/login` → `POST /v1/auth/rotate` — the bootstrap credential is `must_rotate`-gated; nothing else works until rotated. Mint further operators from the console **Team** view or `POST /v1/auth/users` (owner only).
 
+### Post-deploy smoke checklist
+
+Run after every deploy or upgrade. Each step is a one-line curl; the whole
+sequence takes under five minutes and was validated against
+`control-plane/docker-compose.yml` (plane + Postgres, image built from
+`control-plane/Dockerfile`, uid 10001).
+
+1. **Image + process** — container runs non-root and health-gates:
+   `docker exec <plane> id -u` → `10001`; `docker compose ps` → `healthy`.
+2. **Liveness + store** — `GET /v1/health` → `200 {"status":"ok","store":"PostgresPlaneStore"}`.
+   A `503` here means the DB, not the process (see Playbook on `degraded`).
+3. **Bootstrap (first deploy only)** — `POST /v1/auth/bootstrap` with
+   `X-Admin-Token: $PLANE_BOOTSTRAP_TOKEN` → `200` + copy-once `ans_op_`
+   secret. A `409 BOOTSTRAP_ALREADY_USED` on later deploys is correct.
+4. **Login + rotate** — `POST /v1/auth/login` (email + `secret`) → session
+   cookie; `POST /v1/auth/rotate` → new secret. Until rotation, all data
+   endpoints return `403 PASSWORD_ROTATION_REQUIRED` — expected, not a fault.
+5. **Authenticated reads** — with the session cookie: `GET /v1/orgs`,
+   `/v1/clusters`, `/v1/audit`, `/v1/alerts` → `200` (empty collections are
+   fine on a fresh deploy).
+6. **Console** — `GET /console` → `200` anonymous and session-scoped.
+7. **Expected denials** — the same reads without a cookie return `401`;
+   probes against clusters with no grant return `403`. Treat non-401/403
+   anomalies as findings.
+
 ### Operator incidents
 
 - **Locked out**: five failed logins lock the account 15 min (`AUTH_LOCKED`, `429`). There is no unlock endpoint — the lockout row expires; an owner can `POST /v1/auth/users/{id}/logout-all` to force re-login.
