@@ -16,9 +16,8 @@ related_targets: []
 
 ## Direction contract
 
-- **THESIS:** The product's own console vocabulary persuades, not marketing chrome. A split viewport — claim and measured proof on the left, the real cluster drill view as a working plate on the right — refuses the category's headline-over-cards default and its "AI-powered" adjective rhythm.
-- **OWN-WORLD:** Dark green-tinted ops ground (`#0B100E`/`#141C18`, hairline `#26332C`), IBM Plex Sans for prose, IBM Plex Mono for every datum, one cyan accent (`#3FB6D4`) spent on actions and flow edges only, status vocabulary in `ok`/`warn`/`err`, quiet bordered surfaces with small radii.
-- **STORY:** Visitor reads the claim, sees the product already working (a cluster drill plate with records, quarantine, grants, reconciliation — plausible seeded state, labeled real), checks the measured numbers, then takes the action matching their seat: quickstart for evaluators, pilot request for operators.
-- **FIRST VIEWPORT:** Masthead (mark + wordmark + nav + pilot CTA). Below: two-column split — left carries the claim, sub, dual CTAs, `pip install` command, and a mono proof line; right carries a framed drill plate (window chrome, cluster header, data rows, reversibility badges) with a signature interaction: the plate is operable — tabs swap between records / grants / audit views of the same cluster.
-- **FORM:** Chosen card "Split Console", position 3 of the dealt hand (grounded index 1); SEED REFERENCE seed:20b7397130faffda.
-- **FINISH:** "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance"
+- **SUPERSEDED:** The earlier "Split Console" direction (teal `#3FB6D4`, dark-green world) is replaced in full.
+- **CANON:** Paper `AgentNativeSDK — Brand Identity Kit` (`01M95ZN0SSZ4VXXVEXQK9930HZ`) is the design authority. This build implements the `M5-0` "Landing Page" artboard (1440×4200) verbatim in structure and styles, adapted responsively and for honest claims.
+- **WORLD:** Light register — white ground, `surface`/`border` cards, amber `#E8930C` action accent, preview-blue dry-run state; dark `bg-dark` islands for code panels, moat strip, and the CTA band. Plex Sans Condensed prose/headings, JetBrains Mono data/labels/eyebrows.
+- **HONESTY DELTAS FROM COMP:** `v0.3.0` → real `v0.4.0`; "93% coverage" → measured 85%/CI-gated stats; `pip install agent-native-sdk` is not on PyPI → install CTAs point at the real repo/git+https path.
+- **FORM:** Paper comp `M5-0`, locked by user directive ("implement the Paper design — both"). Sections: nav / hero+code panel / problem-fix-proof strip / capabilities header / feature grid ×2 / quickstart / moat strip / CTA band + footer.

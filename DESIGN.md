@@ -1,126 +1,230 @@
 ---
 name: AgentNativeSDK
-description: Control-plane governance console for agent-native SDKs — dark ops-console, green-tinted
+description: Brand Identity Kit (Paper `AgentNativeSDK — Brand Identity Kit`, file 01M95ZN0SSZ4VXXVEXQK9930HZ) — light marketing register + dark product register, amber/preview accent pair
 colors:
-  bg: "#0B100E"
-  surface: "#141C18"
-  surface2: "#1C2620"
-  border: "#26332C"
-  border-hover: "#3A5548"
-  ink: "#E8EDE9"
-  ink2: "#B7C2BB"
-  muted: "#8B9890"
-  faint: "#7C8B83"
-  accent: "#3FB6D4"
-  accent-ink: "#9ADCE9"
-  accent-deep: "#0E7490"
-  ok: "#3FB97F"
-  err: "#F26D6D"
-  err-deep: "#A8383C"
-  warn: "#E0A04B"
-  info: "#7EA6F5"
-  prev: "#C4B0F5"
-  accent-on: "#06222B"
-  shadow: "rgba(0,0,0,.5)"
+  # ---- light register (marketing, docs) ----
+  bg: "#FFFFFF"
+  surface: "#F5F6F7"
+  border: "#E2E5E9"
+  ink: "#12151A"
+  ink-secondary: "#4B525B"
+  ink-muted: "#6E7680"
+  ink-faint: "#A6ADB6"
+  # ---- dark register (product surfaces: console, code panels, CTA band) ----
+  bg-dark: "#0D0F12"
+  surface-dark: "#16191E"
+  surface-alt-dark: "#131B16"
+  surface-raised-dark: "#1C2620"
+  row-hover-dark: "#18211B"
+  border-dark: "#2A2F37"
+  border-row-dark: "#1C2620"
+  border-strong-dark: "#3A4A40"
+  ink-dark: "#E8EAED"
+  ink-secondary-dark: "#9AA3AD"
+  ink-muted-dark: "#9AA3AD"
+  # ---- accent: amber (brand action + committed state) ----
+  accent: "#E8930C"
+  accent-strong: "#B96F05"
+  accent-subtle: "#FBF1DE"
+  accent-subtle-hover: "#F5E3C2"
+  success-ink: "#166E3C"
+  error-ink: "#A93226"
+  accent-ink: "#8A5A00"
+  on-accent: "#FFFFFF"
+  accent-dark: "#F0A93B"
+  accent-ink-dark: "#F0A93B"
+  # ---- preview: blue (dry-run/preview state; never an action accent) ----
+  preview: "#2F6FED"
+  preview-strong: "#1E55C4"
+  preview-subtle: "#E5EDFB"
+  preview-ink: "#1E4FB8"
+  on-preview: "#FFFFFF"
+  preview-dark: "#6E9BFF"
+  preview-ink-dark: "#A5C2FA"
+  preview-pill-bg-dark: "#2A1F4D"
+  preview-pill-edge-dark: "#4C3A7E"
+  # ---- semantic ----
+  success: "#1E8E4F"
+  success-dark: "#4FBF82"
+  error: "#C0392B"
+  error-dark: "#E0655C"
+  warning: "#B96F05"
+  warning-dark: "#F0A93B"
+  info: "#2F6FED"
+  info-dark: "#6E9BFF"
+  # ---- brand mark (stacked gate glyph) ----
+  gate-open: "#E5EDFB"
+  gate-open-edge: "#2F6FED"
+  gate-closed: "#E8930C"
+  # ---- panel chrome literals from the kit ----
+  window-dot-dark: "#3A4A42"
 typography:
+  display:
+    fontFamily: '"IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif'
+    note: all headings, nav items, product names, UI prose (light + dark)
+  mono:
+    fontFamily: '"JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
+    fontSize: "12px"
+    lineHeight: 1.7
+    note: all data — ids, commands, diffs, labels, status, eyebrow labels
   body:
-    fontFamily: '"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif'
+    fontFamily: '"IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif'
     fontSize: "14px"
     fontWeight: 400
     lineHeight: 1.55
-  heading-1:
-    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
-    fontSize: "26px"
-    fontWeight: 600
-    letterSpacing: "-0.015em"
-  heading-2:
-    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
-    fontSize: "15px"
-    fontWeight: 600
-  section-label:
-    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
-    fontSize: "10.5px"
-    fontWeight: 600
-    letterSpacing: "0.14em"
-  mono:
-    fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
-    fontSize: "12px"
-    lineHeight: 1.7
-  display-1:
-    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
-    fontSize: "44px"
-    fontWeight: 600
+  hero:
+    fontFamily: '"IBM Plex Sans Condensed", sans-serif'
+    fontSize: "60px"
+    fontWeight: 700
     letterSpacing: "-0.025em"
-    lineHeight: 1.12
-  display-1-mobile:
-    fontSize: "34px"
+    lineHeight: 1.02
+  hero-mobile:
+    fontSize: "40px"
+  display-1:
+    fontSize: "44px"
+    fontWeight: 700
+    letterSpacing: "-0.025em"
+    lineHeight: 1.08
   display-2:
-    fontFamily: '"IBM Plex Sans", system-ui, sans-serif'
-    fontSize: "30px"
-    fontWeight: 600
+    fontSize: "40px"
+    fontWeight: 700
     letterSpacing: "-0.02em"
+    lineHeight: "48px"
   display-3:
+    fontSize: "36px"
+    fontWeight: 700
+    letterSpacing: "-0.02em"
+    lineHeight: 1.1
+  page-title:
+    fontSize: "22px"
+    fontWeight: 700
+    lineHeight: "28px"
+  card-title:
     fontSize: "17px"
     fontWeight: 600
-  site-body:
-    fontSize: "15px"
+    lineHeight: "22px"
   lead:
-    fontSize: "16px"
-    fontWeight: 400
+    fontSize: "17px"
+    lineHeight: 1.55
+  eyebrow:
+    fontFamily: '"JetBrains Mono", monospace'
+    fontSize: "12px"
+    letterSpacing: "0.14em"
+    textTransform: "uppercase"
+    color: "{colors.accent-ink} / {colors.accent-dark}"
+  section-label:
+    fontFamily: '"JetBrains Mono", monospace'
+    fontSize: "10px"
+    letterSpacing: "0.12em"
+    textTransform: "uppercase"
+    color: "{colors.ink-muted-dark}"
   ui-small:
     fontSize: "13px"
-  ui-mid:
-    fontSize: "13.5px"
   mono-sm:
+    fontSize: "11px"
+    lineHeight: "14px"
+  code-block:
     fontSize: "12.5px"
+    lineHeight: 1.9
+  text-11:
+    fontSize: "11px"
+  text-12:
+    fontSize: "12px"
+  text-12-5:
+    fontSize: "12.5px"
+  text-13:
+    fontSize: "13px"
+  text-14:
+    fontSize: "14px"
+  text-15:
+    fontSize: "15px"
+  text-16:
+    fontSize: "16px"
+  text-17:
+    fontSize: "17px"
+  text-20:
+    fontSize: "20px"
+  text-22:
+    fontSize: "22px"
+  display-mobile-xs:
+    fontSize: "26px"
+  display-mobile-sm:
+    fontSize: "28px"
+  display-mobile-md:
+    fontSize: "30px"
+  display-36:
+    fontSize: "36px"
+  display-40:
+    fontSize: "40px"
+  display-44:
+    fontSize: "44px"
+  display-60:
+    fontSize: "60px"
 rounded:
+  xs: "4px"
   sm: "6px"
+  sm8: "8px"
   md: "10px"
   lg: "16px"
+  xl: "18px"
+  card: "14px"
+  band: "20px"
   pill: "999px"
 spacing:
-  card-pad: "16px 18px"
-  main-pad: "28px 32px 72px"
-  gap-grid: "12px"
+  s1: "4px"
+  s2: "8px"
+  s3: "12px"
+  s4: "16px"
+  s6: "24px"
+  s8: "32px"
+  s12: "48px"
+  s16: "64px"
+  page-pad: "64px"
+  card-pad: "24px"
 components:
   button-primary:
-    backgroundColor: "{colors.accent-deep}"
-    textColor: "#FFFFFF"
-    rounded: "{rounded.sm}"
-    padding: "7px 14px"
-    height: "44px"
-  button-primary-hover:
     backgroundColor: "{colors.accent}"
-    textColor: "#062630"
-  button-secondary:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink2}"
-    rounded: "{rounded.sm}"
-    padding: "7px 14px"
-    height: "44px"
-  button-secondary-hover:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-  card:
-    backgroundColor: "{colors.surface}"
+    textColor: "{colors.on-accent}"
     rounded: "{rounded.md}"
-    padding: "16px 18px"
-  input:
+    typography: mono
+    padding: "14px 24px"
+  button-secondary:
+    backgroundColor: "{colors.accent-subtle}"
+    textColor: "{colors.accent-ink}"
+    rounded: "{rounded.md}"
+    typography: mono
+    padding: "14px 24px"
+  button-ghost-dark:
+    backgroundColor: "transparent"
+    textColor: "{colors.ink-secondary-dark}"
+    border: "1px solid {colors.border-strong-dark}"
+    rounded: "{rounded.md}"
+    typography: mono
+    padding: "12px 22px"
+  card-light:
     backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.sm}"
-    padding: "8px 10px"
-    height: "44px"
-  badge:
-    textColor: "{colors.muted}"
+    border: "1px solid {colors.border}"
+    rounded: "{rounded.card}"
+    padding: "24px"
+  card-dark:
+    backgroundColor: "{colors.surface-alt-dark}"
+    border: "1px solid {colors.border-dark}"
+    rounded: "12px"
+  panel-dark:
+    backgroundColor: "{colors.bg-dark}"
+    border: "1px solid {colors.border-dark}"
+    rounded: "{rounded.lg}"
+    note: code panels get radius 16-18px; window chrome row carries three window-dot-dark dots + mono caption
+  pill:
     rounded: "{rounded.pill}"
-    padding: "2px 10px"
     typography: mono
-  chip:
-    textColor: "{colors.ink2}"
+    fontSize: "11px"
+    fontWeight: 600
+  numbered-dot:
     rounded: "{rounded.pill}"
-    padding: "4px 12px"
+    size: "24px"
     typography: mono
+    note: step markers cycle accent → preview → accent → ink
 ---
 
 # DESIGN — AgentNativeSDK
@@ -194,106 +298,83 @@ IdempotencyStore protocol (store.py)
 5. **Both runtimes parity:** Python `src/agent_native_sdk` and TS
    `typescript/src` implement the same wire contract; contract tests pin it.
 
-## Design system (EXP-A plane — T11a.2)
+## Design system — Brand Identity Kit (Paper canonical)
 
-Canonical system for the control plane (`control-plane/`, D17/D21). The
-embedded `/mcp/console` keeps its own zero-build constraints (documented
-below) — divergence is intentional, not drift.
+Canonical source: Paper file `AgentNativeSDK — Brand Identity Kit`
+(`01M95ZN0SSZ4VXXVEXQK9930HZ`), token list above. Two registers: a **light
+register** for marketing/docs and a **dark register** for product surfaces
+(console, code panels, CTA bands). The green-tinted palette previously
+recorded here is superseded — do not reintroduce it.
 
-### Color tokens
+### Register rules
 
-Canonical values live in the YAML frontmatter above — extracted from the
-shipped console stylesheet (`control-plane/src/agent_native_control_plane/
-console.py`, `:root`). The earlier 9-token slate/sky palette recorded here
-(`--bg-canvas:#0F172A`, `--accent-sky:#38BDF8`, ...) was an aspirational
-spec for a Next.js plane shell that was never built; the shipped console
-uses the green-tinted palette now canonical in frontmatter. Treat the
-slate block as superseded — do not reintroduce it.
-
-Semantic mapping: health badges, reversibility classes
-(`reversible` → `ok`, `compensatable` → `warn`, `irreversible` → `err`),
-buffer states (`saturated`/`breaker-open` → `err`, `draining` → `accent`,
-`filling` → secondary ink), topology badges (push → `accent`, pull → `ok`).
-**Non-color signal is mandatory** on every badge — icon + text, never
-color alone (WCAG 2.1 AA, §5.11 of the UI spec).
+- **Light register** (marketing): `bg`/`surface`/`border` with `ink` ramp;
+  cards are `surface` + `border`, radius 14px; dark elements (code panels,
+  CTA bands, moat cards) drop in as `bg-dark` islands.
+- **Dark register** (console + panels): `bg-dark` ground, `surface-alt-dark`
+  (#131B16) table/card ground, `surface-raised-dark` (#1C2620) for active
+  nav/chips, `row-hover-dark` (#18211B) for zebra/hover rows; borders are
+  `border-dark` (#2A2F37) outer, `border-row-dark` (#1C2620) row dividers,
+  `border-strong-dark` (#3A4A40) controls/focus.
+- **Accent pairing is semantic:** amber = brand action + committed state;
+  preview blue = dry-run/preview state only — never an action color.
+  On the dark register use the `-dark` variants (`accent-dark` #F0A93B for
+  ids/links/active nav ink, `preview-dark` #6E9BFF).
+- The dry-run pill is the one composed exception: `preview-pill-bg-dark`
+  (#2A1F4D) + `preview-pill-edge-dark` (#4C3A7E) + `preview-dark` ink.
 
 ### Typography
 
-- **Plane console (canonical):** IBM Plex Sans (UI), IBM Plex Mono
-  (data/records/seq/trace_ids/crumbs/footer), base 14px / line-height 1.55.
-- **Embedded `/mcp/console`:** `system-ui` stack + `ui-monospace` at 15px —
-  documented zero-build constraint (single-file HTML, no font deps).
+- **Display face:** IBM Plex Sans Condensed — headings, nav items, product
+  names, UI prose. **Data face:** JetBrains Mono — ids, commands, diffs,
+  table headers, status, eyebrow/section labels (uppercase + 0.1–0.14em
+  tracking; uppercase labels are the kit's vocabulary, not chrome).
+- Self-hosted woff2 in `assets/fonts/` (latin + latin-ext): Condensed
+  400/500/600/700 static, JetBrains Mono and IBM Plex Sans variable.
+  The console serves the same faces from package data under
+  `font-src 'self'`; installed-local families remain the fallback.
+
+### Semantic mapping
+
+Status vocabulary: `committed` → success, `dry-run`/`preview open` →
+preview, `rolled back`/`failed` → error, `stale`/`degraded` → warning,
+info → preview family. Reversibility classes (`reversible` → success,
+`compensatable` → warning, `irreversible` → error) unchanged.
+**Non-color signal is mandatory** on every badge — icon + text, never
+color alone (WCAG 2.1 AA).
 
 ### Components
 
-Frontmatter carries `button-primary`/`button-secondary` (44px targets),
-`card`, `input`, `badge`, `chip`. Derived patterns in the stylesheet:
-`.notice` left-border callout (accent), `.warn`/`secret-box` (warn),
-`.kpal` command-palette overlay, `.diff` two-column diff grid, `.pill`
-inline status. All interactive elements meet 44px minimum targets and
-show a 2px `accent` `:focus-visible` outline.
+Frontmatter carries the kit's button pair (mono-labeled, radius 10px),
+light/dark cards, the dark code panel (window chrome: three
+`window-dot-dark` dots + mono caption), pills, and the numbered-dot step
+markers (accent → preview → accent → ink cycle). Interactive elements
+keep ≥44px targets and a visible `accent`/`preview` `:focus-visible`
+ring (2px).
 
-Contrast floor is WCAG 2.1 AA 4.5:1 for text: `--faint` (`#7C8B83`,
-5.4:1 on `--bg`, 4.9:1 on `--surface`) is the dimmest allowed ink for
-real copy; destructive actions use `.danger` on `--err-deep` (`#A8383C`,
-white 6.5:1) rather than `--err` (`#F26D6D`, 2.9:1 — signal color only,
-never a text or button ground). Section/table labels are sentence case
-with open letter-spacing; never `text-transform:uppercase` (audit
-finding — uppercase tracking reads as generic AI chrome). Empty table
-cells use the en-dash `–` null glyph.
-
-### Keyboard map (D34 — plane canonical)
-
-| Shortcut | Plane | Console |
-| :--- | :--- | :--- |
-| `Cmd+K` | command palette | — |
-| `J`/`K` | list navigation | — |
-| `Enter` | open/act | `R` (approve) |
-| `Cmd+Z` | rollback preview (actuate pull-gated) | `/` (filter) |
-| `/` | table filter | — |
-| `Esc` | close modal/drawer | — |
-
-Plane `Enter`/`Cmd+Z` actuate variants render disabled-with-tooltip on
-push clusters and on pull clusters without `control-actuate`. Console's
-`R`/`/` subset is the embedded-console contract — documented divergence.
-
-### Density & targets
-
-- Console: ~15px base, 40px interactive targets.
-- Plane: 13px base, **44px touch targets** where interactive (meets the
-  standard the console misses; Approvals queue + Billing/Settings get the
-  full mobile pass per D35).
-
-### Badge vocabulary
-
-Single badge component with fixed variants: `topology` (push|pull),
-`health` (healthy|degraded|offline|stale), `reversibility`
-(reversible|compensatable|irreversible), `buffer` (filling|draining|
-saturated|breaker-open|recovered), `ttl` (normal|expiring<120s|expired),
-`credential` (active|expiring|revoked|suspended), `license`
-(active|grace|expired|invalid). Every badge: icon + label + semantic
-token; multi-badge allowed on fleet rows per the fixed precedence order
-in the UI spec §4.3.
+Contrast floor WCAG 2.1 AA: light register `ink-faint` (#A6ADB6) is for
+decorative/meta text only — real copy floor is `ink-muted` (#6E7680).
+Dark register `ink-muted-dark` (#9AA3AD) is the body-secondary floor on
+`bg-dark`/`surface-alt-dark` (7+:1).
 
 ### Copy voice
 
-Operator-facing copy is terse, honest, and never overclaims: report
-rollback coverage **by reversibility class**, never a flat "self-healed %"
-(invariant 3 applies to UI copy). Typed error states carry a `fix`-style
-action, matching the agent-ready error contract's `fix`/`hint` voice —
-"Expired — this approval's TTL lapsed. Request a new dry-run."
+Unchanged: terse, honest, never overclaims; reversibility coverage by
+class, never a flat percentage. Marketing copy carries measured numbers
+with provenance marks ("sample run", suite size) — no adjectives without
+evidence.
 
 ## Do's and Don'ts
 
-- **Do** keep chrome quiet: dark green-tinted neutrals, one accent, color
-  reserved for semantic state — never decorative gradients or glows.
+- **Do** keep amber for actions/committed and blue for preview — the
+  accent pair carries the product's dry-run→commit story.
 - **Do** pair every badge with icon + text; color alone never carries
   meaning (WCAG 2.1 AA).
-- **Do** use mono type for identifiers (ids, keys, seq, trace) and sans
-  for prose; never mix decorative fonts.
+- **Do** use JetBrains Mono for data/labels and Plex Sans Condensed for
+  prose/headings; never decorative fonts.
 - **Do** report reversibility coverage by class, never a flat percentage.
-- **Don't** reintroduce the superseded slate/sky palette or add emoji
-  icons, purple gradients, gradient text, or glowing elements.
+- **Don't** reintroduce the green-tint/teal-accent palette, the
+  superseded slate/sky spec, emoji icons, gradient text, or glows.
 - **Don't** invent components outside the frontmatter vocabulary; new
   primitives get documented here first.
 - **Don't** ship controls under 44px or without visible focus rings.

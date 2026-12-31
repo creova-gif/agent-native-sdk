@@ -23,6 +23,7 @@ _CSP: Final[str] = (
     "style-src 'unsafe-inline'; "
     "script-src 'unsafe-inline'; "
     "connect-src 'self'; "
+    "font-src 'self'; "
     "frame-ancestors 'none'; "
     "base-uri 'none'; "
     "form-action 'none'"
@@ -35,15 +36,24 @@ _PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>plane status &middot; agent-native control plane</title>
 <style>
-:root{--bg:#0B100E;--surface:#141C18;--surface2:#1C2620;--line:#26332C;
---ink:#E8EDE9;--ink2:#B7C2BB;--mut:#8B9890;--accent:#3FB6D4;
---ok:#3FB97F;--warn:#E0A04B;--err:#F26D6D;--r-md:10px;--r-sm:6px}
+/* Paper brand kit, dark register — same-origin fonts (CSP forbids
+   external hosts); served by the console router's font whitelist. */
+@font-face{font-family:"IBM Plex Sans";font-weight:100 700;font-display:swap;
+src:local("IBM Plex Sans"),url("/console/fonts/ibm-plex-sans-latin.woff2") format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-weight:100 800;font-display:swap;
+src:local("JetBrains Mono"),url("/console/fonts/jetbrains-mono-latin.woff2") format("woff2")}
+@font-face{font-family:"IBM Plex Sans Condensed";font-weight:600;font-display:swap;
+src:local("IBM Plex Sans Condensed SemiBold"),url("/console/fonts/ibm-plex-sans-condensed-600-latin.woff2") format("woff2")}
+:root{--bg:#0D0F12;--surface:#131B16;--surface2:#1C2620;--line:#2A2F37;
+--ink:#E8EAED;--ink2:#9AA3AD;--mut:#9AA3AD;--accent:#F0A93B;
+--ok:#4FBF82;--warn:#F0A93B;--err:#E0655C;--r-md:10px;--r-sm:6px}
 *{box-sizing:border-box;margin:0}
 body{background:var(--bg);color:var(--ink);font:14px/1.55 "IBM Plex Sans",
 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;
 justify-content:center;padding:48px 20px 72px}
 .wrap{width:100%;max-width:560px}
-h1{font-size:17px;font-weight:600;letter-spacing:-.02em;margin-bottom:4px}
+h1{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;
+font-size:22px;font-weight:600;letter-spacing:.02em;margin-bottom:4px}
 .sub{color:var(--mut);font-size:12px;margin-bottom:22px}
 .banner{display:flex;align-items:center;gap:10px;background:var(--surface);
 border:1px solid var(--line);border-radius:var(--r-md);padding:14px 18px;
@@ -58,12 +68,12 @@ background:var(--surface);border:1px solid var(--line);
 border-radius:var(--r-md);padding:12px 16px}
 .row .name{font-weight:600;font-size:13.5px}
 .row .detail{color:var(--mut);font-size:12px;margin-top:2px}
-.state{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;
+.state{font-family:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;
 color:var(--ink2)}
 .state.ok{color:var(--ok)}.state.degraded{color:var(--warn)}
 .state.outage{color:var(--err)}.state.unknown{color:var(--mut)}
 .foot{color:var(--mut);font-size:12px;margin-top:16px;
-font-family:ui-monospace,"SF Mono",Menlo,monospace}
+font-family:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace}
 a{color:var(--accent)}
 </style>
 </head>

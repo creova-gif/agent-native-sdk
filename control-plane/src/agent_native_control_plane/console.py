@@ -23,6 +23,7 @@ stream) under Observe.
 
 from __future__ import annotations
 
+from importlib.resources import files as _pkg_files
 from typing import Final
 
 from fastapi import APIRouter, Response
@@ -35,10 +36,22 @@ _CSP: Final[str] = (
     "script-src 'unsafe-inline'; "
     "connect-src 'self'; "
     "img-src 'self' data:; "
+    "font-src 'self'; "
     "frame-ancestors 'none'; "
     "base-uri 'none'; "
     "form-action 'self'"
 )
+
+# Brand fonts bundled in the wheel (latin subsets); same-origin serving
+# keeps the strict CSP: no external font hosts are ever contacted.
+_FONT_FILES: Final[frozenset[str]] = frozenset({
+    "jetbrains-mono-latin.woff2",
+    "ibm-plex-sans-latin.woff2",
+    "ibm-plex-sans-condensed-400-latin.woff2",
+    "ibm-plex-sans-condensed-500-latin.woff2",
+    "ibm-plex-sans-condensed-600-latin.woff2",
+    "ibm-plex-sans-condensed-700-latin.woff2",
+})
 
 _PAGE: Final[str] = """<!DOCTYPE html>
 <html lang="en">
@@ -48,13 +61,29 @@ _PAGE: Final[str] = """<!DOCTYPE html>
 <title>AgentNative Control Plane</title>
 <style>
 /* AgentNative design system (Paper file tokens): dark console register.
-   IBM Plex declared first with graceful fallback: the strict CSP forbids
-   external fonts, so installed-local families win when present. */
+   Neutral dark ramp (#0D0F12/#16191E) blended with the console's
+   green-tint card surfaces (#131B16/#1C2620) per the brand kit; amber
+   #F0A93B is the action accent, preview-blue #6E9BFF marks dry-runs.
+   Brand fonts ship in the wheel and are served same-origin (the CSP
+   forbids external hosts); local() wins when the family is installed. */
+@font-face { font-family:"IBM Plex Sans"; font-weight:100 700; font-display:swap;
+  src:local("IBM Plex Sans"),url("/console/fonts/ibm-plex-sans-latin.woff2") format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-weight:100 800; font-display:swap;
+  src:local("JetBrains Mono"),url("/console/fonts/jetbrains-mono-latin.woff2") format("woff2"); }
+@font-face { font-family:"IBM Plex Sans Condensed"; font-weight:400; font-display:swap;
+  src:local("IBM Plex Sans Condensed"),url("/console/fonts/ibm-plex-sans-condensed-400-latin.woff2") format("woff2"); }
+@font-face { font-family:"IBM Plex Sans Condensed"; font-weight:500; font-display:swap;
+  src:local("IBM Plex Sans Condensed Medium"),url("/console/fonts/ibm-plex-sans-condensed-500-latin.woff2") format("woff2"); }
+@font-face { font-family:"IBM Plex Sans Condensed"; font-weight:600; font-display:swap;
+  src:local("IBM Plex Sans Condensed SemiBold"),url("/console/fonts/ibm-plex-sans-condensed-600-latin.woff2") format("woff2"); }
+@font-face { font-family:"IBM Plex Sans Condensed"; font-weight:700; font-display:swap;
+  src:local("IBM Plex Sans Condensed Bold"),url("/console/fonts/ibm-plex-sans-condensed-700-latin.woff2") format("woff2"); }
 :root {
-  --bg:#0B100E; --surface:#141C18; --surface2:#1C2620; --border:#26332C;
-  --ink:#E8EDE9; --ink2:#B7C2BB; --muted:#8B9890; --faint:#7C8B83;
-  --acc:#3FB6D4; --acc-ink:#9ADCE9; --acc-deep:#0E7490;
-  --ok:#3FB97F; --err:#F26D6D; --err-deep:#A8383C; --warn:#E0A04B; --info:#7EA6F5; --prev:#C4B0F5;
+  --bg:#0D0F12; --surface:#131B16; --surface2:#1C2620; --border:#2A2F37;
+  --line:#1C2620;
+  --ink:#E8EAED; --ink2:#9AA3AD; --muted:#9AA3AD; --faint:#7C8B83;
+  --acc:#F0A93B; --acc-ink:#F0A93B; --acc-deep:#B96F05;
+  --ok:#4FBF82; --err:#E0655C; --err-deep:#A93226; --warn:#F0A93B; --info:#6E9BFF; --prev:#6E9BFF;
   --r-sm:6px; --r-md:10px; --r-lg:16px;
   color-scheme: dark;
 }
@@ -63,37 +92,44 @@ html, body { height:100%; }
 body { margin:0; background:var(--bg); color:var(--ink);
   font:400 14px/1.55 "IBM Plex Sans","IBM Plex",system-ui,-apple-system,"Segoe UI",sans-serif; }
 #app { display:grid; grid-template-columns:224px minmax(0,1fr); min-height:100vh; }
-.mono, code, pre { font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace; }
+.mono, code, pre { font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace; }
+h1, h2, .display, .side nav button { font-family:"IBM Plex Sans Condensed","IBM Plex Sans",system-ui,sans-serif; }
 /* ---------- sidebar ---------- */
 .side { display:flex; flex-direction:column; border-right:1px solid var(--border);
   padding:14px 12px; position:sticky; top:0; height:100vh; }
 .brand { display:flex; gap:10px; align-items:center; padding:6px 8px 20px; }
-.mark { width:18px; height:18px; border-radius:5px; background:var(--acc-deep); flex:none;
-  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14); }
-.brand b { font-size:13px; font-weight:600; letter-spacing:.01em; line-height:1.25; }
+.mark { width:18px; height:18px; border-radius:5px; background:#E8930C; flex:none;
+  position:relative; }
+.mark::after { content:""; position:absolute; inset:5px; border-radius:2px;
+  background:var(--bg); }
+.brand b { font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;
+  font-size:17px; font-weight:600; letter-spacing:.02em; line-height:1.2; }
 .brand small { display:block; color:var(--muted); font-size:11px; font-weight:400;
-  font-family:"IBM Plex Mono",ui-monospace,monospace; }
-.sec { font-size:11px; letter-spacing:.05em; color:var(--faint); margin:16px 8px 6px;
-  font-weight:600; }
+  font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
+.sec { font-size:11px; letter-spacing:.09em; color:var(--faint); margin:16px 8px 6px;
+  font-weight:500; text-transform:uppercase;
+  font-family:"JetBrains Mono",ui-monospace,monospace; }
 .side nav { display:flex; flex-direction:column; gap:2px; margin-bottom:4px; }
 .side nav button { text-align:left; background:none; border:none; color:var(--ink2);
-  font:inherit; font-size:13px; padding:7px 10px; border-radius:8px; cursor:pointer; }
+  font:inherit; font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;
+  font-size:15px; font-weight:500; letter-spacing:.02em;
+  padding:6px 10px; border-radius:8px; cursor:pointer; }
 .side nav button:hover { background:var(--surface); color:var(--ink); }
 .side nav button[aria-current] { background:var(--surface2); color:var(--ink); }
 .foot { margin-top:auto; padding:12px 8px 2px; border-top:1px solid var(--border);
   color:var(--faint); font-size:11px; line-height:1.7;
-  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+  font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
 /* ---------- topbar ---------- */
 .wrap { display:flex; flex-direction:column; min-width:0; }
 .top { display:flex; align-items:center; gap:12px; height:54px; padding:0 24px;
   border-bottom:1px solid var(--border); flex:none; }
 .crumbs { color:var(--muted); font-size:13px;
-  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+  font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
 .crumbs b { color:var(--ink2); font-weight:500; }
 .sp { flex:1; }
 .chip { display:inline-flex; align-items:center; gap:7px; border:1px solid var(--border);
   border-radius:999px; padding:4px 12px; font-size:12px; color:var(--ink2);
-  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+  font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
 .dot { width:7px; height:7px; border-radius:50%; background:var(--muted);
   display:inline-block; flex:none; }
 .dot.ok { background:var(--ok); } .dot.err { background:var(--err); }
@@ -104,26 +140,26 @@ body { margin:0; background:var(--bg); color:var(--ink);
   color:var(--ink2); font-weight:600; }
 /* ---------- main ---------- */
 main { padding:28px 32px 72px; max-width:1120px; width:100%; }
-h1 { font-size:26px; font-weight:600; letter-spacing:-.015em; margin:0 0 22px; }
-h2 { font-size:15px; font-weight:600; margin:26px 0 12px; }
+h1 { font-size:30px; font-weight:600; letter-spacing:.01em; margin:0 0 22px; }
+h2 { font-size:17px; font-weight:600; letter-spacing:.02em; margin:26px 0 12px; }
 table { width:100%; border-collapse:collapse; font-size:13px; }
 th { text-align:left; color:var(--faint); font-weight:500; font-size:11px;
   letter-spacing:.04em; padding:10px 16px 10px 0;
-  border-bottom:1px solid var(--border); }
-td { padding:12px 16px 12px 0; border-bottom:1px solid var(--border);
+  border-bottom:1px solid var(--line); }
+td { padding:12px 16px 12px 0; border-bottom:1px solid var(--line);
   vertical-align:top; color:var(--ink2); word-break:break-word; }
 td.mono { color:var(--acc-ink); }
 .mut { color:var(--muted); } .err { color:var(--err); } .ok { color:var(--ok); }
 .card { background:var(--surface); border:1px solid var(--border);
   border-radius:var(--r-md); padding:16px 18px; margin-bottom:12px; cursor:pointer; }
-.card:hover { border-color:#3A5548; }
+.card:hover { border-color:#3A4A40; }
 .card h2 { margin-top:0; }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
 .notice { border-left:2px solid var(--acc); padding:10px 14px; margin:14px 0;
-  background:rgba(63,182,212,.06); }
-.warn { border-left-color:var(--warn); background:rgba(224,160,75,.07); }
+  background:rgba(240,169,59,.06); }
+.warn { border-left-color:var(--warn); background:rgba(240,169,59,.07); }
 .secret-box { border:1px dashed var(--warn); border-radius:var(--r-sm);
-  padding:12px 14px; margin:10px 0; background:rgba(224,160,75,.05);
+  padding:12px 14px; margin:10px 0; background:rgba(240,169,59,.05);
   word-break:break-all; }
 input, select { background:var(--surface); border:1px solid var(--border);
   color:var(--ink); border-radius:var(--r-sm); padding:8px 10px; font:inherit;
@@ -137,13 +173,13 @@ legend { font-size:12px; color:var(--muted); padding:0 6px; }
 button { font:inherit; font-size:13px; cursor:pointer; border-radius:var(--r-sm);
   border:1px solid var(--border); background:var(--surface); color:var(--ink2);
   padding:7px 14px; min-height:44px; }
-button:hover { color:var(--ink); border-color:#3A5548; }
+button:hover { color:var(--ink); border-color:#3A4A40; }
 button.act { background:var(--acc-deep); border-color:transparent; color:#fff;
   font-weight:500; }
-button.act:hover { background:var(--acc); color:#062630; }
+button.act:hover { background:#E8930C; color:#12151A; }
 button.danger { background:var(--err-deep); border-color:transparent; color:#fff;
   font-weight:500; }
-button.danger:hover { background:var(--err); color:#2A0D0D; }
+button.danger:hover { background:var(--err); color:#1A0A08; }
 button:disabled { opacity:.45; cursor:default; }
 /* §5.11: visible keyboard focus on every interactive element (2.4.7). */
 button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
@@ -153,7 +189,7 @@ td a { display:inline-flex; align-items:center; min-height:44px; }
 .pill { display:inline-flex; align-items:center; gap:7px; font-size:12.5px; }
 .badge { font-size:11px; border:1px solid var(--border); border-radius:999px;
   padding:2px 10px; color:var(--muted);
-  font-family:"IBM Plex Mono",ui-monospace,monospace; }
+  font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
 .kbd-sel { outline:2px solid var(--acc); outline-offset:-2px; }
 .kpal { position:fixed; inset:0; background:rgba(4,8,6,.6); z-index:60;
   display:flex; align-items:flex-start; justify-content:center; padding-top:14vh; }
@@ -1891,6 +1927,24 @@ document.addEventListener("keydown", (e) => {
 
 def create_console_router() -> APIRouter:
     router = APIRouter()
+
+    @router.get("/console/fonts/{name}", include_in_schema=False)
+    async def console_font(name: str) -> Response:
+        if name not in _FONT_FILES:
+            return Response(status_code=404)
+        data = (
+            _pkg_files("agent_native_control_plane")
+            .joinpath("fonts", name)
+            .read_bytes()
+        )
+        return Response(
+            content=data,
+            media_type="font/woff2",
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @router.get("/console", include_in_schema=False)
     async def console() -> Response:
