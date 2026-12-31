@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentNativeSDK — governed agent traffic for your product</title>
-<meta name="description" content="MIT SDK mounts dry-run previews, idempotent writes and compensating rollback onto FastAPI and TypeScript apps. The control plane governs grants, approvals, audit and billing across your agent traffic.">
-<meta property="og:title" content="AgentNativeSDK — governed agent traffic">
-<meta property="og:description" content="Dry-run previews, idempotency and LIFO rollback on your existing app; grants, approvals, audit and billing on the control plane.">
+<title>AgentNativeSDK — turn any REST API into an agent-safe interface</title>
+<meta name="description" content="MIT SDK mounts discovery, dry-run previews, idempotency, redacted error diffs, tenant rate limits, and LIFO rollback onto FastAPI and TypeScript apps — at the ASGI or Fetch boundary, in minutes.">
+<meta property="og:title" content="AgentNativeSDK — agent-safe interfaces">
+<meta property="og:description" content="Dry-run previews, idempotency, self-healing error contracts, and LIFO rollback on the API you already have. MIT licensed, zero added runtime dependencies.">
 <meta property="og:type" content="website">
 <link rel="stylesheet" href="site.css">
 </head>
@@ -14,216 +14,223 @@
 
 <header class="mast">
   <div class="wrap">
-    <span class="mark" aria-hidden="true"></span>
-    <div class="brand">agent-native-sdk<small>control plane</small></div>
+    <a class="brand" href="https://github.com/creova-gif/agent-native-sdk">
+      <svg class="mark" width="30" height="30" viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="6" y="6" width="42" height="42" rx="10" fill="#F5F6F7" stroke="#E2E5E9" stroke-width="3"/>
+        <rect x="14" y="12" width="42" height="42" rx="10" fill="#E5EDFB" stroke="#2F6FED" stroke-width="3"/>
+        <rect x="22" y="18" width="42" height="42" rx="10" fill="#E8930C"/>
+      </svg>
+      AgentNative<span class="sdk">SDK</span>
+    </a>
     <nav class="nav" aria-label="Primary">
-      <a href="#wire">How it works</a>
-      <a href="#contracts">Contracts</a>
-      <a href="#proof">Proof</a>
-      <a href="#paths">Onboarding</a>
-      <a class="btn p" href="https://github.com/creova-gif/agent-native-sdk/issues/new?labels=pilot&amp;title=Pilot%20access%20request">Request pilot</a>
+      <a class="navlink" href="https://github.com/creova-gif/agent-native-sdk/tree/main/docs">Docs</a>
+      <a class="navlink" href="https://agent-native-plane.onrender.com/console">Console</a>
+      <a class="navlink" href="https://github.com/creova-gif/agent-native-sdk/blob/main/CHANGELOG.md">Changelog</a>
+      <a class="btn p nav" href="https://github.com/creova-gif/agent-native-sdk#python-312">pip install</a>
     </nav>
   </div>
 </header>
 
 <main>
 
-<!-- first viewport: split console -->
-<section class="hero">
-  <div class="wrap">
-    <div>
-      <h1>Agent traffic you can <em>govern</em>, not just observe.</h1>
-      <p class="sub">One MIT SDK mounts the agent surface on your existing FastAPI or TypeScript app: dry-run previews, idempotent writes, compensating rollback. The control plane runs grants, approvals, audit and billing reconciliation over every action agents take.</p>
-      <div class="cta-row">
-        <a class="btn p" href="#paths">Read the quickstart</a>
-        <a class="btn s" href="https://github.com/creova-gif/agent-native-sdk">View on GitHub</a>
-      </div>
-      <span class="cmd">$ pip install agent-native-sdk</span>
-      <div class="proof-line"><span>sample run · in-repo harness · 10-task CRM suite</span><br><b>100%</b> task completion (raw REST: 70%)&nbsp;·&nbsp;<b>−62.4%</b> tokens&nbsp;·&nbsp;<b>100%</b> exact state restore on rollback</div>
-    </div>
-
-    <!-- operable product plate: cluster drill -->
-    <div class="plate" role="group" aria-label="Product preview: control plane cluster drill">
-      <div class="plate-top">
-        <span class="td"></span><span class="td"></span><span class="td"></span>
-        <span class="path">/console · cluster drill · sample data</span>
-        <span class="pulse"><i></i>sample feed</span>
-      </div>
-      <div class="tabs" role="tablist" aria-label="Drill views">
-        <button class="tab" role="tab" id="t-records" aria-selected="true" aria-controls="p-records" data-pane="p-records">records</button>
-        <button class="tab" role="tab" id="t-grants" aria-selected="false" aria-controls="p-grants" data-pane="p-grants">grants</button>
-        <button class="tab" role="tab" id="t-audit" aria-selected="false" aria-controls="p-audit" data-pane="p-audit">audit</button>
-      </div>
-      <div class="plate-body">
-        <div class="p-head">
-          <span class="name">prod-live</span>
-          <span class="pill a">pull · healthy</span>
+  <!-- Hero -->
+  <section class="hero">
+    <div class="wrap">
+      <div class="lead-col">
+        <div class="eyebrow">MIT · Python 3.12+ · Node 22+ · FastAPI &amp; TypeScript</div>
+        <h1>Turn any REST API into an <span class="acc">agent-safe</span> interface.</h1>
+        <p class="sub">Discovery, dry-run previews, idempotency, redacted error diffs, tenant rate limits, and LIFO rollback — mounted at the ASGI or Fetch boundary in minutes.</p>
+        <div class="cta">
+          <a class="btn p" href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/ONBOARDING.md">Get started — 10 min</a>
+          <a class="btn s" href="https://github.com/creova-gif/agent-native-sdk#readme">Read the docs</a>
         </div>
-        <div class="p-id">ci-prod-live · org acme · seeded sample</div>
-
-        <div class="pane" id="p-records" role="tabpanel" aria-labelledby="t-records">
-          <table class="tbl">
-            <tr><td>records</td><td>6</td><td>rev 2 · comp 3 · irrev 1</td></tr>
-            <tr><td>events (24h)</td><td>8</td><td class="g">COMMIT_CONFIRMED ×7</td></tr>
-            <tr><td>quarantined</td><td>2</td><td class="w2">schema gate · pending</td></tr>
-            <tr><td>reconciliation</td><td>0.0%</td><td class="g">within 0.5% threshold</td></tr>
-            <tr><td>last pull</td><td>2m ago</td><td>ok</td></tr>
-          </table>
-          <div class="badges">
-            <span class="pill">reversible</span><span class="pill">compensatable</span><span class="pill w">irreversible</span>
+        <div class="fine">85% coverage (CI-measured) · v0.4.0 · WCAG 2.1 AA console</div>
+      </div>
+      <div class="panel">
+        <div class="chrome">
+          <span class="d"></span><span class="d"></span><span class="d"></span>
+          <span class="cap">PATCH /crm/deals/deal_1/stage — dry-run preview</span>
+        </div>
+        <div class="body">
+          <div class="row">
+            <span class="pill-dry">◌ DRY-RUN · mutates nothing</span>
+            <span class="hdr-tag">X-Dry-Run: true</span>
           </div>
-          <div class="p-note">every action carries its reversibility class; irreversible verbs queue for approval</div>
-        </div>
+          <pre>$ curl -X PATCH localhost:8000/crm/deals/deal_1/stage \
+   -H "X-Dry-Run: true" -d '{"stage":"proposal"}'
 
-        <div class="pane" id="p-grants" role="tabpanel" aria-labelledby="t-grants" hidden>
-          <table class="tbl">
-            <tr><td>actuate.invoke</td><td>acme / prod-live</td><td class="g">active</td></tr>
-            <tr><td>actuate.cluster.restart</td><td>acme / prod-live</td><td class="w2">approval-gated</td></tr>
-            <tr><td>actuate.*</td><td>globex / legacy-live</td><td class="a2">no grant · deny</td></tr>
-          </table>
-          <div class="badges"><span class="pill a">pull-gated</span><span class="pill">scoped per org</span></div>
-          <div class="p-note">a cluster receives only what an explicit grant covers; denies land in the audit log</div>
-        </div>
-
-        <div class="pane" id="p-audit" role="tabpanel" aria-labelledby="t-audit" hidden>
-          <table class="tbl">
-            <tr><td>seq 16</td><td>actuate.invoke.cluster.diagnostic</td><td class="w2">denied · no grant</td></tr>
-            <tr><td>seq 15</td><td>actuate.invoke.cluster.health</td><td class="w2">denied · no grant</td></tr>
-            <tr><td>seq 14</td><td>ingest.batch · 3 events</td><td>accepted</td></tr>
-            <tr><td>seq 13</td><td>grant.issue · actuate.invoke</td><td class="g">issued</td></tr>
-          </table>
-          <div class="badges"><span class="pill">append-only</span><span class="pill a">24-month retention</span></div>
-          <div class="p-note">operator audit is a first-class record: every actuate, grant and admin write, plus the denies</div>
+<span class="neg">- "stage": "qualified"</span>
+<span class="pos">+ "stage": "proposal"</span>
+  sideEffects: ["updates_deal_stage"] · retryable: true</pre>
+          <div class="acts">
+            <a class="btn prev xs" href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/DEMO.md">Commit for real</a>
+            <a class="btn ghost-panel xs" href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/API_REFERENCE.md">Rollback preview</a>
+          </div>
         </div>
       </div>
     </div>
-  </div>
-</section>
+  </section>
 
-<!-- wire -->
-<section class="band" id="wire">
-  <div class="wrap">
-    <h2>One wire from agent to <em>governed execution</em>.</h2>
-    <p class="lead">Every hop is an open contract. Reversibility is structural: each commit carries the compensating path back, so an agent that overshoots can be unwound without a human rebuilding state by hand.</p>
-    <div class="wire">
-      <div class="wnode"><div class="wh">agent</div><div class="wd">LLM or scripted client; reads /llms.txt, speaks JSON-RPC, branches on typed errors.</div></div>
-      <div class="wnode"><div class="wh">SDK middleware</div><div class="wp">/llms.txt · /mcp/tools.json · POST /mcp/rpc</div><div class="wd">Dry-run preview, idempotency dedupe, self-correcting error contract.</div></div>
-      <div class="wnode"><div class="wh">your app</div><div class="wp">@agent_action</div><div class="wd">Existing handlers, unchanged. Actions declare their compensation.</div></div>
-      <div class="wnode"><div class="wh">control plane</div><div class="wp">grants · approvals · audit · billing</div><div class="wd">Pull-gated actuate, append-only audit, per-org reconciliation.</div></div>
-    </div>
-    <div class="wret"><span class="rl">rollback · LIFO · compensating</span><span class="rt"></span></div>
-  </div>
-</section>
-
-<!-- contracts -->
-<section class="band" id="contracts">
-  <div class="wrap">
-    <h2>Guarantees, not adjectives.</h2>
-    <p class="lead">Each row is a wire contract in the shipped code. Every one is checkable: header names, status codes, and store behavior are in the repo and in the test suite.</p>
-    <div class="rows">
-      <div class="crow"><span class="n">01</span><span class="s">X-Dry-Run: true</span><span class="d">Every mutation previews its diff before it commits.<small>428 DRY_RUN_REQUIRED until the agent previews; snapshot + reversibility class in the response.</small></span></div>
-      <div class="crow"><span class="n">02</span><span class="s">Idempotency-Key</span><span class="d">Retried writes replay the stored response.<small>Same key + mutated payload returns 409 with a redacted diff; lease fencing prevents double execution.</small></span></div>
-      <div class="crow"><span class="n">03</span><span class="s">rollback · LIFO</span><span class="d">Compensating actions unwind a transaction in reverse order.<small>Coverage reported by class: reversible, compensatable, irreversible. Irreversible is flagged, never implied undoable.</small></span></div>
-      <div class="crow"><span class="n">04</span><span class="s">grants + approvals</span><span class="d">Actuate runs only what an operator granted.<small>Pull-gated per cluster; irreversible-class actions queue for human approval.</small></span></div>
-      <div class="crow"><span class="n">05</span><span class="s">billing reconciliation</span><span class="d">Ingested vs metered events, per org.<small>Gap markers and quarantined rows disclosed as under-counts past the 0.5% threshold.</small></span></div>
-      <div class="crow"><span class="n">06</span><span class="s">retention + rate limits</span><span class="d">Bounded windows and honest back-off.<small>13-month governance / 24-month audit sweeps; per-org ingest caps return 429 + Retry-After.</small></span></div>
-    </div>
-  </div>
-</section>
-
-<!-- proof -->
-<section class="band" id="proof">
-  <div class="wrap">
-    <h2>Measured, <em>reproducible</em>.</h2>
-    <p class="lead">The benchmark harness ships in the repo and runs deterministically against the demo CRM. These are the numbers it produced; run it yourself before believing them.</p>
-    <div class="bench">
-      <div class="bcell"><div class="v">70 → 100% <i>pass</i></div><div class="l">10-task agent completion vs raw REST baseline</div></div>
-      <div class="bcell"><div class="v">−62.4% <i>pass</i></div><div class="l">tokens consumed on the same tasks (10,376 → 3,900)</div></div>
-      <div class="bcell"><div class="v">−87.9% <i>pass</i></div><div class="l">agent retries to task completion</div></div>
-      <div class="bcell"><div class="v">100% <i>exact</i></div><div class="l">database state restored after rollback</div></div>
-    </div>
-    <p class="repro">reproduce: <code>python -m benchmarks.run_benchmarks --check</code> · protocol: <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/PARTNER_EVAL.md">docs/PARTNER_EVAL.md</a></p>
-  </div>
-</section>
-
-<!-- audiences -->
-<section class="band" id="paths">
-  <div class="wrap">
-    <h2>Two doors in.</h2>
-    <p class="lead">Evaluators start at the SDK and never need the plane. Operators start at the plane and govern the traffic the SDK produces.</p>
-    <div class="aud">
-      <div class="acard">
-        <h3><span class="tag">evaluators</span>Mount the agent surface</h3>
-        <ol>
-          <li><b>Install</b> — <code>pip install agent-native-sdk</code> or <code>npm i @agent-native-sdk/typescript</code>. Zero added dependencies.</li>
-          <li><b>Annotate</b> — <code>@agent_action</code> on mutating handlers, plus <code>rollback_fn</code> where compensation exists.</li>
-          <li><b>Verify</b> — run the quickstart, then the benchmark harness against your own tasks.</li>
-          <li><b>Point an agent</b> — it reads <code>/llms.txt</code> and <code>/mcp/tools.json</code>; the error contract teaches it the rest.</li>
-        </ol>
+  <!-- Problem / fix / proof -->
+  <section class="strip">
+    <div class="wrap">
+      <div class="card">
+        <div class="tag err">The problem</div>
+        <h2 class="cardt">Agents fail on raw REST</h2>
+        <p>Terse 400s force multi-turn guessing. Mutations commit before anyone previews them. Failures leave partial state with no safe undo.</p>
       </div>
-      <div class="acard">
-        <h3><span class="tag">operators</span>Run the control plane</h3>
-        <ul>
-          <li><b>Govern</b> — grants scope actuate per org and cluster; denies are audited, not silent.</li>
-          <li><b>Approve</b> — irreversible-class actions queue until an operator signs off.</li>
-          <li><b>Reconcile</b> — billing cross-checks ingested vs metered events and discloses under-counts.</li>
-          <li><b>Retain</b> — governance metadata and operator audit sweep on spec-mandated windows.</li>
-        </ul>
+      <div class="card">
+        <div class="tag acc">The fix</div>
+        <h2 class="cardt">Governance at the boundary</h2>
+        <p>One middleware mount gives agents a single-read discovery surface, state-diff previews, and errors that carry their own repair instructions.</p>
+      </div>
+      <div class="card">
+        <div class="tag ok">The proof</div>
+        <h2 class="cardt">≥95% task completion</h2>
+        <p>Target threshold vs. raw REST/browser baseline, with ≥50% fewer tokens and retries, and 100% rollback state restoration — sample suite: 10 CRM tasks, reproducible via <code>run_benchmarks.py</code>.</p>
       </div>
     </div>
-  </div>
-</section>
+  </section>
 
-<!-- pilot -->
-<section class="band pilot" id="pilot">
-  <div class="wrap">
-    <div class="pbox">
-      <div>
-        <h2>Pilot the control plane.</h2>
-        <p class="d">The SDK is MIT and self-host; it stays that way. The control plane is in pilot: self-hostable today (SQLite or Postgres), hosted tier in development. Design partners get the eval protocol, a seeded plane, and direct issue access. Intended pricing on the hosted tier tracks the spec's range below; pilot terms are set per engagement.</p>
+  <!-- Capabilities -->
+  <section class="secthead">
+    <div class="wrap">
+      <div class="eyebrow">Capabilities</div>
+      <h2>Everything an agent needs to act safely.</h2>
+    </div>
+  </section>
+  <section class="feats">
+    <div class="wrap">
+      <div class="card feat">
+        <div class="num c-acc">01 · Discovery</div>
+        <h3>/llms.txt + /mcp/tools.json</h3>
+        <p>Agents read your whole API surface in one request — MCP 2025-03-26 schemas with readOnlyHint, destructiveHint, supportsDryRun, supportsRollback.</p>
       </div>
-      <div class="tiers">
-        <div class="tier"><span>SDK · MIT</span><b>free, self-host</b></div>
-        <div class="tier"><span>Control plane · self-host</span><b>open, same repo</b></div>
-        <div class="tier"><span>Hosted tier (planned)</span><b>$149–499 / mo per org</b></div>
-        <div class="tier"><span>Pilot</span><b><a href="https://github.com/creova-gif/agent-native-sdk/issues/new?labels=pilot&amp;title=Pilot%20access%20request">request access</a></b></div>
+      <div class="card feat">
+        <div class="num c-prev">02 · Preview</div>
+        <h3>X-Dry-Run state diffs</h3>
+        <p>Single-use dry-run approvals return added/removed/changed field diffs and mutate nothing. require_dry_run gates destructive actions.</p>
+      </div>
+      <div class="card feat">
+        <div class="num c-ok">03 · Undo</div>
+        <h3>LIFO rollback previews</h3>
+        <p>X-Agent-Transaction-Id groups mutations; GET …/preview-rollback shows impact before POST executes compensating undo.</p>
+      </div>
+      <div class="card feat">
+        <div class="num c-info">04 · Errors</div>
+        <h3>Self-healing error contract</h3>
+        <p>Every 4xx/5xx returns fix, hint, retryable, sideEffects (+ traceId on 5xx). Agents recover in one turn.</p>
+      </div>
+      <div class="card feat">
+        <div class="num c-warn">05 · Guardrails</div>
+        <h3>Tenancy, limits, auth</h3>
+        <p>Zero-trust api_keys/JWT (HS256 + JWKS), per-tenant token buckets with Retry-After, 1 MiB body ceiling.</p>
+      </div>
+      <div class="card feat">
+        <div class="num c-ink">06 · Operate</div>
+        <h3>Console, metrics, audit</h3>
+        <p>Embedded WCAG 2.1 AA console, OpenMetrics at /mcp/metrics, versioned manifests, SHA-256 checksum audit export.</p>
       </div>
     </div>
-  </div>
-</section>
+  </section>
+
+  <!-- Quickstart -->
+  <section class="quick">
+    <div class="wrap">
+      <div class="lead-col">
+        <div class="eyebrow">Quickstart</div>
+        <h2>First governed action in ≤ 10 minutes.</h2>
+        <p class="sub">Mount the SDK on an existing FastAPI app, preview a mutation with X-Dry-Run, commit it, then roll the transaction back — the signature loop, end to end.</p>
+        <div class="steps">
+          <div class="step"><span class="n a">1</span><span>Mount — <code>sdk.mount(app)</code></span></div>
+          <div class="step"><span class="n p">2</span><span>Dry-run — inspect the state diff</span></div>
+          <div class="step"><span class="n a">3</span><span>Commit — Idempotency-Key + transaction id</span></div>
+          <div class="step"><span class="n i">4</span><span>Undo — LIFO rollback, previewed first</span></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="body">
+          <div class="filecap">examples/quickstart/app.py</div>
+          <pre>from fastapi import FastAPI
+from agent_native_sdk import AgentNativeSDK, agent_action
+
+app = FastAPI()
+sdk = AgentNativeSDK(app_name="AcmeCRM", api_keys={"ansdk_live_…": "org_acme"})
+
+@app.patch("/crm/deals/{deal_id}/stage")
+@agent_action(name="advance_deal_stage", require_dry_run=True)
+async def advance(deal_id: str, body: DealStageUpdate):
+    return {"deal_id": deal_id, "stage": body.stage}
+
+sdk.mount(app)</pre>
+          <div class="footline">curl -X PATCH … -H "X-Dry-Run: true" → diff, no writes</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Moat strip -->
+  <section class="moats moats-sect">
+    <div class="wrap">
+      <div class="moat">
+        <div class="tag">Process power</div>
+        <h3>Compensating execution</h3>
+        <p>Dry-run/idempotency/LIFO rollback + agent-ready errors + self-healing telemetry. Hard to copy because it is the runtime, not a wrapper.</p>
+      </div>
+      <div class="moat">
+        <div class="tag">Counter-positioning</div>
+        <h3>Zero-dependency self-host</h3>
+        <p>No hosted gateway required. Open reversibility wire contract — hosted platforms can't match without giving up lock-in.</p>
+      </div>
+      <div class="moat">
+        <div class="tag">Proprietary resources</div>
+        <h3>Reproducible eval harness</h3>
+        <p>Benchmark suite measuring agent task completion, token cost, and rollback fidelity — evidence, not adjectives.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA band -->
+  <section class="band">
+    <div class="wrap">
+      <div class="inner">
+        <h2>Ship agents that check in.<br>Not out.</h2>
+        <p class="sub">MIT licensed. Python 3.12+ · Node 22+. Zero added dependencies at runtime. Mount it on the API you already have.</p>
+        <div class="cta">
+          <a class="btn p cmd" href="https://github.com/creova-gif/agent-native-sdk#python-312">pip install git+https://github.com/creova-gif/agent-native-sdk</a>
+          <a class="btn ghostd" href="https://github.com/creova-gif/agent-native-sdk/tree/main/docs">Read the docs →</a>
+        </div>
+      </div>
+    </div>
+  </section>
 
 </main>
 
-<footer>
+<footer class="foot">
   <div class="wrap">
-    <div class="fbrand">
-      <span class="mark" aria-hidden="true" style="display:inline-block;vertical-align:middle"></span>
-      <span style="font-weight:600;margin-left:8px">agent-native-sdk</span>
-      <p>Open-core agent-native infrastructure: an MIT SDK for agent-safe endpoints and a control plane for the governance layer. No telemetry on this page; no cookies, no trackers.</p>
+    <div class="lbrand">
+      <svg class="mark" width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="6" y="6" width="42" height="42" rx="10" fill="#F5F6F7" stroke="#E2E5E9" stroke-width="3"/>
+        <rect x="14" y="12" width="42" height="42" rx="10" fill="#E5EDFB" stroke="#2F6FED" stroke-width="3"/>
+        <rect x="22" y="18" width="42" height="42" rx="10" fill="#E8930C"/>
+      </svg>
+      agent-native-sdk
     </div>
-    <div class="fcol"><div class="fh">PRODUCT</div>
-      <a href="https://github.com/creova-gif/agent-native-sdk">Repository</a>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/ONBOARDING.md">Onboarding</a>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/DEMO.md">Demo workflow</a>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/PARTNER_EVAL.md">Partner evaluation</a>
+    <div class="links">
+      <a href="https://github.com/creova-gif/agent-native-sdk/tree/main/docs">Docs</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk/tree/main/typescript">TypeScript</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/OPERATIONS_RUNBOOK.md">Governance</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/THREAT_MODEL.md">Security</a>
       <a href="https://agent-native-plane.onrender.com/status">Status</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk">GitHub</a>
     </div>
-    <div class="fcol"><div class="fh">DOCS</div>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/API_REFERENCE.md">API reference</a>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/OPERATIONS_RUNBOOK.md">Operations runbook</a>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/THREAT_MODEL.md">Threat model</a>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/CHANGELOG.md">Changelog</a>
-    </div>
-    <div class="fcol"><div class="fh">LEGAL</div>
-      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/LICENSE">MIT license</a>
+    <div class="legal">
       <a href="privacy.html">Privacy</a>
       <a href="terms.html">Terms</a>
-      <a href="https://github.com/creova-gif/agent-native-sdk/security/advisories/new">Security advisories</a>
+      <span class="ver">MIT · v0.4.0</span>
     </div>
   </div>
-  <div class="fbase"><div class="wrap"><span>agent-native-sdk · MIT SDK + self-hostable control plane</span><span>built in the open</span></div></div>
 </footer>
 
-<script src="site.js"></script>
 </body>
 </html>
