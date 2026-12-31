@@ -287,11 +287,14 @@ moats:
       explicit unknowns (known_org=false, side_effects=unknown) earn trust.
     capabilities: [published-benchmark-table, honest-unknown-semantics,
       redaction-by-default, threat-model-doc, incident-status-surface,
-      ingest-outage-notification-channel, incident-runbook-templates]
+      ingest-outage-notification-channel, incident-runbook-templates,
+      agent-facing-console-surfaces]
     implementation_status: shipped
     maturity: M3
     code_locations: [README.md, benchmarks/, docs/THREAT_MODEL.md,
       src/agent_native_sdk/security.py, src/agent_native_sdk/eval_harness.py,
+      src/agent_native_sdk/console.py,
+      control-plane/src/agent_native_control_plane/console.py,
       control-plane/src/agent_native_control_plane/status.py,
       control-plane/src/agent_native_control_plane/alerts.py,
       control-plane/runbooks/]

@@ -190,6 +190,23 @@ td a { display:inline-flex; align-items:center; min-height:44px; }
 .badge { font-size:11px; border:1px solid var(--border); border-radius:999px;
   padding:2px 10px; color:var(--muted);
   font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
+/* §5.9 transaction detail (a149): actions table + LIFO rollback rail. */
+.txdetail { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(260px,1fr);
+  gap:16px; margin-top:14px; }
+.rail { background:var(--surface2); border:1px solid var(--border);
+  border-radius:var(--r-md); padding:14px 16px; display:flex;
+  flex-direction:column; gap:10px; }
+.lifo-step { display:flex; gap:10px; align-items:flex-start;
+  background:var(--surface); border:1px solid var(--line);
+  border-radius:var(--r-sm); padding:9px 12px; }
+.lifo-num { flex:none; background:var(--err-deep); color:#fff;
+  border-radius:var(--r-sm); padding:1px 7px; font-weight:600;
+  font-family:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace;
+  font-size:11px; }
+.irrev-box { border:1px solid var(--warn); border-radius:var(--r-sm);
+  padding:9px 12px; font-size:12px; color:var(--warn); line-height:1.6; }
+.rail .actions { display:flex; gap:8px; margin-top:auto; }
+@media (max-width:900px) { .txdetail { grid-template-columns:1fr; } }
 .kbd-sel { outline:2px solid var(--acc); outline-offset:-2px; }
 .kpal { position:fixed; inset:0; background:rgba(4,8,6,.6); z-index:60;
   display:flex; align-items:flex-start; justify-content:center; padding-top:14vh; }
@@ -1253,6 +1270,81 @@ async function actuateView(clusterId) {
       out.innerHTML = `<pre class="mono">${esc(JSON.stringify(res.body, null, 2))}</pre>`;
     });
     body.appendChild(inv);
+
+    // §5.9/a149 — transaction detail: actions table + LIFO rollback rail.
+    const txd = el(`<section class="card" style="cursor:default" aria-label="Transaction detail">
+      <h2>Transaction detail</h2>
+      <label>Transaction id <input id="td-tx" placeholder="tx_&hellip;"></label>
+      <button id="td-load" class="act">Load rollback preview</button>
+      <div id="td-out"></div></section>`);
+    const tdOut = txd.querySelector("#td-out");
+    async function loadTxDetail() {
+      const tx = txd.querySelector("#td-tx").value.trim();
+      if (!tx) { tdOut.innerHTML = `<p class="err">Enter a transaction id.</p>`; return; }
+      tdOut.innerHTML = `<p class="mut">Loading preview&hellip;</p>`;
+      const res = await api(`/v1/actuate/clusters/${encodeURIComponent(sel.value)}/invoke`,
+        { method: "POST", body: JSON.stringify({ action: "rollback.transaction.preview", target: tx }) });
+      if (res.status !== 200 || !res.body || res.body.ok !== true || !res.body.result) {
+        tdOut.innerHTML = `<p class="err">${esc(errText(res.status === 200 ? { body: res.body } : res))}${res.body && res.body.error ? " · " + esc(res.body.error) : ""}</p>`;
+        return;
+      }
+      const p = res.body.result;
+      const steps = p.steps || [];
+      const irrev = p.reversible === false || steps.some(s => s.reversible === false);
+      const warns = p.warnings || [];
+      const grid = el(`<div class="txdetail"><div></div><div></div></div>`);
+      const tbl = el(`<table><thead><tr><th>seq</th><th>action</th><th>target</th>
+        <th>state</th><th>compensating</th></tr></thead><tbody></tbody></table>`);
+      const tb = tbl.querySelector("tbody");
+      // API returns steps LIFO-ordered (seq DESC); the actions table
+      // shows commit order.
+      [...steps].reverse().forEach((s, i) => {
+        tb.appendChild(el(`<tr><td class="mono">${i + 1}</td>
+          <td class="mono">${esc(s.action_name)}</td>
+          <td class="mut">${esc(s.method)} ${esc(s.path)}</td>
+          <td><span class="pill"><span class="dot ok"></span>committed</span></td>
+          <td class="mut">${esc(s.action_name)} ${s.reversible ? "" : '<span class="err">(irreversible)</span>'}</td></tr>`));
+      });
+      if (!steps.length) {
+        tb.appendChild(el(`<tr><td colspan="5" class="mut">No committed actions in this transaction — nothing would roll back.</td></tr>`));
+      }
+      grid.children[0].appendChild(el(`<p class="mut mono" style="font-size:11px">tx <span style="color:var(--acc-ink)">${esc(tx)}</span> · ${p.would_rollback_count ?? steps.length} step(s) in scope · key/record ledger via actuate relay</p>`));
+      grid.children[0].appendChild(tbl);
+      const rail = el(`<div class="rail"><h2 style="margin:0">Rollback preview</h2>
+        <p class="mut" style="font-size:12px;margin:0">LIFO order · compensating actions · executes nothing until confirmed</p></div>`);
+      const lifoWrap = el("<div></div>");
+      // Rail numbering is rollback execution order — steps arrive LIFO.
+      steps.forEach((s, i) => {
+        lifoWrap.appendChild(el(`<div class="lifo-step"><span class="lifo-num">${i + 1}</span>
+          <div><div class="mono">${esc(s.action_name)}</div>
+          <div class="mut" style="font-size:11px">${esc(s.idempotency_key || "")} · ${s.reversible ? "reversible" : "irreversible"}</div></div></div>`));
+      });
+      rail.appendChild(lifoWrap);
+      if (irrev || warns.length) {
+        rail.appendChild(el(`<div class="irrev-box">◆ irreversible effects${warns.length ? " · " + esc(warns.join(" · ")) : " · compensation restores data state only; external side effects cannot be recalled."}</div>`));
+      }
+      const acts = el(`<div class="actions"><button class="danger" id="td-exec">Execute rollback</button>
+        <button id="td-cancel">Cancel</button></div>`);
+      acts.querySelector("#td-cancel").addEventListener("click", () => { tdOut.innerHTML = ""; });
+      acts.querySelector("#td-exec").addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        const out2 = el("<div></div>");
+        if (!(await staleGate(sel.value, out2))) { tdOut.appendChild(out2); return; }
+        const res2 = await api(`/v1/actuate/clusters/${encodeURIComponent(sel.value)}/invoke`,
+          { method: "POST", body: JSON.stringify({ action: "rollback.transaction", target: tx }) });
+        const ok = res2.status === 200 && res2.body && res2.body.ok;
+        tdOut.innerHTML = `<p class="${ok ? "ok" : "err"}" role="alert">rollback ${ok ? "executed" : "failed"}: ${esc(JSON.stringify((res2.body && (res2.body.result || res2.body.error)) || res2.body))}</p>`;
+        if (ok) loadTxDetail();
+      });
+      rail.appendChild(acts);
+      grid.children[1].appendChild(rail);
+      tdOut.innerHTML = ""; tdOut.appendChild(grid);
+    }
+    txd.querySelector("#td-load").addEventListener("click", loadTxDetail);
+    txd.querySelector("#td-tx").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") loadTxDetail();
+    });
+    body.appendChild(txd);
   }
   await grantTable();
   main.innerHTML = ""; main.appendChild(wrap);

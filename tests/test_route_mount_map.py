@@ -21,6 +21,8 @@ EXPECTED_SDK_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/mcp/records"),
         ("GET", "/mcp/approvals"),
         ("GET", "/mcp/console"),
+        # Same-origin brand fonts for the console (name whitelist, no traversal).
+        ("GET", "/mcp/fonts/{name}"),
         ("POST", "/mcp/rpc"),
         ("GET", "/mcp/rollback/{idempotency_key}/preview"),
         ("POST", "/mcp/rollback/{idempotency_key}"),
@@ -50,7 +52,7 @@ def _sdk_route_map(app: FastAPI) -> set[tuple[str, str]]:
     }
 
 
-def test_mount_registers_exactly_the_22_sdk_routes() -> None:
+def test_mount_registers_exactly_the_23_sdk_routes() -> None:
     app = FastAPI()
     sdk = AgentNativeSDK(app_name="MountMap")
     sdk.mount(app)

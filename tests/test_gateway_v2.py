@@ -840,6 +840,9 @@ def test_diagnostics_headers_and_self_healed_telemetry(caplog: pytest.LogCapture
         "known_org": True,
         "first_seen_at": diag["first_seen_at"],
         "actions_by_reversibility": {"reversible": 0, "compensatable": 1, "irreversible": 0},
+        "rate_limit_per_minute": None,
+        "rate_limit_burst": None,
+        "burst_tokens_remaining": None,
     }
     assert diag["first_seen_at"] is not None
 

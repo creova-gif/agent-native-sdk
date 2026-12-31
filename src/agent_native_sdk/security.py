@@ -54,6 +54,7 @@ _CONSOLE_CSP: Final[str] = (
     "style-src 'unsafe-inline'; "
     "script-src 'unsafe-inline'; "
     "connect-src 'self'; "
+    "font-src 'self'; "
     "img-src 'self' data:; "
     "base-uri 'none'; "
     "form-action 'none'; "
@@ -123,6 +124,18 @@ class TenantRateLimiter:
                 remaining=0,
                 retry_after_seconds=wait,
             )
+
+    def peek(self, org_id: str) -> float:
+        """Return the refilled token count for org_id without consuming or mutating."""
+        org = normalize_org_id(org_id)
+        now = time.monotonic()
+        with self._lock:
+            existing = self._buckets.get(org)
+            if existing is None:
+                return float(self.burst)
+            prev_tokens, prev_time = existing
+            elapsed = max(0.0, now - prev_time)
+            return min(float(self.burst), prev_tokens + elapsed * self.rps)
 
 
 def apply_rate_limit_headers(response: Response, decision: RateLimitDecision) -> Response:

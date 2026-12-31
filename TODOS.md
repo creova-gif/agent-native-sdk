@@ -100,7 +100,19 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   NOTIFY_INGEST_OUTAGE/SECURITY_INCIDENT/NOTIFY_SECURITY). Residual
   for the hosted half: org-contact capture (orgs carry no contact
   email today — mailto destinations are operator-configured) and a
-  hosted deployment to point the status page at. **Demand-gated
+  hosted deployment to point the status page at. **T11b.21 Paper
+  brand-kit consoles landed (2026-12):** embedded `/mcp/console`
+  rebuilt as the kit's six light-register panels (tool manifest
+  explorer, dry-run diff, error contract + `ansdk doctor` checks,
+  metrics/observability with live Prometheus exposition, tenancy &
+  rate limits, llms.txt view); plane console gained the dark
+  a149-style transaction-detail card (commit-order actions table,
+  LIFO rollback rail, irreversible-effects callout) driven through
+  the real actuate relay. Brand fonts ship in the wheel behind
+  whitelisted same-origin `/mcp/fonts/{name}` + `/console/fonts/`
+  routes; diagnostics response exposes limiter config + burst headroom;
+  `TenantRateLimiter.peek` added for read-only usage display.
+  **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
   landed (2026-12-01):** `control-plane-ui-spec.md` rewritten for EXP-A

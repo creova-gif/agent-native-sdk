@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.routing import APIRoute
 from starlette.responses import Response
 
+from agent_native_sdk.console import console_font_response
 from agent_native_sdk.decorators import get_action_spec
 from agent_native_sdk.diff import build_rollback_preview
 from agent_native_sdk.egress import EgressQueue
@@ -460,6 +461,12 @@ class AgentNativeSDK:
             include_in_schema=False,
         )
         app.add_api_route(
+            "/mcp/fonts/{name}",
+            self._get_console_font_endpoint,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
             "/mcp/rpc",
             self._post_mcp_rpc_endpoint,
             methods=["POST"],
@@ -622,6 +629,9 @@ class AgentNativeSDK:
 
     async def _get_console_endpoint(self) -> Response:
         return await console_endpoint(self)
+
+    async def _get_console_font_endpoint(self, name: str) -> Response:
+        return console_font_response(name)
 
     async def _post_mcp_rpc_endpoint(self, request: AnyRequest) -> Response:
         return await mcp_rpc_endpoint(self, request)

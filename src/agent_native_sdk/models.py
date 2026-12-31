@@ -232,6 +232,9 @@ class MCPDiagnosticsResponse(BaseModel):
     known_org: bool = False
     first_seen_at: str | None = None
     actions_by_reversibility: dict[str, int] = Field(default_factory=dict)
+    rate_limit_per_minute: float | None = None
+    rate_limit_burst: int | None = None
+    burst_tokens_remaining: float | None = None
 
 
 class MCPTextContent(BaseModel):

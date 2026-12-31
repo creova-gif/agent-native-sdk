@@ -86,6 +86,10 @@ async def diagnostics_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Resp
     org_id = sdk._auth_org(request)
     diagnostics = sdk.telemetry.get_diagnostics(org_id)
     diagnostics.actions_by_reversibility = sdk._reversibility_coverage()
+    if sdk.rate_limiter is not None:
+        diagnostics.rate_limit_per_minute = round(sdk.rate_limiter.rps * 60.0, 3)
+        diagnostics.rate_limit_burst = sdk.rate_limiter.burst
+        diagnostics.burst_tokens_remaining = round(sdk.rate_limiter.peek(org_id), 3)
     return apply_security_headers(JSONResponse(status_code=200, content=diagnostics.model_dump()))
 
 

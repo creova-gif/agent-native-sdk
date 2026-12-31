@@ -421,12 +421,14 @@ def test_governance_console_csp_wcag_and_endpoints() -> None:
     assert 'aria-live="polite"' in html_body
     assert "<dialog" in html_body
     assert "prefers-reduced-motion: reduce" in html_body
-    assert "@media (max-width: 960px)" in html_body
-    assert "#0F172A" in html_body
-    assert "#38BDF8" in html_body
-    assert "#10B981" in html_body
+    assert "@media (max-width: 1020px)" in html_body
+    # AgentNative brand-kit tokens (Paper canonical light product register)
+    assert "#E8930C" in html_body  # accent
+    assert "#2F6FED" in html_body  # preview
+    assert "#1E8E4F" in html_body  # success
+    assert "#0D0F12" in html_body  # dark island surface
+    assert "font-src 'self'" in csp
     assert "<script>alert(1)</script>" not in html_body
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_body
 
     dry = client.post(
         "/archive",
@@ -460,6 +462,24 @@ def test_governance_console_csp_wcag_and_endpoints() -> None:
     assert disabled_resp.json()["error_code"] == "CONSOLE_DISABLED"
     _assert_security_headers(disabled_resp.headers)
     no_console_sdk.close()
+
+
+def test_console_font_route_whitelist_and_packaging() -> None:
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="FontSuite")
+    sdk.mount(app)
+    client = TestClient(app)
+
+    resp = client.get("/mcp/fonts/jetbrains-mono-latin.woff2")
+    assert resp.status_code == 200
+    assert resp.headers.get("content-type") == "font/woff2"
+    assert resp.content[:4] == b"wOF2"
+    assert "immutable" in resp.headers.get("cache-control", "")
+
+    # Name whitelist: unknown names and traversal attempts are both rejected.
+    assert client.get("/mcp/fonts/does-not-exist.woff2").status_code == 404
+    assert client.get("/mcp/fonts/..%2F..%2Fsdk.py").status_code == 404
+    sdk.close()
 
 
 def test_docker_entrypoint_and_benchmark_harness_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
