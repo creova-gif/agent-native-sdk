@@ -23,7 +23,7 @@
       AgentNative<span class="sdk">SDK</span>
     </a>
     <nav class="nav" aria-label="Primary">
-      <a class="navlink" href="https://github.com/creova-gif/agent-native-sdk/tree/main/docs">Docs</a>
+      <a class="navlink" href="docs.html">Docs</a>
       <a class="navlink" href="https://agent-native-plane.onrender.com/console">Console</a>
       <a class="navlink" href="https://github.com/creova-gif/agent-native-sdk/blob/main/CHANGELOG.md">Changelog</a>
       <a class="btn p nav" href="https://github.com/creova-gif/agent-native-sdk#python-312">pip install</a>
@@ -200,6 +200,20 @@ sdk.mount(app)</pre>
           <a class="btn p cmd" href="https://github.com/creova-gif/agent-native-sdk#python-312">pip install git+https://github.com/creova-gif/agent-native-sdk</a>
           <a class="btn ghostd" href="https://github.com/creova-gif/agent-native-sdk/tree/main/docs">Read the docs →</a>
         </div>
+        <div class="pilot">
+          <div class="pilot-copy">
+            <div class="eyebrow">Hosted control plane — pilot</div>
+            <p>A live plane is running in preview at <a class="plink" href="https://agent-native-plane.onrender.com/status">agent-native-plane.onrender.com</a>. Requests are reviewed by hand — leave a work email and what you want agents to touch.</p>
+          </div>
+          <form id="pilot-form" class="pilot-form">
+            <input name="name" type="text" placeholder="Name" required maxlength="200">
+            <input name="email" type="email" placeholder="Work email" required maxlength="320">
+            <input name="company" type="text" placeholder="Company (optional)" maxlength="200">
+            <input name="use_case" type="text" placeholder="What should agents be able to do? (optional)" maxlength="2000">
+            <button class="btn p" type="submit">Request pilot access</button>
+            <div id="pilot-status" class="pilot-status" role="status" aria-live="polite"></div>
+          </form>
+        </div>
       </div>
     </div>
   </section>
@@ -217,7 +231,7 @@ sdk.mount(app)</pre>
       agent-native-sdk
     </div>
     <div class="links">
-      <a href="https://github.com/creova-gif/agent-native-sdk/tree/main/docs">Docs</a>
+      <a href="docs.html">Docs</a>
       <a href="https://github.com/creova-gif/agent-native-sdk/tree/main/typescript">TypeScript</a>
       <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/OPERATIONS_RUNBOOK.md">Governance</a>
       <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/THREAT_MODEL.md">Security</a>
@@ -232,5 +246,44 @@ sdk.mount(app)</pre>
   </div>
 </footer>
 
+<script>
+(function () {
+  var form = document.getElementById("pilot-form");
+  var status = document.getElementById("pilot-status");
+  if (!form || !status) return;
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    status.className = "pilot-status";
+    status.textContent = "Sending…";
+    var data = {
+      name: form.name.value.trim(),
+      email: form.email.value.trim(),
+      company: form.company.value.trim() || null,
+      use_case: form.use_case.value.trim() || null,
+      source: "site"
+    };
+    fetch("https://agent-native-plane.onrender.com/v1/pilot-requests", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data)
+    }).then(function (resp) {
+      if (resp.ok) {
+        status.className = "pilot-status ok";
+        status.textContent = "Received — we'll reach out from the pilot queue.";
+        form.reset();
+      } else if (resp.status === 429) {
+        status.className = "pilot-status err";
+        status.textContent = "Rate limited — try again in a minute.";
+      } else {
+        status.className = "pilot-status err";
+        status.textContent = "Couldn't submit (HTTP " + resp.status + ") — open a GitHub issue instead.";
+      }
+    }).catch(function () {
+      status.className = "pilot-status err";
+      status.textContent = "Network error — the plane may be cold-starting; retry in a few seconds.";
+    });
+  });
+})();
+</script>
 </body>
 </html>

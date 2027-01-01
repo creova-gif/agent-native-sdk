@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs — AgentNativeSDK · Your first governed action</title>
+<meta name="description" content="Mount the SDK, preview a mutation with X-Dry-Run, commit under an idempotency key, then roll the transaction back. The whole loop against a live FastAPI app.">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="mast">
+  <div class="wrap">
+    <a class="brand" href="index.html">
+      <svg class="mark" width="30" height="30" viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="6" y="6" width="42" height="42" rx="10" fill="#F5F6F7" stroke="#E2E5E9" stroke-width="3"/>
+        <rect x="14" y="12" width="42" height="42" rx="10" fill="#E5EDFB" stroke="#2F6FED" stroke-width="3"/>
+        <rect x="22" y="18" width="42" height="42" rx="10" fill="#E8930C"/>
+      </svg>
+      AgentNative<span class="sdk">SDK</span>
+      <span class="dock">docs</span>
+    </a>
+    <nav class="nav" aria-label="Docs">
+      <a class="navlink" href="#get-started">Guides</a>
+      <a class="navlink" href="https://github.com/creova-gif/agent-native-sdk#readme">API reference</a>
+      <a class="navlink" href="https://github.com/creova-gif/agent-native-sdk/blob/main/CHANGELOG.md">Changelog</a>
+      <span class="kbd">Search ⌘K</span>
+      <a class="btn p nav" href="https://github.com/creova-gif/agent-native-sdk">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<div class="docs-shell">
+  <div class="wrap docs-grid">
+
+    <nav class="docs-side" aria-label="Documentation">
+      <p class="side-label">Get started</p>
+      <a class="side-link on" href="#install">Quickstart</a>
+      <a class="side-link" href="#install">Installation</a>
+      <a class="side-link" href="#preview">First governed action</a>
+      <p class="side-label">Core concepts</p>
+      <a class="side-link" href="#preview">Dry-run previews</a>
+      <a class="side-link" href="https://github.com/creova-gif/agent-native-sdk#quickstart">Idempotency</a>
+      <a class="side-link" href="#what-happened">Rollback (LIFO)</a>
+      <a class="side-link" href="https://github.com/creova-gif/agent-native-sdk#readme">Error contract</a>
+      <p class="side-label">Operate</p>
+      <a class="side-link" href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/ONBOARDING.md">Governance console</a>
+      <a class="side-link" href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/OPERATIONS_RUNBOOK.md">CLI reference</a>
+      <a class="side-link" href="https://github.com/creova-gif/agent-native-sdk#quickstart">Metrics &amp; audit</a>
+    </nav>
+
+    <article class="docs-main" id="get-started">
+      <header class="docs-head">
+        <p class="eyebrow">Get started · 4 min read</p>
+        <h1>Your first governed action</h1>
+        <p class="lede">Mount the SDK, preview a mutation with <code>X-Dry-Run</code>,
+          commit it under an idempotency key, then roll the transaction back.
+          Everything below runs against a live FastAPI app.</p>
+      </header>
+
+      <section id="install" class="doc-sec">
+        <h2>1 · Install</h2>
+        <div class="codep">
+          <pre><span class="c"># Python 3.12+ — install the SDK straight from the repo (not on PyPI yet)</span>
+pip install git+https://github.com/creova-gif/agent-native-sdk
+
+<span class="c"># or clone and install editable for development</span>
+git clone https://github.com/creova-gif/agent-native-sdk
+cd agent-native-sdk &amp;&amp; uv pip install -e ".[dev]"
+
+<span class="c"># TypeScript client/registry (Node 22+, source-shipped)</span>
+cd typescript &amp;&amp; npm install &amp;&amp; npm test</pre>
+        </div>
+      </section>
+
+      <section id="mount" class="doc-sec">
+        <h2>2 · Mount</h2>
+        <div class="codep">
+          <pre>sdk = AgentNativeSDK(
+    app_name="AcmeCRM",
+    base_url="http://localhost:8000",
+    api_keys={"ansdk_live_acme": "org_acme"},
+    rate_limit_rps=25.0, rate_limit_burst=50,
+)
+sdk.mount(app)   <span class="c"># adds /llms.txt, /mcp/tools.json, /mcp/rpc, /mcp/records</span></pre>
+        </div>
+      </section>
+
+      <section id="preview" class="doc-sec">
+        <h2>3 · Preview → commit → undo</h2>
+        <div class="steps-card">
+          <div class="srow">
+            <span class="sbadge prev">◌</span>
+            <p>Send <code>X-Dry-Run: true</code> — receive a field-level
+              state diff, zero writes.</p>
+          </div>
+          <div class="srow">
+            <span class="sbadge acc">●</span>
+            <p>Commit with <code>Idempotency-Key</code> +
+              <code>X-Agent-Transaction-Id</code>.</p>
+          </div>
+          <div class="srow">
+            <span class="sbadge ink">✕</span>
+            <p>Preview rollback first —
+              <code>GET …/preview-rollback</code> — then execute LIFO
+              compensating undo.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="what-happened" class="doc-sec">
+        <h2>What just happened</h2>
+        <p class="prose">The SDK registered your route in
+          <code>/mcp/tools.json</code>, wrapped it in the error contract,
+          and logged the transaction to the governance ledger. Your agent
+          can now discover, preview, commit, and undo every mutation —
+          with no changes to your business logic.</p>
+        <p class="prose">Try it live: <code>PYTHONPATH=src uvicorn
+          examples.quickstart.app:app --port 8000</code> from a clone, then
+          open <code>http://localhost:8000/mcp/console</code>.</p>
+      </section>
+    </article>
+
+    <aside class="docs-rail" aria-label="On this page">
+      <p class="side-label">On this page</p>
+      <a class="rail-link on" href="#install">1 · Install</a>
+      <a class="rail-link" href="#mount">2 · Mount</a>
+      <a class="rail-link" href="#preview">3 · Preview → commit → undo</a>
+      <a class="rail-link" href="#what-happened">What just happened</a>
+      <div class="next-card">
+        <p class="side-label">Next</p>
+        <a href="#preview">Dry-run previews →</a>
+        <a href="https://github.com/creova-gif/agent-native-sdk#quickstart">Idempotency →</a>
+      </div>
+    </aside>
+
+  </div>
+</div>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="lbrand">
+      <svg class="mark" width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="6" y="6" width="42" height="42" rx="10" fill="#F5F6F7" stroke="#E2E5E9" stroke-width="3"/>
+        <rect x="14" y="12" width="42" height="42" rx="10" fill="#E5EDFB" stroke="#2F6FED" stroke-width="3"/>
+        <rect x="22" y="18" width="42" height="42" rx="10" fill="#E8930C"/>
+      </svg>
+      agent-native-sdk
+    </div>
+    <div class="links">
+      <a href="https://github.com/creova-gif/agent-native-sdk/tree/main/docs">Docs</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk/tree/main/typescript">TypeScript</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/OPERATIONS_RUNBOOK.md">Governance</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk/blob/main/docs/THREAT_MODEL.md">Security</a>
+      <a href="https://agent-native-plane.onrender.com/status">Status</a>
+      <a href="https://github.com/creova-gif/agent-native-sdk">GitHub</a>
+    </div>
+    <div class="legal">
+      <a href="privacy.html">Privacy</a>
+      <a href="terms.html">Terms</a>
+      <span class="ver">v0.4.0</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
