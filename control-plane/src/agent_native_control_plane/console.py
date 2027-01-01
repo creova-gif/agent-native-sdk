@@ -547,7 +547,7 @@ function connectView() {
   const mint = el(`<section class="card" style="cursor:default">
     <h2>1 · Mint an ingestion key</h2>
     <form id="cc-mint"><label>Org id
-      <input name="org_id" required pattern="[A-Za-z0-9_.\-]{1,128}" value="org-a"></label>
+      <input name="org_id" required pattern="[A-Za-z0-9_.-]{1,128}" value="org-a"></label>
     <button class="act" type="submit">Mint key</button></form>
     <div id="cc-out"></div></section>`);
   wrap.appendChild(mint);
@@ -662,7 +662,7 @@ function payoff(steps, cluster, org) {
 function mintPanel(orgId) {
   const p = el(`<section class="card" style="cursor:default" aria-label="Mint org key">
     <h2>Mint ingestion key</h2>
-    <form id="mk"><label>Org id <input name="org_id" required pattern="[A-Za-z0-9_.\\-]{1,128}"
+    <form id="mk"><label>Org id <input name="org_id" required pattern="[A-Za-z0-9_.-]{1,128}"
       value="${esc(orgId)}"></label>
     <button class="act" type="submit">Mint key</button></form>
     <div id="mk-out"></div></section>`);
