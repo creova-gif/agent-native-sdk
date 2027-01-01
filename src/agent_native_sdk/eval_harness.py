@@ -1747,13 +1747,12 @@ def _run_wheel_contents_probe(package_dir: Path) -> tuple[SelfHostProbeResult, i
                 check=False,
             )
         else:
-            # Fallback: ambient pip with the already-installed build backend
-            # (CI has no uv; hatchling is present from the editable install).
+            # Fallback for environments without uv (e.g. CI): ambient pip,
+            # build isolation on so the declared backend (hatchling) resolves.
             proc = subprocess.run(
                 [
                     sys.executable, "-m", "pip", "wheel",
-                    "--no-deps", "--no-build-isolation",
-                    "--wheel-dir", td, str(root),
+                    "--no-deps", "--wheel-dir", td, str(root),
                 ],
                 capture_output=True,
                 text=True,
@@ -1762,7 +1761,11 @@ def _run_wheel_contents_probe(package_dir: Path) -> tuple[SelfHostProbeResult, i
             )
         wheels = list(Path(td).glob("*.whl"))
         if proc.returncode != 0 or not wheels:
-            tail = proc.stderr.strip().splitlines()[-1][:120] if proc.stderr.strip() else "no wheel"
+            tail_lines = [
+                ln for ln in proc.stderr.strip().splitlines()
+                if ln.strip() and not ln.lstrip().startswith("hint:")
+            ]
+            tail = (tail_lines[-1][:120] if tail_lines else "no wheel")
             return (
                 SelfHostProbeResult(
                     probe="wheel_contents",
