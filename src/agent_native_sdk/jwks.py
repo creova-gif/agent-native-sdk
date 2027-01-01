@@ -28,7 +28,7 @@ import socket
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -77,6 +77,7 @@ def _default_transport(
     connect_ip: str | None = None,
     sni_host: str | None = None,
     max_body_bytes: int = MAX_JWKS_BODY_BYTES,
+    header_sink: MutableMapping[str, str] | None = None,
 ) -> tuple[int, bytes]:
     """HTTPS GET with DNS-pinning and a streamed body cap (autoplan T0).
 
@@ -98,6 +99,8 @@ def _default_transport(
         client.stream("GET", request_url, **kwargs) as resp,
     ):
         _reject_oversized_declared(resp.headers.get("content-length"), max_body_bytes)
+        if header_sink is not None:
+            header_sink.update(resp.headers)
         return resp.status_code, _read_capped_body(resp, max_body_bytes)
 
 
@@ -200,6 +203,30 @@ class JWKSFetchMetrics:
     empty_keys: int = 0
     kid_misses: int = 0
     response_too_large: int = 0
+    budget_limited: int = 0
+    overlap_serves: int = 0
+
+
+def _cache_hint_seconds(headers: Mapping[str, str] | None) -> float | None:
+    """Next-refresh hint from the Cache-Control response header.
+
+    ``no-store``/``no-cache`` → refresh at the floor; ``max-age=N`` → the
+    issuer's stated freshness window. The caller clamps to its configured
+    interval so a header can only shorten refreshes, never stretch them.
+    """
+    if not headers:
+        return None
+    cc = next((v for k, v in headers.items() if k.lower() == "cache-control"), "")
+    directives = {part.strip().lower() for part in cc.split(",")}
+    if directives & {"no-store", "no-cache"}:
+        return 0.0
+    max_age = next((d for d in directives if d.startswith("max-age=")), None)
+    if max_age is None:
+        return None
+    try:
+        return max(0.0, float(max_age.split("=", 1)[1]))
+    except ValueError:
+        return None
 
 
 class _LiveKeyView(Mapping[str, str]):
@@ -234,6 +261,8 @@ class RemoteJWKSFetcher:
         fetch_timeout_seconds: float = 5.0,
         jitter_seconds: float = 30.0,
         miss_refresh_cooldown_seconds: float = 60.0,
+        rotation_overlap_seconds: float = 300.0,
+        max_fetches_per_minute: int = 30,
         pinned_keys_by_kid: Mapping[str, str] | None = None,
         transport: TransportFn | None = None,
         resolver: ResolverFn | None = None,
@@ -251,6 +280,8 @@ class RemoteJWKSFetcher:
         self._fetch_timeout = fetch_timeout_seconds
         self._jitter = max(0.0, jitter_seconds)
         self._miss_cooldown = miss_refresh_cooldown_seconds
+        self._overlap = max(0.0, rotation_overlap_seconds)
+        self._fetch_budget = max(0, max_fetches_per_minute)
         self._pinned = dict(pinned_keys_by_kid or {})
         self._transport = transport
         self._body_cap = max_body_bytes
@@ -261,8 +292,13 @@ class RemoteJWKSFetcher:
         self._wake = threading.Event()
         self._closed = threading.Event()
         self._keys: dict[str, str] = {}
+        self._prev_keys: dict[str, str] = {}
+        self._prev_swapped_at: float | None = None
         self._last_fresh_at: float | None = None
         self._last_miss_refresh_at: float = float("-inf")
+        self._next_refresh_hint: float | None = None
+        self._fetch_window_start: float = self._clock()
+        self._fetch_window_count: int = 0
         self._thread: threading.Thread | None = None
         self.metrics = JWKSFetchMetrics()
         self.key_view: Mapping[str, str] = _LiveKeyView(self)
@@ -277,17 +313,33 @@ class RemoteJWKSFetcher:
         with self._lock:
             serving = self.state != "EXPIRED"
             pem = self._keys.get(kid) if serving else None
+            prev_pem = (
+                self._prev_keys.get(kid)
+                if serving
+                and self._prev_swapped_at is not None
+                and self._clock() - self._prev_swapped_at <= self._overlap
+                else None
+            )
         if pem is not None:
             return pem
-        self.metrics.kid_misses += 1
         pinned = self._pinned.get(kid)
-        if pinned is None:
-            self._schedule_miss_refresh()
-        return pinned
+        if pinned is not None:
+            return pinned
+        if prev_pem is not None:
+            self.metrics.overlap_serves += 1
+            return prev_pem
+        self.metrics.kid_misses += 1
+        self._schedule_miss_refresh()
+        return None
 
     def current_kids(self) -> frozenset[str]:
         with self._lock:
             kids = set(self._keys) if self.state != "EXPIRED" else set()
+            if (
+                self._prev_swapped_at is not None
+                and self._clock() - self._prev_swapped_at <= self._overlap
+            ):
+                kids |= set(self._prev_keys)
         return frozenset(kids | set(self._pinned))
 
     @property
@@ -306,15 +358,21 @@ class RemoteJWKSFetcher:
 
     def refresh(self) -> bool:
         """Fetch + parse + atomically swap the key map. Returns True on a fresh swap."""
+        if not self._spend_fetch_budget():
+            self.metrics.budget_limited += 1
+            return False
         try:
-            body = self._fetch_body()
+            body, headers = self._fetch_body()
             keys = self._parse_jwks(body)
             if not keys:
                 self.metrics.empty_keys += 1
                 return False
             with self._lock:
+                self._prev_keys = self._keys
+                self._prev_swapped_at = self._clock() if self._keys else None
                 self._keys = keys
                 self._last_fresh_at = self._clock()
+                self._next_refresh_hint = _cache_hint_seconds(headers)
             self.metrics.successful_fetches += 1
             return True
         except JWKSResponseTooLargeError:
@@ -325,24 +383,32 @@ class RemoteJWKSFetcher:
             self.metrics.fetch_errors += 1
             return False
 
-    def _fetch_body(self) -> bytes:
-        """Resolve+pin DNS, fetch over the egress channel, enforce the body cap."""
+    def _fetch_body(self) -> tuple[bytes, Mapping[str, str] | None]:
+        """Resolve+pin DNS, fetch over the egress channel, enforce the body cap.
+
+        Response headers are captured only on the default transport (for
+        Cache-Control honoring); injected transports return no headers.
+        """
         ips = self._resolve_allowed_ips()
         if self._transport is not None:
             status, body = self._transport(self._url, self._fetch_timeout)
+            headers = None
         else:
+            sink: dict[str, str] = {}
             status, body = _default_transport(
                 self._url,
                 self._fetch_timeout,
                 connect_ip=ips[0],
                 sni_host=self._host,
                 max_body_bytes=self._body_cap,
+                header_sink=sink,
             )
+            headers = sink
         if status != 200:
             raise ValueError(f"JWKS endpoint returned HTTP {status}.")
         if len(body) > self._body_cap:
             raise JWKSResponseTooLargeError(f"JWKS body {len(body)} bytes exceeds {self._body_cap}-byte cap.")
-        return body
+        return body, headers
 
     def start(self) -> None:
         with self._lock:
@@ -368,12 +434,40 @@ class RemoteJWKSFetcher:
 
     def _run(self) -> None:
         while not self._closed.is_set():
-            delay = self._refresh_interval + random.uniform(0.0, self._jitter)
+            delay = self._next_delay()
             self._wake.wait(timeout=delay)
             self._wake.clear()
             if self._closed.is_set():
                 return
             self.refresh()
+
+    def _next_delay(self) -> float:
+        """Seconds until the next background refresh.
+
+        A Cache-Control hint from the last fetch may shorten the wait (an
+        issuer's stated freshness bounds how long we serve the set) but
+        never stretch it past the configured interval — a header cannot
+        pin the cache lazier than configured.
+        """
+        hint = self._next_refresh_hint
+        if hint is not None:
+            return min(max(hint, 15.0), self._refresh_interval)
+        return self._refresh_interval + random.uniform(0.0, self._jitter)
+
+    def _spend_fetch_budget(self) -> bool:
+        """Rolling-minute fetch cap — bounds egress per issuer even if a
+        caller (or a miss-refresh storm) drives ``refresh()`` hot."""
+        if self._fetch_budget <= 0:
+            return True
+        now = self._clock()
+        with self._lock:
+            if now - self._fetch_window_start >= 60.0:
+                self._fetch_window_start = now
+                self._fetch_window_count = 0
+            if self._fetch_window_count >= self._fetch_budget:
+                return False
+            self._fetch_window_count += 1
+        return True
 
     def _schedule_miss_refresh(self) -> None:
         now = self._clock()

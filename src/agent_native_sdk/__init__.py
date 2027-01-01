@@ -45,6 +45,7 @@ from agent_native_sdk.manifest import (
     ManifestVersion,
     SQLiteManifestStore,
     diff_manifest_specs,
+    sign_export_manifest,
     verify_export_files,
     write_export_files,
 )
@@ -162,6 +163,7 @@ __all__ = [
     "resolve_gateway_mode",
     "run_report_card",
     "run_safety_scenarios",
+    "sign_export_manifest",
     "verify_export_files",
     "wrap_async_store",
     "write_export_files",

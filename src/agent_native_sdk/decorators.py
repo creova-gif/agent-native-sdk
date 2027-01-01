@@ -65,6 +65,8 @@ def agent_action(
     reversibility: ReversibilityClass | None = None,
     rollback_confidence: float | None = None,
     external_side_effect: bool | None = None,
+    rate_limit_rps: float | None = None,
+    rate_limit_burst: int | None = None,
 ) -> Callable[[F], F]:
     """Decorate a FastAPI route handler to expose it in /llms.txt and /mcp/tools.json
     with automatic X-Dry-Run previews, Idempotency-Key caching, and compensating rollbacks.
@@ -98,6 +100,8 @@ def agent_action(
                 rollback_confidence=rollback_confidence,
             ),
             external_side_effect=bool(external_side_effect) if external_side_effect is not None else False,
+            rate_limit_rps=rate_limit_rps,
+            rate_limit_burst=rate_limit_burst,
         )
         setattr(func, AGENT_ACTION_ATTR, spec)
         return func

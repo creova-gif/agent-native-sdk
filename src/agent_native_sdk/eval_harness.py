@@ -1737,25 +1737,29 @@ def _run_wheel_contents_probe(package_dir: Path) -> tuple[SelfHostProbeResult, i
             False,
         )
     uv_bin = shutil.which("uv")
-    if uv_bin is None:
-        return (
-            SelfHostProbeResult(
-                probe="wheel_contents",
-                observed="skipped — no wheel builder (uv) on PATH",
-                correct=True,
-            ),
-            0,
-            0,
-            False,
-        )
     with tempfile.TemporaryDirectory() as td:
-        proc = subprocess.run(
-            [uv_bin, "build", "--wheel", "--out-dir", td, str(root)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
+        if uv_bin is not None:
+            proc = subprocess.run(
+                [uv_bin, "build", "--wheel", "--out-dir", td, str(root)],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        else:
+            # Fallback: ambient pip with the already-installed build backend
+            # (CI has no uv; hatchling is present from the editable install).
+            proc = subprocess.run(
+                [
+                    sys.executable, "-m", "pip", "wheel",
+                    "--no-deps", "--no-build-isolation",
+                    "--wheel-dir", td, str(root),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
         wheels = list(Path(td).glob("*.whl"))
         if proc.returncode != 0 or not wheels:
             tail = proc.stderr.strip().splitlines()[-1][:120] if proc.stderr.strip() else "no wheel"

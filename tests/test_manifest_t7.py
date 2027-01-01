@@ -8,6 +8,8 @@ the HTTP surface.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from collections.abc import Generator
 from pathlib import Path
@@ -271,6 +273,47 @@ def test_iter_lines_and_record_only_on_completion() -> None:
     detail = events[0].detail
     assert detail["count"] == 3 and detail["export_id"] == export_id2
     assert len(detail["entry_sha256"]) == 3 and detail["chain_sha256"]
+
+
+def test_signed_export_manifest_verifies() -> None:
+    """P3 — optional HMAC-SHA256 signature adds authenticity on top of the
+    SHA-256 integrity chain; unsigned stays the default."""
+    records = InMemoryIdempotencyStore()
+    manifests = InMemoryManifestStore()
+    _seed_records(records, ORG_A, ["k1", "k2"])
+    exporter = AuditExporter(
+        record_store=records, manifest_store=manifests, signing_key="audit-key-1"
+    )
+    manifest = exporter.export_and_record(org_id=ORG_A, seq_lo=1, seq_hi=10, actor="a")
+
+    sig = manifest.pop("signature")
+    assert sig["algorithm"] == "hmac-sha256"
+    assert sig["key_id"] == hashlib.sha256(b"audit-key-1").hexdigest()[:12]
+    canonical = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    expected = hmac.new(b"audit-key-1", canonical, hashlib.sha256).hexdigest()
+    assert sig["value"] == expected
+    # wrong key → different signature
+    forged = hmac.new(b"audit-key-2", canonical, hashlib.sha256).hexdigest()
+    assert forged != sig["value"]
+    # recorded export event carries the signature too
+    events = manifests.list_events(ORG_A, kind="export")
+    assert events[0].detail["signature"]["value"] == expected
+    # default exporter still emits unsigned manifests
+    plain = AuditExporter(record_store=records, manifest_store=manifests)
+    assert "signature" not in plain.build_manifest(
+        org_id=ORG_A, seq_lo=1, seq_hi=10, actor="a"
+    )
+
+
+def test_sdk_ctor_threads_audit_signing_key() -> None:
+    sdk = AgentNativeSDK(
+        app_name="SignedApp",
+        store=InMemoryIdempotencyStore(),
+        audit_signing_key="audit-key-1",
+    )
+    assert sdk.audit_exporter.signing_key == "audit-key-1"
 
 
 def test_verify_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

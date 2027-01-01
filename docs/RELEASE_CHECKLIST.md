@@ -3,6 +3,13 @@
 Run before tagging any release. Every gate must be green; no exceptions
 committed "temporarily".
 
+**Automation:** `python scripts/release_check.py` runs every mechanically-
+checkable gate below (plus version parity, CHANGELOG presence, and secret
+scans) and prints the manual items that still need human sign-off. Tags
+`v*` trigger `.github/workflows/publish.yml`, which re-runs the gates,
+builds SDK + control-plane distributions, and drafts a GitHub release
+(PyPI publishing stays disabled until `PUBLISH_TO_PYPI` is set).
+
 ## Gates
 
 - [ ] `ruff check src tests python examples benchmarks` — clean

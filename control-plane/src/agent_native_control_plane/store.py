@@ -102,6 +102,19 @@ class OrgRow:
     events_total: int
     committed_records: int
     clusters: list[str] = field(default_factory=list)
+    contact_email: str | None = None
+
+
+@dataclass(slots=True)
+class PilotRequestRow:
+    request_id: str
+    name: str
+    email: str
+    company: str | None
+    use_case: str | None
+    source: str | None
+    status: str
+    created_at: str
 
 
 @dataclass(slots=True)
@@ -334,6 +347,13 @@ class PlaneStore(Protocol):
     ) -> list[ClusterRow]: ...
 
     def list_orgs(self, *, org_id: str | None = None) -> list[OrgRow]: ...
+    def set_org_contact(self, *, org_id: str, contact_email: str | None, actor: str) -> None: ...
+    def create_pilot_request(
+        self, *, request_id: str, name: str, email: str,
+        company: str | None, use_case: str | None, source: str | None,
+        created_at: str,
+    ) -> PilotRequestRow: ...
+    def list_pilot_requests(self, *, limit: int) -> list[PilotRequestRow]: ...
 
     def iter_records(
         self, *, org_id: str, since_seq: int, limit: int,
@@ -580,6 +600,24 @@ CREATE TABLE IF NOT EXISTS org_keys (
     revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_keys_org ON org_keys (org_id);
+
+CREATE TABLE IF NOT EXISTS org_contacts (
+    org_id TEXT PRIMARY KEY,
+    contact_email TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pilot_requests (
+    request_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    company TEXT,
+    use_case TEXT,
+    source TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pilot_created ON pilot_requests (created_at);
 
 CREATE TABLE IF NOT EXISTS operator_audit (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1155,6 +1193,12 @@ class SQLitePlaneStore:
             """,
             params,
         ).fetchall()
+        contacts = {
+            r["org_id"]: r["contact_email"]
+            for r in self._require()
+            .execute("SELECT org_id, contact_email FROM org_contacts")
+            .fetchall()
+        }
         result = []
         for r in rows:
             clusters = self._require().execute(
@@ -1167,9 +1211,75 @@ class SQLitePlaneStore:
                     events_total=r["events_total"],
                     committed_records=r["committed_records"],
                     clusters=[c["cluster_id"] for c in clusters],
+                    contact_email=contacts.get(r["org_id"]),
                 )
             )
         return result
+
+    def set_org_contact(self, *, org_id: str, contact_email: str | None, actor: str) -> None:
+        now = _utcnow()
+        with self._lock:
+            conn = self._require()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if contact_email is None:
+                    conn.execute("DELETE FROM org_contacts WHERE org_id = ?", (org_id,))
+                else:
+                    conn.execute(
+                        "INSERT INTO org_contacts (org_id, contact_email, updated_at) "
+                        "VALUES (?,?,?) ON CONFLICT(org_id) DO UPDATE SET "
+                        "contact_email=excluded.contact_email, updated_at=excluded.updated_at",
+                        (org_id, contact_email, now),
+                    )
+                conn.execute(
+                    "INSERT INTO operator_audit (actor, action, target, org_id, "
+                    "occurred_at, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        actor,
+                        "org.contact_set" if contact_email is not None else "org.contact_cleared",
+                        org_id,
+                        org_id,
+                        now,
+                        json.dumps({"contact_email": contact_email}),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def create_pilot_request(
+        self, *, request_id: str, name: str, email: str,
+        company: str | None, use_case: str | None, source: str | None,
+        created_at: str,
+    ) -> PilotRequestRow:
+        with self._lock:
+            self._require().execute(
+                "INSERT INTO pilot_requests (request_id, name, email, company, "
+                "use_case, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (request_id, name, email, company, use_case, source, created_at),
+            )
+            self._require().commit()
+        return PilotRequestRow(
+            request_id=request_id, name=name, email=email, company=company,
+            use_case=use_case, source=source, status="new", created_at=created_at,
+        )
+
+    def list_pilot_requests(self, *, limit: int) -> list[PilotRequestRow]:
+        rows = self._require().execute(
+            "SELECT request_id, name, email, company, use_case, source, "
+            "status, created_at FROM pilot_requests "
+            "ORDER BY created_at DESC LIMIT ?",
+            (max(1, min(limit, 500)),),
+        ).fetchall()
+        return [
+            PilotRequestRow(
+                request_id=r["request_id"], name=r["name"], email=r["email"],
+                company=r["company"], use_case=r["use_case"], source=r["source"],
+                status=r["status"], created_at=r["created_at"],
+            )
+            for r in rows
+        ]
 
     def iter_records(
         self, *, org_id: str, since_seq: int, limit: int,
@@ -2507,6 +2617,8 @@ class PostgresPlaneStore:
                 params,
             )
             rows = cur.fetchall()
+            cur.execute("SELECT org_id, contact_email FROM org_contacts")
+            contacts = {c[0]: c[1] for c in cur.fetchall()}
             result = []
             for r in rows:
                 cur.execute(
@@ -2518,9 +2630,67 @@ class PostgresPlaneStore:
                     OrgRow(
                         org_id=r[0], events_total=r[1], committed_records=r[2],
                         clusters=[c[0] for c in cur.fetchall()],
+                        contact_email=contacts.get(r[0]),
                     )
                 )
         return result
+
+    def set_org_contact(self, *, org_id: str, contact_email: str | None, actor: str) -> None:
+        now = _utcnow()
+        with self._conn().cursor() as cur, self._conn().transaction():
+            if contact_email is None:
+                cur.execute("DELETE FROM org_contacts WHERE org_id = %s", (org_id,))
+            else:
+                cur.execute(
+                    "INSERT INTO org_contacts (org_id, contact_email, updated_at) "
+                    "VALUES (%s,%s,%s) ON CONFLICT (org_id) DO UPDATE SET "
+                    "contact_email=EXCLUDED.contact_email, updated_at=EXCLUDED.updated_at",
+                    (org_id, contact_email, now),
+                )
+            cur.execute(
+                "INSERT INTO operator_audit (actor, action, target, org_id, "
+                "occurred_at, detail_json) VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    actor,
+                    "org.contact_set" if contact_email is not None else "org.contact_cleared",
+                    org_id,
+                    org_id,
+                    now,
+                    json.dumps({"contact_email": contact_email}),
+                ),
+            )
+
+    def create_pilot_request(
+        self, *, request_id: str, name: str, email: str,
+        company: str | None, use_case: str | None, source: str | None,
+        created_at: str,
+    ) -> PilotRequestRow:
+        with self._conn().cursor() as cur, self._conn().transaction():
+            cur.execute(
+                "INSERT INTO pilot_requests (request_id, name, email, company, "
+                "use_case, source, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (request_id, name, email, company, use_case, source, created_at),
+            )
+        return PilotRequestRow(
+            request_id=request_id, name=name, email=email, company=company,
+            use_case=use_case, source=source, status="new", created_at=created_at,
+        )
+
+    def list_pilot_requests(self, *, limit: int) -> list[PilotRequestRow]:
+        with self._conn().cursor() as cur:
+            cur.execute(
+                "SELECT request_id, name, email, company, use_case, source, "
+                "status, created_at FROM pilot_requests "
+                "ORDER BY created_at DESC LIMIT %s",
+                (max(1, min(limit, 500)),),
+            )
+            return [
+                PilotRequestRow(
+                    request_id=r[0], name=r[1], email=r[2], company=r[3],
+                    use_case=r[4], source=r[5], status=r[6], created_at=r[7],
+                )
+                for r in cur.fetchall()
+            ]
 
     def iter_records(
         self, *, org_id: str, since_seq: int, limit: int,
@@ -3530,6 +3700,24 @@ CREATE TABLE IF NOT EXISTS org_keys (
     revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_keys_org ON org_keys (org_id);
+
+CREATE TABLE IF NOT EXISTS org_contacts (
+    org_id TEXT PRIMARY KEY,
+    contact_email TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pilot_requests (
+    request_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    company TEXT,
+    use_case TEXT,
+    source TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pilot_created ON pilot_requests (created_at);
 
 CREATE TABLE IF NOT EXISTS operator_audit (
     seq BIGSERIAL PRIMARY KEY,

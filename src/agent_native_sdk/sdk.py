@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -118,6 +119,7 @@ from agent_native_sdk.routes.helpers import (
     _try_parse_raw_dict,
     _validate_action_timeout,
     _validate_request_inputs,
+    extract_request_transaction_id,
 )
 from agent_native_sdk.security import (
     GatewayMode,
@@ -178,6 +180,7 @@ class AgentNativeSDK:
         egress_db_path: str | None = None,
         egress_max_pending: int = 50_000,
         cluster_id: str = "default",
+        audit_signing_key: str | None = None,
     ) -> None:
         self.app_name = app_name
         self.app_version = app_version
@@ -194,6 +197,8 @@ class AgentNativeSDK:
         self.mode: GatewayMode = resolve_gateway_mode(mode)
         self.enable_console = enable_console
         self.rate_limiter: TenantRateLimiter | None = _resolve_rate_limiter(rate_limit_rps, rate_limit_burst)
+        self._action_rate_limiters: dict[str, TenantRateLimiter] = {}
+        self._action_limiter_lock = threading.Lock()
         self.delegation_policy = delegation_policy
         self.rollback_claim_ttl_seconds = _coerce_duration_seconds(
             rollback_claim_ttl_seconds, field="rollback_claim_ttl_seconds"
@@ -208,7 +213,11 @@ class AgentNativeSDK:
             self.manifest_store,
             spec_provider=lambda: self.generate_mcp_manifest().model_dump(),
         )
-        self.audit_exporter = AuditExporter(record_store=self.store, manifest_store=self.manifest_store)
+        self.audit_exporter = AuditExporter(
+            record_store=self.store,
+            manifest_store=self.manifest_store,
+            signing_key=audit_signing_key,
+        )
         self.egress_queue: EgressQueue | None = None
         if egress_db_path is not None:
             try:
@@ -572,7 +581,7 @@ class AgentNativeSDK:
         err_resp = build_validation_error_response(errors, spec=spec, raw_body=raw_body)
         request.state.agent_error_code = err_resp.error_code
         request.state.is_agent_error = True
-        apply_error_contract(err_resp, 422)
+        apply_error_contract(err_resp, 422, transaction_id=extract_request_transaction_id(request))
         resp = JSONResponse(status_code=422, content=err_resp.model_dump())
         return _maybe_apply_gateway_headers(request.url.path, resp)
 
@@ -585,7 +594,12 @@ class AgentNativeSDK:
         request.state.agent_error_code = err_resp.error_code
         request.state.is_agent_error = True
         trace_id = getattr(request.state, "trace_id", None)
-        apply_error_contract(err_resp, exc.status_code, trace_id=trace_id)
+        apply_error_contract(
+            err_resp,
+            exc.status_code,
+            trace_id=trace_id,
+            transaction_id=extract_request_transaction_id(request),
+        )
         resp = JSONResponse(status_code=exc.status_code, content=err_resp.model_dump())
         if exc.status_code >= 500 and trace_id:
             resp.headers["X-Agent-Trace-Id"] = trace_id
@@ -869,6 +883,7 @@ class AgentNativeSDK:
             status_code,
             trace_id=ctx.trace_id,
             retry_after_seconds=int(retry_after) if retry_after is not None else None,
+            transaction_id=ctx.transaction_id,
         )
         resp = JSONResponse(status_code=status_code, content=err_resp.model_dump())
         if status_code >= 500:
@@ -955,7 +970,7 @@ class AgentNativeSDK:
             err = build_action_error_response(exc, spec=ctx.spec, payload=raw_body)
             request.state.agent_error_code = err.error_code
             request.state.is_agent_error = True
-            apply_error_contract(err, exc.status_code, trace_id=ctx.trace_id)
+            apply_error_contract(err, exc.status_code, trace_id=ctx.trace_id, transaction_id=ctx.transaction_id)
             return JSONResponse(status_code=exc.status_code, content=err.model_dump())
         except Exception as exc:
             raw_body = getattr(request.state, "agent_raw_body", None)
@@ -967,7 +982,7 @@ class AgentNativeSDK:
             )
             request.state.agent_error_code = err.error_code
             request.state.is_agent_error = True
-            apply_error_contract(err, 500, trace_id=ctx.trace_id)
+            apply_error_contract(err, 500, trace_id=ctx.trace_id, transaction_id=ctx.transaction_id)
             resp = JSONResponse(status_code=500, content=err.model_dump())
             resp.headers["X-Agent-Trace-Id"] = ctx.trace_id
             return resp
@@ -1225,18 +1240,45 @@ class AgentNativeSDK:
             return self._finalize_error_model(ctx, 422, val_err)
         return await self._dispatch_validated_action(ctx, request, call_next, validated_payload)
 
+    def _action_rate_limiter_for(self, spec: ActionSpec) -> TenantRateLimiter | None:
+        if spec.rate_limit_rps is None:
+            return None
+        limiter = self._action_rate_limiters.get(spec.name)
+        if limiter is None:
+            with self._action_limiter_lock:
+                limiter = self._action_rate_limiters.setdefault(
+                    spec.name, TenantRateLimiter(spec.rate_limit_rps, spec.rate_limit_burst)
+                )
+        return limiter
+
+    def check_action_rate_limit(self, spec: ActionSpec, org_id: str) -> RateLimitDecision | None:
+        """Per-action token bucket layered over the org bucket; returns the denying decision."""
+        limiter = self._action_rate_limiter_for(spec)
+        if limiter is None:
+            return None
+        decision = limiter.check(org_id)
+        return None if decision.allowed else decision
+
     def _check_action_rate_limit(
         self,
         ctx: _ActionContext,
         request: AnyRequest,
     ) -> tuple[RateLimitDecision | None, Response | None]:
-        if self.rate_limiter is None or request.url.hostname == "agent-rpc.internal":
+        if request.url.hostname == "agent-rpc.internal":
             return None, None
-        decision = self.rate_limiter.check(ctx.org_id)
-        if decision.allowed:
-            return decision, None
-        err = _build_rate_limit_error(ctx.spec, decision)
-        return decision, apply_rate_limit_headers(self._finalize_error_model(ctx, 429, err), decision)
+        decision: RateLimitDecision | None = None
+        if self.rate_limiter is not None:
+            decision = self.rate_limiter.check(ctx.org_id)
+            if not decision.allowed:
+                err = _build_rate_limit_error(ctx.spec, decision)
+                return decision, apply_rate_limit_headers(self._finalize_error_model(ctx, 429, err), decision)
+        action_decision = self.check_action_rate_limit(ctx.spec, ctx.org_id)
+        if action_decision is not None:
+            err = _build_rate_limit_error(ctx.spec, action_decision, per_action=True)
+            return action_decision, apply_rate_limit_headers(
+                self._finalize_error_model(ctx, 429, err), action_decision
+            )
+        return decision, None
 
     async def _dispatch_rate_checked(
         self,
@@ -1591,6 +1633,40 @@ class AgentNativeSDK:
                 "- **Self-Correcting Errors:** Validation (`422`), rate-limit (`429`), and domain (`400`/`409`) "
                 "errors return `field_hints` and redacted `retry_example` payloads so you can fix parameters "
                 "in a single retry."
+            ),
+            "",
+            "## Rollback Preview Contract",
+            "",
+            (
+                "- `GET /mcp/rollback/{idempotency_key}/preview` — non-destructive preview of a "
+                "single-action rollback. Mutates nothing."
+            ),
+            (
+                "- `GET /mcp/transactions/{transaction_id}/preview-rollback` — non-destructive "
+                "LIFO preview of a multi-step transaction rollback. Mutates nothing."
+            ),
+            (
+                "- Response body (`RollbackPreview`): `org_id`, `idempotency_key` or `transaction_id`, "
+                "`would_rollback_count` (active steps), `reversible` (all steps undoable), "
+                "`lifo_actions` (action names in rollback execution order — last committed first), "
+                "`warnings`, and `steps[]`."
+            ),
+            (
+                "- Each `steps[]` entry: `idempotency_key`, `action_name`, `method`, `path`, "
+                "`reversible` (false marks steps that cannot be compensated), and the redacted "
+                "`pre_state_snapshot` used to restore prior state. Steps arrive LIFO-ordered."
+            ),
+            "",
+            "## Audit Records",
+            "",
+            (
+                "- `GET /mcp/records?limit=N` — newest-first audit records for the org scope "
+                "(default `limit=50`, capped)."
+            ),
+            (
+                "- `GET /mcp/records?since_seq=<seq>&limit=N` — forward cursor paging. Response adds "
+                "`next_since_seq` (pass back to continue) and `gaps` (skipped seq positions); "
+                "empty `records` with `next_since_seq` means catch-up complete."
             ),
             "",
             "## Available Agent Actions",

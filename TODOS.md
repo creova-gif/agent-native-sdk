@@ -112,6 +112,19 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   whitelisted same-origin `/mcp/fonts/{name}` + `/console/fonts/`
   routes; diagnostics response exposes limiter config + burst headroom;
   `TenantRateLimiter.peek` added for read-only usage display.
+  **T11b.22 backlog sweep landed (2026-12):** all five opt-in delights
+  shipped (`since_seq` cursor on `/mcp/records`, llms.txt
+  rollback-preview contract docs, `transaction_id` echo on error
+  envelopes, per-action `rate_limit_rps`/`rate_limit_burst` overrides on
+  HTTP + RPC paths, `scripts/release_check.py` + tag-triggered
+  `publish.yml`); org-contact capture (`contact_email` on org records +
+  `set_org_contact` write path, both stores); public
+  `POST /v1/pilot-requests` intake (rate-limited, CORS-scoped to the
+  site origin via `PLANE_PILOT_*`) + admin list + site CTA form; XG-0
+  docs page (`site/docs.html`); and the P3 slice — JWKS extras
+  (rotation-overlap window, Cache-Control honoring, per-issuer fetch
+  budget) + optional HMAC-SHA256 signed export manifests on both SDK
+  (`audit_signing_key`) and plane (`PLANE_AUDIT_SIGNING_KEY`).
   **Demand-gated
   per gate TD-2a (2026-11-30):** T11b build proceeds on the narrower-MVP-slice
   release condition per owner direction. **T11a spec gates
@@ -174,11 +187,15 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
 
 - **What:** Remaining transport hardening beyond the shipped streamed 256KB
   cap + DNS-rebind connect pinning + `jwks_response_too_large` metric
-  (commit `448045f`): e.g. `kid`-rotation overlap windows, JWKS `Cache-Control`
-  honoring beyond the current refresh cadence, and per-issuer fetch budgets.
-- **Status:** **Deferred.** Core TOCTOU/memory-exhaustion vectors are closed;
-  extras are optimization/hardening, not open vulnerabilities.
-- **Priority:** P3.
+  (commit `448045f`): `kid`-rotation overlap windows
+  (`rotation_overlap_seconds`, default 300s), JWKS `Cache-Control`
+  honoring (`max-age`/`no-store`/`no-cache` shorten the next refresh but
+  never stretch it past the configured interval), and a per-issuer
+  rolling-minute fetch budget (`max_fetches_per_minute`, default 30).
+- **Status:** **Landed** (T11b.22) — all three extras shipped on
+  `RemoteJWKSFetcher`; injected transports see no Cache-Control hint
+  (default-transport only).
+- **Priority:** done.
 
 ## Governance & Export Follow-ups
 
@@ -192,12 +209,17 @@ what remains is genuinely deferred, demand-gated, or pending owner opt-in.
   one manifest namespace.
 - **Priority:** P3 · **Depends on:** design-partner demand.
 
-### Signed audit exports (EXP-E-SIGN, deferred per D11)
+### Signed audit exports (EXP-E-SIGN)
 
-- **What:** Ed25519/HMAC signing of export manifests. **Deferred per D11:**
-  unsigned + SHA-256 checksum manifest shipped; signing returns only if a
-  compliance regime requires non-repudiation the holder can't self-provide.
-- **Priority:** P3.
+- **What:** Optional HMAC-SHA256 `signature` block on `agent-sdk-audit-export/1`
+  manifests — authenticity on top of the integrity chain. SDK:
+  `AgentNativeSDK(audit_signing_key=...)` / `AuditExporter.signing_key` /
+  `sign_export_manifest`. Plane: `PLANE_AUDIT_SIGNING_KEY` signs every
+  recorded export. `key_id` is a SHA-256 key fingerprint for rotation
+  identification. Unsigned remains the default per D11; Ed25519 stays a
+  future upgrade path.
+- **Status:** **Landed** (T11b.22).
+- **Priority:** done.
 
 ## Delight Items (opt-in pending — owner: Justin Mafie)
 
@@ -205,11 +227,11 @@ Carryover delights from the v0.4 plan; each decided at the next delight
 opt-in ceremony. Delight #5 (README quickstart) was promoted into committed
 work as T0.6 and is no longer pending.
 
-- [ ] `GET /mcp/records` cursor pagination params
-- [ ] `/llms.txt` section documenting rollback-preview endpoints
-- [ ] `X-Agent-Transaction-Id` echo on error responses
-- [ ] Per-action `rate_limit_rps` overrides
-- [ ] Automated publish workflows (release checklist automation beyond T10 asserts)
+- [x] `GET /mcp/records` cursor pagination params — `?since_seq=` forward cursor (T11b.22)
+- [x] `/llms.txt` section documenting rollback-preview endpoints — `RollbackPreview`/`RollbackPreviewStep` contract + `since_seq` (T11b.22)
+- [x] `X-Agent-Transaction-Id` echo on error responses — `transaction_id` field on `AgentErrorResponse` (T11b.22)
+- [x] Per-action `rate_limit_rps`/`rate_limit_burst` overrides — `@agent_action` fields, per-action buckets on HTTP + RPC paths (T11b.22)
+- [x] Automated publish workflows — `scripts/release_check.py` gate runner + tag-triggered `.github/workflows/publish.yml` (T11b.22)
 
 ## Completed / Superseded (removed from tracking)
 

@@ -46,6 +46,7 @@ from agent_native_control_plane.billing import (
 from agent_native_control_plane.console import create_console_router
 from agent_native_control_plane.errors import typed_error
 from agent_native_control_plane.ingest import create_ingest_router
+from agent_native_control_plane.pilot import create_pilot_router
 from agent_native_control_plane.pull import (
     AdminAuthRequired,
     PullPoller,
@@ -85,6 +86,9 @@ class _PlaneConfig:
     ingest_rate_per_min: int
     retention_days: float
     audit_retention_days: float
+    pilot_rate_per_min: int
+    pilot_cors_origin: str | None
+    audit_signing_key: str | None
 
 
 def config_from_env() -> _PlaneConfig:
@@ -115,6 +119,17 @@ def config_from_env() -> _PlaneConfig:
         audit_retention_days=float(
             os.environ.get("PLANE_AUDIT_RETENTION_DAYS", "731")
         ),
+        # Unauthenticated pilot-intake cap (requests/min per client IP).
+        # 0 disables the cap; CORS origin None leaves the endpoint
+        # same-origin only (no preflight headers emitted).
+        pilot_rate_per_min=int(
+            os.environ.get("PLANE_PILOT_RATE_PER_MIN", "5")
+        ),
+        pilot_cors_origin=os.environ.get("PLANE_PILOT_CORS_ORIGIN"),
+        # §4.6/D11 — when set, export manifests carry an hmac-sha256
+        # signature block over the canonical manifest (authenticity on
+        # top of the integrity chain). Unset keeps unsigned exports.
+        audit_signing_key=os.environ.get("PLANE_AUDIT_SIGNING_KEY"),
     )
 
 
@@ -186,6 +201,10 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.state.fresh_seconds = cfg.fresh_seconds
     app.state.ingest_rate_per_min = cfg.ingest_rate_per_min
     app.state.ingest_windows = {}
+    app.state.pilot_rate_per_min = cfg.pilot_rate_per_min
+    app.state.audit_signing_key = cfg.audit_signing_key
+    app.state.pilot_windows = {}
+    app.state.pilot_cors_origin = cfg.pilot_cors_origin
 
     @app.middleware("http")
     async def _body_cap(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -230,6 +249,7 @@ def create_app(store: PlaneStore | None = None) -> FastAPI:
     app.include_router(create_actuate_router())
     app.include_router(create_alerts_router())
     app.include_router(create_status_router())
+    app.include_router(create_pilot_router())
     app.include_router(create_console_router())
     return app
 

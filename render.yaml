@@ -26,6 +26,19 @@ services:
         generateValue: true
       - key: PLANE_PULL_MASTER_KEY
         generateValue: true
+      # Public pilot intake (POST /v1/pilot-requests): CORS-scoped to the
+      # marketing-site origin; per-IP rate cap. Unset CORS origin leaves
+      # the endpoint same-origin only.
+      - key: PLANE_PILOT_CORS_ORIGIN
+        sync: false
+      - key: PLANE_PILOT_RATE_PER_MIN
+        value: "5"
+      # Optional: set PLANE_AUDIT_SIGNING_KEY in the Dashboard to attach
+      # HMAC-SHA256 signature blocks to recorded export manifests
+      # (authenticity on top of the integrity chain; unsigned stays
+      # the default per D11).
+      - key: PLANE_AUDIT_SIGNING_KEY
+        sync: false
       # Optional: set PLANE_SMTP_HOST/PORT/USER/PASSWORD/FROM in the Dashboard
       # to enable mailto: alert delivery; absent PLANE_SMTP_HOST the channel
       # stays disabled.

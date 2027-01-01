@@ -100,6 +100,7 @@ redact_sensitive_data = _security.redact_sensitive_data
 resolve_gateway_mode = _security.resolve_gateway_mode
 run_report_card = _eval_report.run_report_card
 run_safety_scenarios = _eval_report.run_safety_scenarios
+sign_export_manifest = _manifest.sign_export_manifest
 verify_export_files = _manifest.verify_export_files
 wrap_async_store = _async_stores.wrap_async_store
 write_export_files = _manifest.write_export_files
@@ -174,6 +175,7 @@ __all__ = [
     "resolve_gateway_mode",
     "run_report_card",
     "run_safety_scenarios",
+    "sign_export_manifest",
     "verify_export_files",
     "wrap_async_store",
     "write_export_files",

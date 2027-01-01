@@ -28,6 +28,16 @@ def parse_records_limit(raw_limit: str | None) -> int:
         return 50
 
 
+def parse_records_since_seq(raw: str | None) -> int | None:
+    """Parse optional ``since_seq`` cursor; negative values clamp to 0."""
+    if raw is None:
+        return None
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return None
+
+
 def serialize_redacted_record(record: StoredIdempotencyRecord) -> dict[str, Any]:
     """Serialize an idempotency record with sensitive payloads redacted and lease/header secrets omitted."""
     return {
@@ -55,13 +65,28 @@ def build_records_payload(
     org_id: str,
     *,
     limit: int = 50,
+    since_seq: int | None = None,
 ) -> dict[str, Any]:
-    """Build tenant-scoped redacted records response for GET /mcp/records."""
+    """Build tenant-scoped redacted records response for GET /mcp/records.
+
+    Without ``since_seq`` the response is the newest-first window (legacy
+    shape). With ``since_seq`` it pages forward by sequence — the same
+    ``iter_records_range`` primitive pull federation uses — and carries
+    ``next_since_seq``/``gaps`` so callers can drain the ledger.
+    """
     org = normalize_org_id(org_id)
-    records = store.list_recent_records(org_id=org, limit=limit)
+    if since_seq is None:
+        records = store.list_recent_records(org_id=org, limit=limit)
+        return {
+            "org_id": org,
+            "records": [serialize_redacted_record(rec) for rec in records],
+        }
+    page = store.iter_records_range(org, seq_lo=since_seq, seq_hi=2**63 - 1, limit=limit)
     return {
         "org_id": org,
-        "records": [serialize_redacted_record(rec) for rec in records],
+        "records": [serialize_redacted_record(rec) for rec in page.records],
+        "next_since_seq": page.next_since_seq,
+        "gaps": page.gaps,
     }
 
 

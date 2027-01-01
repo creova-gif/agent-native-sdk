@@ -41,11 +41,11 @@ _GOVERNANCE_HEADER_META_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _GOVERNANCE_LOWER_NAMES = frozenset(hdr.lower() for hdr, _ in _GOVERNANCE_HEADER_META_KEYS)
 
 
-def _rpc_error(req_id: Any, code: int, message: str, data: str | None = None) -> JSONResponse:
+def _rpc_error(req_id: Any, code: int, message: str, data: str | dict[str, Any] | None = None) -> JSONResponse:
     safe_id = req_id if isinstance(req_id, (str, int, float)) or req_id is None else None
     error: dict[str, Any] = {"code": code, "message": message}
     if data is not None:
-        error["data"] = {"param": data}
+        error["data"] = data if isinstance(data, dict) else {"param": data}
     return JSONResponse(
         status_code=200,
         content={"jsonrpc": "2.0", "id": safe_id, "error": error},
@@ -188,6 +188,14 @@ async def _handle_tools_call(
     spec, arguments, err_msg, err_param = _validate_call_params(sdk, params)
     if err_msg is not None or spec is None or arguments is None:
         return _rpc_error(req_id, -32602, err_msg or "Invalid params", data=err_param)
+    rl_decision = sdk.check_action_rate_limit(spec, sdk._auth_org(request))
+    if rl_decision is not None:
+        return _rpc_error(
+            req_id,
+            -32000,
+            "ACTION_RATE_LIMITED",
+            data={"error_code": "RATE_LIMIT_EXCEEDED", "retry_after_seconds": rl_decision.retry_after_seconds},
+        )
     target_path, path_err, path_param = _substitute_path_params(spec, arguments)
     if path_err is not None or target_path is None:
         return _rpc_error(

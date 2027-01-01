@@ -20,6 +20,7 @@ from agent_native_sdk.console import (
     build_approvals_payload,
     build_records_payload,
     parse_records_limit,
+    parse_records_since_seq,
     render_console_html,
 )
 from agent_native_sdk.errors import apply_error_contract
@@ -38,6 +39,7 @@ from agent_native_sdk.routes.helpers import (
     _resolve_metrics_org,
     _resolve_rpc_rate_org,
     _rollback_http_response,
+    extract_request_transaction_id,
 )
 from agent_native_sdk.rpc import handle_mcp_rpc
 from agent_native_sdk.security import (
@@ -128,7 +130,8 @@ async def metrics_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Response
 async def records_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Response:
     org_id = sdk._auth_org(request)
     limit = parse_records_limit(request.query_params.get("limit"))
-    payload = build_records_payload(sdk.store, org_id, limit=limit)
+    since_seq = parse_records_since_seq(request.query_params.get("since_seq"))
+    payload = build_records_payload(sdk.store, org_id, limit=limit, since_seq=since_seq)
     return apply_security_headers(JSONResponse(status_code=200, content=payload))
 
 
@@ -161,7 +164,12 @@ def _rpc_rate_limit(
     if decision.allowed:
         return decision, None
     err = _build_rate_limit_error(None, decision)
-    apply_error_contract(err, 429, retry_after_seconds=int(decision.retry_after_seconds))
+    apply_error_contract(
+        err,
+        429,
+        retry_after_seconds=int(decision.retry_after_seconds),
+        transaction_id=extract_request_transaction_id(request),
+    )
     resp = apply_rate_limit_headers(JSONResponse(status_code=429, content=err.model_dump()), decision)
     return decision, apply_security_headers(resp)
 
@@ -171,7 +179,7 @@ async def mcp_rpc_endpoint(sdk: AgentNativeSDK, request: AnyRequest) -> Response
     raw_bytes = await request.body()
     if len(raw_bytes) > sdk.max_body_bytes:
         err = _build_payload_too_large_error(None, len(raw_bytes), sdk.max_body_bytes)
-        apply_error_contract(err, 413)
+        apply_error_contract(err, 413, transaction_id=extract_request_transaction_id(request))
         return apply_security_headers(JSONResponse(status_code=413, content=err.model_dump()))
     decision, rl_err = _rpc_rate_limit(sdk, request, org_id, raw_bytes)
     if rl_err is not None:

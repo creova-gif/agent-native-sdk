@@ -1,0 +1,73 @@
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release-gates:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify tag matches package version
+        id: meta
+        run: |
+          PKG=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          TAG="${GITHUB_REF_NAME#v}"
+          test "$PKG" = "$TAG" || { echo "tag ${GITHUB_REF_NAME} != pyproject version $PKG"; exit 1; }
+          echo "version=$PKG" >> "$GITHUB_OUTPUT"
+      - name: Install dev dependencies
+        run: pip install -e ".[dev,crypto]"
+      - name: Automated release checklist
+        run: python scripts/release_check.py --quick
+      - name: Full coverage gate
+        run: pytest -q --cov=agent_native_sdk --cov-fail-under=90
+
+  build-distributions:
+    needs: release-gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build SDK + control-plane distributions
+        run: |
+          pip install build
+          python -m build --outdir dist/sdk
+          python -m build control-plane --outdir dist/control-plane
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/sdk/* dist/control-plane/* --title "${GITHUB_REF_NAME}" --generate-notes
+
+  pypi:
+    needs: build-distributions
+    runs-on: ubuntu-latest
+    if: vars.PUBLISH_TO_PYPI == 'true'
+    environment: pypi
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+      - name: Publish SDK to PyPI (trusted publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/sdk

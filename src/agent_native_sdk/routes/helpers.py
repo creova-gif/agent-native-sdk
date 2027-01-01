@@ -138,6 +138,14 @@ def _clean_optional_header(value: str | None) -> str | None:
     return stripped if stripped else None
 
 
+def extract_request_transaction_id(request: AnyRequest) -> str | None:
+    """Normalized X-Agent-Transaction-Id from request state (set at dispatch) or headers."""
+    state_tx = getattr(request.state, "transaction_id", None)
+    if state_tx:
+        return str(state_tx)
+    return _clean_optional_header(request.headers.get("X-Agent-Transaction-Id"))
+
+
 def _extract_actor_claims(claims: dict[str, Any] | None) -> tuple[str | None, str | None]:
     """EXP-B: normalize JWT ``sub``/``act`` claims for actor attribution."""
     if not claims:
@@ -328,19 +336,24 @@ def _resolve_rate_limiter(
 def _build_rate_limit_error(
     spec: ActionSpec | None,
     decision: RateLimitDecision,
+    *,
+    per_action: bool = False,
 ) -> AgentErrorResponse:
     example = spec.example_payload if spec is not None else None
+    scope = (
+        f"Per-action rate limit for '{spec.name}'" if per_action and spec is not None else "Tenant rate limit"
+    )
     return AgentErrorResponse(
         error_code="RATE_LIMIT_EXCEEDED",
         message=(
-            f"Tenant rate limit of {decision.limit} burst requests exceeded; "
+            f"{scope} of {decision.limit} burst requests exceeded; "
             f"retry after {decision.retry_after_seconds}s."
         ),
         action_name=spec.name if spec is not None else None,
         field_hints=[
             FieldErrorHint(
                 field="headers.X-Org-Id",
-                issue="Per-tenant token bucket exhausted",
+                issue="Per-action token bucket exhausted" if per_action else "Per-tenant token bucket exhausted",
                 expected_type=f"<= {decision.limit} burst requests",
                 constraints={
                     "limit": decision.limit,

@@ -111,6 +111,7 @@ def test_error_envelope_shape_is_stable() -> None:
         "side_effects",
         "trace_id",
         "request_id",
+        "transaction_id",
     }
     assert body["status"] == "error"
     assert body["error_code"] == "AUTHENTICATION_REQUIRED"

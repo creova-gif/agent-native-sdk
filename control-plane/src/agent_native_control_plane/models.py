@@ -109,11 +109,35 @@ class ClusterSummary(BaseModel):
     ingest_lag_seconds: float | None = None
 
 
+class OrgContactBody(BaseModel):
+    contact_email: str | None = Field(default=None, max_length=320)
+
+
+class PilotRequestBody(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    email: str = Field(min_length=3, max_length=320)
+    company: str | None = Field(default=None, max_length=200)
+    use_case: str | None = Field(default=None, max_length=2000)
+    source: str | None = Field(default=None, max_length=100)
+
+
+class PilotRequestInfo(BaseModel):
+    request_id: str
+    name: str
+    email: str
+    company: str | None
+    use_case: str | None
+    source: str | None
+    status: str
+    created_at: str
+
+
 class OrgSummary(BaseModel):
     org_id: str
     events_total: int
     committed_records: int
     clusters: list[str]
+    contact_email: str | None = None
 
 
 class PlaneRecord(BaseModel):

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import re
 import sqlite3
@@ -773,6 +774,31 @@ def iter_export_lines(
             yield serialize_record_line(record) + b"\n"
 
 
+def sign_export_manifest(manifest: dict[str, Any], signing_key: str) -> dict[str, Any]:
+    """Attach an HMAC-SHA256 ``signature`` block to a manifest dict.
+
+    Signs the canonical JSON of the manifest *without* the signature
+    field — verifiers recompute over the same canonical form. ``key_id``
+    fingerprints the key so rotations stay identifiable without exposing
+    the secret. Mutates and returns ``manifest``.
+    """
+    canonical = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    manifest["signature"] = {
+        "algorithm": "hmac-sha256",
+        "key_id": hashlib.sha256(signing_key.encode("utf-8")).hexdigest()[:12],
+        "value": hmac.new(
+            signing_key.encode("utf-8"), canonical, hashlib.sha256
+        ).hexdigest(),
+        "note": (
+            "verify over the canonical manifest (sans signature) for "
+            "authenticity; recompute entry hashes for integrity"
+        ),
+    }
+    return manifest
+
+
 def _export_manifest_dict(
     *,
     export_id: str,
@@ -781,9 +807,10 @@ def _export_manifest_dict(
     seq_hi: int,
     entry_hashes: list[str],
     actor: str,
+    signing_key: str | None = None,
 ) -> dict[str, Any]:
     chain = hashlib.sha256("".join(entry_hashes).encode("ascii")).hexdigest()
-    return {
+    manifest = {
         "schema_version": EXPORT_SCHEMA_VERSION,
         "export_id": export_id,
         "org_id": org_id,
@@ -797,6 +824,9 @@ def _export_manifest_dict(
         "exported_by": actor,
         "exported_at": _utcnow(),
     }
+    if signing_key:
+        sign_export_manifest(manifest, signing_key)
+    return manifest
 
 
 def build_export_manifest(
@@ -806,6 +836,7 @@ def build_export_manifest(
     seq_lo: int,
     seq_hi: int,
     actor: str,
+    signing_key: str | None = None,
 ) -> dict[str, Any]:
     """Stream the range once to compute per-entry + chained SHA-256 digests.
 
@@ -828,6 +859,7 @@ def build_export_manifest(
         seq_hi=seq_hi,
         entry_hashes=entry_hashes,
         actor=actor,
+        signing_key=signing_key,
     )
 
 
@@ -1040,15 +1072,21 @@ if __name__ == "__main__":  # pragma: no cover - CLI entry
 
 @dataclass(slots=True)
 class AuditExporter:
-    """Facade binding an ``IdempotencyStore`` + ``ManifestStore`` for exports."""
+    """Facade binding an ``IdempotencyStore`` + ``ManifestStore`` for exports.
+
+    ``signing_key`` (optional) attaches an HMAC-SHA256 ``signature`` block
+    to every emitted manifest — authenticity on top of the integrity chain.
+    """
 
     record_store: IdempotencyStore
     manifest_store: ManifestStore
+    signing_key: str | None = None
 
     def build_manifest(self, *, org_id: str, seq_lo: int, seq_hi: int, actor: str) -> dict[str, Any]:
         seq_lo, seq_hi = validate_export_range(seq_lo, seq_hi)
         return build_export_manifest(
-            self.record_store, org_id=org_id, seq_lo=seq_lo, seq_hi=seq_hi, actor=actor
+            self.record_store, org_id=org_id, seq_lo=seq_lo, seq_hi=seq_hi,
+            actor=actor, signing_key=self.signing_key,
         )
 
     def iter_lines(self, org_id: str, seq_lo: int, seq_hi: int) -> Iterator[bytes]:
@@ -1096,6 +1134,7 @@ class AuditExporter:
                             seq_hi=seq_hi,
                             entry_hashes=entry_hashes,
                             actor=actor,
+                            signing_key=self.signing_key,
                         ),
                         actor=actor,
                     )
@@ -1106,6 +1145,7 @@ class AuditExporter:
 __all__ = [
     "EXPORT_MAX_RANGE",
     "EXPORT_SCHEMA_VERSION",
+    "sign_export_manifest",
     "MANIFEST_SCHEMA_VERSION",
     "AuditExporter",
     "ExportVerifyResult",

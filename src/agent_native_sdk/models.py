@@ -70,6 +70,10 @@ class AgentErrorResponse(BaseModel):
         default=None, description="W3C trace id correlating this failure with server logs (5xx)"
     )
     request_id: str | None = Field(default=None, description="Per-request id echoed for support correlation (5xx)")
+    transaction_id: str | None = Field(
+        default=None,
+        description="Echo of the caller's X-Agent-Transaction-Id so a failed step can be correlated with its transaction",
+    )
 
 
 class DryRunPreview(BaseModel):
@@ -315,3 +319,5 @@ class ActionSpec:
     reversibility: ReversibilityClass = "irreversible"
     rollback_confidence: float = 0.0
     external_side_effect: bool = False
+    rate_limit_rps: float | None = None
+    rate_limit_burst: int | None = None

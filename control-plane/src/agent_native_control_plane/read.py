@@ -10,7 +10,9 @@ absence and never surfaces them as records.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -29,6 +31,7 @@ from agent_native_control_plane.keys import resolve_secret, usable_for_read
 from agent_native_control_plane.models import (
     ApprovalInfo,
     ClusterSummary,
+    OrgContactBody,
     OrgSummary,
     PlaneRecord,
     RecordsPage,
@@ -65,9 +68,29 @@ def _export_line(row: Any) -> bytes:
     )
 
 
+def _sign_manifest(manifest: dict[str, Any], signing_key: str) -> None:
+    """Attach the HMAC-SHA256 ``signature`` block — same wire shape as the
+    SDK's ``sign_export_manifest`` (canonical JSON sans signature)."""
+    canonical = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    manifest["signature"] = {
+        "algorithm": "hmac-sha256",
+        "key_id": hashlib.sha256(signing_key.encode("utf-8")).hexdigest()[:12],
+        "value": hmac.new(
+            signing_key.encode("utf-8"), canonical, hashlib.sha256
+        ).hexdigest(),
+        "note": (
+            "verify over the canonical manifest (sans signature) for "
+            "authenticity; recompute entry hashes for integrity"
+        ),
+    }
+
+
 def _iter_export(
     store: PlaneStore, *, org_id: str, cluster_id: str | None,
     seq_lo: int, seq_hi: int, export_id: str, actor: str,
+    signing_key: str | None = None,
 ) -> Iterator[bytes]:
     """Single-pass export: hash each line as it yields; the manifest is
     recorded only when the stream completes, so it can never describe
@@ -108,10 +131,15 @@ def _iter_export(
         "exported_by": actor,
         "exported_at": datetime.now(UTC).isoformat(),
     }
+    if signing_key:
+        _sign_manifest(manifest, signing_key)
     store.audit_actuate(
         actor=actor, action="export.records", cluster_id=export_id,
         org_id=org_id, detail=manifest,
     )
+
+
+_CONTACT_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _actor_of(key: OrgKeyRow | OperatorRow) -> str:
@@ -252,10 +280,38 @@ def create_read_router() -> APIRouter:
                     events_total=o.events_total,
                     committed_records=o.committed_records,
                     clusters=o.clusters,
+                    contact_email=o.contact_email,
                 )
                 for o in orgs
             ]
         }
+
+    @router.put("/v1/orgs/{org_id}/contact")
+    async def set_org_contact(
+        org_id: str,
+        request: Request,
+        body: OrgContactBody,
+        key: Annotated[OrgKeyRow | OperatorRow | None, Depends(require_read_key)],
+    ) -> dict[str, str | None] | object:
+        """Org-scoped self-service contact registration (spec §7.8 — the
+        plane needs a reachable address to notify orgs of incidents)."""
+        if key is None:
+            return _unauthorized(request)
+        guard = _org_guard(key, org_id)
+        if guard is not None:
+            return guard
+        email = body.contact_email
+        if email is not None:
+            email = email.strip()
+            if not _CONTACT_EMAIL_RE.match(email):
+                return typed_error(
+                    422, "VALIDATION_FAILED",
+                    "contact_email must look like an email address.",
+                    retryable=False,
+                )
+        store: PlaneStore = request.app.state.store
+        store.set_org_contact(org_id=org_id, contact_email=email, actor=_actor_of(key))
+        return {"org_id": org_id, "contact_email": email}
 
     @router.get("/v1/records")
     async def list_records(
@@ -347,6 +403,7 @@ def create_read_router() -> APIRouter:
             store, org_id=org, cluster_id=cluster_id,
             seq_lo=from_seq, seq_hi=to_seq,
             export_id=export_id, actor=_actor_of(key),
+            signing_key=getattr(request.app.state, "audit_signing_key", None),
         )
         return StreamingResponse(
             lines,

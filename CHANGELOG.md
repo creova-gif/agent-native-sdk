@@ -7,6 +7,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Pilot-request intake** (`control-plane` + `site`): public
+  `POST /v1/pilot-requests` — schema-validated, per-IP rate-limited
+  (`PLANE_PILOT_RATE_PER_MIN`, default 5/min), CORS-scoped to
+  `PLANE_PILOT_CORS_ORIGIN` — plus admin-gated `GET /v1/pilot-requests`.
+  The marketing site's CTA band now carries a live pilot-request form
+  posting to the plane.
+- **Org-contact capture** (`control-plane`): `contact_email` on org
+  records with an authenticated `set_org_contact` write path on both
+  store backends — the hosted half of §7.8's "email affected orgs".
+- **Signed audit exports (P3, opt-in)**: HMAC-SHA256 `signature` block on
+  `agent-sdk-audit-export/1` manifests — `AgentNativeSDK(audit_signing_key=…)`
+  / `sign_export_manifest` SDK-side, `PLANE_AUDIT_SIGNING_KEY` plane-side.
+  Unsigned manifests remain the default per D11.
+- **JWKS hardening extras (P3)**: `RemoteJWKSFetcher` gains
+  `rotation_overlap_seconds` (retiring-kid window, default 300s),
+  Cache-Control honoring (`max-age`/`no-store`/`no-cache` shorten the next
+  refresh, never stretch it — default transport only), and
+  `max_fetches_per_minute` (per-issuer rolling budget, default 30).
+- **Delight items (all five)**: `?since_seq=` forward cursor on
+  `GET /mcp/records`; `/llms.txt` documents the `RollbackPreview`/
+  `RollbackPreviewStep` contract + records cursor; `transaction_id` echo
+  field on `AgentErrorResponse` (additive error-contract change);
+  per-action `rate_limit_rps`/`rate_limit_burst` overrides on
+  `@agent_action` enforced on HTTP and RPC `tools/call`; release-gate
+  automation via `scripts/release_check.py` + tag-triggered
+  `.github/workflows/publish.yml`.
+- **Docs site page** (`site/docs.html`): XG-0 register — SDK/plane
+  install, mount, auth, federation, and incident-surface docs in the
+  Paper kit's light register.
 - **Incident & disclosure surface** (`control-plane`, spec §7.8):
   `GET /status` operator-facing status page + `GET /v1/status` JSON feed
   — unauthenticated, coarse component rollup (store / ingest / pull
@@ -20,6 +49,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   the manual template.
 
 ### Changed
+- **Error contract (additive)**: `AgentErrorResponse` gained an optional
+  `transaction_id` field echoing `X-Agent-Transaction-Id` on rejections —
+  the pinned envelope-key set in `test_route_mount_map` was updated
+  deliberately.
 - **Hosted control plane deployment**: `render.yaml` Blueprint at the repo
   root provisions the Docker web service (`control-plane/Dockerfile`,
   repo-root context, `/v1/health` healthcheck) on Render; `PLANE_DSN` is a

@@ -453,3 +453,97 @@ def test_empty_resolution_fails_closed() -> None:
     assert fetcher.refresh() is False
     assert fetcher.metrics.fetch_errors == 1
     assert calls == []
+
+
+def test_rotation_overlap_serves_retiring_kid_within_window(
+    rsa_pair: tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey],
+) -> None:
+    """P3 — a token signed with the retiring key still verifies inside the
+    rotation-overlap window; outside it the kid fails closed."""
+    priv, pub = rsa_pair
+    new_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    bodies = [
+        _jwks_body([_rsa_jwk(pub, "old-kid")]),
+        _jwks_body([_rsa_jwk(new_priv.public_key(), "new-kid")]),
+    ]
+    clock_now = [1000.0]
+
+    def transport(url: str, t: float) -> tuple[int, bytes]:
+        return (200, bodies.pop(0))
+
+    fetcher = _make_fetcher(
+        transport=transport,
+        clock=lambda: clock_now[0],
+        rotation_overlap_seconds=60.0,
+    )
+    assert fetcher.refresh() is True
+    assert fetcher.refresh() is True  # rotate: old-kid leaves serving set
+    assert "old-kid" not in fetcher._keys
+    # inside the window the retiring kid still resolves
+    pem = fetcher.get_public_key("old-kid")
+    assert pem is not None
+    assert fetcher.metrics.overlap_serves == 1
+    verifier = JWTVerifier(
+        public_keys_by_kid=fetcher.key_view,
+        allowed_algorithms=frozenset({"RS256"}),
+    )
+    token = _sign_rs256({"org_id": "org_jwks", "exp": time.time() + 300}, priv, "old-kid")
+    assert verifier.extract_org_id(token) == "org_jwks"
+    assert "old-kid" in fetcher.current_kids()
+    # past the window it fails closed
+    clock_now[0] += 61.0
+    assert fetcher.get_public_key("old-kid") is None
+    assert fetcher.metrics.kid_misses >= 1
+
+
+def test_fetch_budget_caps_per_minute(
+    rsa_pair: tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey],
+) -> None:
+    """P3 — per-issuer rolling-minute budget bounds egress even when a
+    caller drives refresh() hot."""
+    _, pub = rsa_pair
+    calls: list[str] = []
+
+    def transport(url: str, t: float) -> tuple[int, bytes]:
+        calls.append(url)
+        return (200, _jwks_body([_rsa_jwk(pub, "k")]))
+
+    fetcher = _make_fetcher(transport=transport, max_fetches_per_minute=3)
+    results = [fetcher.refresh() for _ in range(5)]
+    assert results == [True, True, True, False, False]
+    assert len(calls) == 3
+    assert fetcher.metrics.budget_limited == 2
+    # a zero budget means unlimited
+    free = _make_fetcher(transport=transport, max_fetches_per_minute=0)
+    assert all(free.refresh() for _ in range(4))
+
+
+def test_cache_control_hint_shortens_next_delay() -> None:
+    """P3 — issuer Cache-Control bounds the next background refresh; it may
+    shorten but never stretch the configured interval."""
+    from agent_native_sdk.jwks import _cache_hint_seconds
+
+    assert _cache_hint_seconds({"cache-control": "max-age=120"}) == 120.0
+    assert _cache_hint_seconds({"cache-control": "no-store"}) == 0.0
+    assert _cache_hint_seconds({"cache-control": "no-cache"}) == 0.0
+    assert _cache_hint_seconds({"Cache-Control": "public, max-age=30"}) == 30.0
+    assert _cache_hint_seconds({}) is None
+    assert _cache_hint_seconds({"cache-control": "private"}) is None
+
+    def transport(url: str, t: float) -> tuple[int, bytes]:
+        return (200, b"{}")
+
+    fetcher = _make_fetcher(transport=transport, refresh_interval_seconds=300.0)
+    # hint shorter than interval wins
+    fetcher._next_refresh_hint = 60.0
+    assert fetcher._next_delay() == 60.0
+    # hint longer than interval is clamped to the interval
+    fetcher._next_refresh_hint = 9999.0
+    assert fetcher._next_delay() == 300.0
+    # floor at 15s
+    fetcher._next_refresh_hint = 0.0
+    assert fetcher._next_delay() == 15.0
+    # no hint → configured interval + jitter
+    fetcher._next_refresh_hint = None
+    delay = fetcher._next_delay()
+    assert 300.0 <= delay <= 330.0

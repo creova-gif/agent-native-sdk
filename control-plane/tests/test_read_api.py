@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from datetime import UTC, datetime
 
@@ -117,6 +118,46 @@ def test_orgs_view(plane) -> None:  # type: ignore[no-untyped-def]
     _seed(client, sa, 2, org_id="org-a")
     orgs = client.get("/v1/orgs", headers=auth(sa)).json()["orgs"]
     assert len(orgs) == 1 and orgs[0]["org_id"] == "org-a"
+
+
+def test_org_contact_capture(plane) -> None:  # type: ignore[no-untyped-def]
+    client, _ = plane
+    sa = mint_key(client, org_id="org-a")
+    sb = mint_key(client, org_id="org-b")
+    _seed(client, sa, 1, org_id="org-a")
+
+    # org key registers its own contact
+    r = client.put(
+        "/v1/orgs/org-a/contact",
+        json={"contact_email": "oncall@org-a.dev"},
+        headers=auth(sa),
+    )
+    assert r.status_code == 200 and r.json()["contact_email"] == "oncall@org-a.dev"
+
+    # cross-org write denied
+    denied = client.put(
+        "/v1/orgs/org-b/contact",
+        json={"contact_email": "x@org-b.dev"},
+        headers=auth(sa),
+    )
+    assert denied.status_code == 403
+
+    # malformed rejected
+    bad = client.put("/v1/orgs/org-a/contact", json={"contact_email": "not-an-email"}, headers=auth(sa))
+    assert bad.status_code == 422
+
+    # contact rides the orgs view for its own org
+    orgs = client.get("/v1/orgs", headers=auth(sa)).json()["orgs"]
+    assert orgs[0]["contact_email"] == "oncall@org-a.dev"
+    # org-b sees nothing of org-a's contact
+    b_orgs = client.get("/v1/orgs", headers=auth(sb)).json()["orgs"]
+    assert all(o["contact_email"] is None for o in b_orgs)
+
+    # null clears the registration
+    cleared = client.put("/v1/orgs/org-a/contact", json={"contact_email": None}, headers=auth(sa))
+    assert cleared.status_code == 200
+    orgs = client.get("/v1/orgs", headers=auth(sa)).json()["orgs"]
+    assert orgs[0]["contact_email"] is None
 
 
 def test_quarantined_pending_counted(plane) -> None:  # type: ignore[no-untyped-def]
@@ -329,6 +370,30 @@ def test_export_range_and_org_scope(plane) -> None:  # type: ignore[no-untyped-d
 def test_export_requires_auth(plane) -> None:  # type: ignore[no-untyped-def]
     client, _ = plane
     assert client.get("/v1/records/export?org_id=org-a").status_code == 401
+
+
+def test_export_manifest_signed_when_key_configured(plane) -> None:  # type: ignore[no-untyped-def]
+    """P3 — PLANE_AUDIT_SIGNING_KEY adds an hmac-sha256 signature block to
+    the recorded manifest (authenticity on top of the integrity chain)."""
+    client, _ = plane
+    client.app.state.audit_signing_key = "plane-audit-key"
+    secret = mint_key(client)
+    _seed(client, secret, 2)
+    r = client.get("/v1/records/export?org_id=org-a", headers=auth(secret))
+    assert r.status_code == 200
+    export_id = r.headers["x-export-id"]
+    m = client.get(f"/v1/exports/{export_id}", headers=auth(secret)).json()["manifest"]
+    sig = m.pop("signature")
+    assert sig["algorithm"] == "hmac-sha256"
+    assert sig["key_id"] == hashlib.sha256(b"plane-audit-key").hexdigest()[:12]
+    canonical = json.dumps(
+        m, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    assert (
+        hmac.new(b"plane-audit-key", canonical, hashlib.sha256).hexdigest()
+        == sig["value"]
+    )
+    assert "sans signature" in sig["note"]
 
 
 def test_ingest_rate_limit_per_org(plane) -> None:  # type: ignore[no-untyped-def]

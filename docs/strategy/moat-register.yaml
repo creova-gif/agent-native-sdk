@@ -150,7 +150,8 @@ moats:
     hypothesis: Operators and agents come to depend on record/approval/diagnostics
       history; exportable audit (T7) increases lock-in honestly via portability.
     capabilities: [redacted-records-console, approvals-store, diagnostics-history,
-      rollback-previews, versioned-tool-manifests, audit-export-jsonl-checksums]
+      rollback-previews, versioned-tool-manifests, audit-export-jsonl-checksums,
+      signed-audit-exports-hmac]
     implementation_status: shipped
     maturity: M3
     code_locations: [src/agent_native_sdk/console.py, src/agent_native_sdk/store.py,

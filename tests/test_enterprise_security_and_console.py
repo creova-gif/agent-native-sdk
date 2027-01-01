@@ -383,6 +383,123 @@ def test_sensitive_field_redaction_in_records_and_telemetry() -> None:
     sdk.close()
 
 
+def test_records_since_seq_cursor_pagination() -> None:
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="CursorCheck")
+
+    @app.post("/items/{item_id}")
+    @agent_action(name="create_item", description="Create an item.")
+    async def create_item(item_id: str) -> dict[str, str]:
+        return {"item_id": item_id}
+
+    sdk.mount(app)
+    client = TestClient(app)
+    for i in range(3):
+        resp = client.post(
+            f"/items/i{i}",
+            headers={"Idempotency-Key": f"cur-{i}", "X-Org-Id": "org_cur"},
+        )
+        assert resp.status_code == 200
+
+    page1 = client.get(
+        "/mcp/records?since_seq=0&limit=2", headers={"X-Org-Id": "org_cur"}
+    )
+    assert page1.status_code == 200
+    body1 = page1.json()
+    assert len(body1["records"]) == 2
+    assert body1["records"][0]["idempotency_key"] == "cur-0"
+    assert body1["records"][1]["idempotency_key"] == "cur-1"
+    nxt = body1["next_since_seq"]
+    assert isinstance(body1["gaps"], list)
+
+    page2 = client.get(
+        f"/mcp/records?since_seq={nxt}&limit=2", headers={"X-Org-Id": "org_cur"}
+    )
+    body2 = page2.json()
+    assert len(body2["records"]) == 1
+    assert body2["records"][0]["idempotency_key"] == "cur-2"
+
+    # No cursor param: legacy newest-first shape is unchanged (no page keys).
+    legacy = client.get("/mcp/records?limit=10", headers={"X-Org-Id": "org_cur"})
+    lbody = legacy.json()
+    assert "next_since_seq" not in lbody
+    assert lbody["records"][0]["idempotency_key"] == "cur-2"
+    sdk.close()
+
+
+def test_error_contract_echoes_transaction_id() -> None:
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="TxEcho")
+
+    @app.post("/items/{item_id}")
+    @agent_action(name="create_item", description="Create an item.")
+    async def create_item(item_id: str, quantity: int) -> dict[str, str]:
+        return {"item_id": item_id}
+
+    sdk.mount(app)
+    client = TestClient(app)
+    resp = client.post(
+        "/items/i1",
+        json={"quantity": "not-an-int"},
+        headers={"X-Agent-Transaction-Id": "txn_echo_1", "X-Org-Id": "org_tx"},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["transaction_id"] == "txn_echo_1"
+
+    no_tx = client.post("/items/i1", json={"quantity": "nope"}, headers={"X-Org-Id": "org_tx"})
+    assert no_tx.status_code == 422
+    assert no_tx.json()["transaction_id"] is None
+    sdk.close()
+
+
+def test_per_action_rate_limit_override() -> None:
+    app = FastAPI()
+    sdk = AgentNativeSDK(app_name="ActionLimit")
+
+    @app.post("/items/{item_id}")
+    @agent_action(name="create_item", description="Create an item.", rate_limit_rps=1.0, rate_limit_burst=1)
+    async def create_item(item_id: str) -> dict[str, str]:
+        return {"item_id": item_id}
+
+    @app.post("/bulk")
+    @agent_action(name="bulk_op", description="Unlimited op.")
+    async def bulk_op() -> dict[str, str]:
+        return {"ok": "true"}
+
+    sdk.mount(app)
+    client = TestClient(app)
+
+    first = client.post("/items/a", headers={"Idempotency-Key": "rl-1", "X-Org-Id": "org_rl"})
+    assert first.status_code == 200
+    denied = client.post("/items/b", headers={"Idempotency-Key": "rl-2", "X-Org-Id": "org_rl"})
+    assert denied.status_code == 429
+    body = denied.json()
+    assert body["error_code"] == "RATE_LIMIT_EXCEEDED"
+    assert body["action_name"] == "create_item"
+
+    # A different action keeps its own bucket: same org, same window, still allowed.
+    other = client.post("/bulk", headers={"Idempotency-Key": "rl-3", "X-Org-Id": "org_rl"})
+    assert other.status_code == 200
+
+    # RPC tools/call enforces the same per-action bucket.
+    rpc = client.post(
+        "/mcp/rpc",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "create_item", "arguments": {"item_id": "c"}},
+        },
+        headers={"X-Org-Id": "org_rl"},
+    )
+    assert rpc.status_code == 200
+    rpc_err = rpc.json().get("error")
+    assert rpc_err is not None
+    assert rpc_err["data"]["error_code"] == "RATE_LIMIT_EXCEEDED"
+    assert rpc_err["data"]["retry_after_seconds"] > 0
+    sdk.close()
+
+
 def test_governance_console_csp_wcag_and_endpoints() -> None:
     app = FastAPI()
     sdk = AgentNativeSDK(app_name="Acme <script>alert(1)</script> Portal")

@@ -699,6 +699,7 @@ def apply_error_contract(
     *,
     trace_id: str | None = None,
     retry_after_seconds: int | None = None,
+    transaction_id: str | None = None,
 ) -> AgentErrorResponse:
     """Fill the agent-ready recovery contract on any rejection path (T0.5).
 
@@ -709,4 +710,6 @@ def apply_error_contract(
     """
     _apply_recovery_fields(err, status_code, retry_after_seconds)
     _apply_5xx_correlation(err, status_code, trace_id)
+    if err.transaction_id is None:
+        err.transaction_id = transaction_id
     return err
