@@ -11,6 +11,30 @@ permissions:
 jobs:
   release-gates:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: pass
+          POSTGRES_DB: agent_sdk
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U user -d agent_sdk"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AGENT_SDK_TEST_PG_DSN: postgresql://user:pass@localhost:5432/agent_sdk
+      AGENT_SDK_TEST_REDIS_URL: redis://localhost:6379/1
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
@@ -29,7 +53,7 @@ jobs:
           test "$PKG" = "$TAG" || { echo "tag ${GITHUB_REF_NAME} != pyproject version $PKG"; exit 1; }
           echo "version=$PKG" >> "$GITHUB_OUTPUT"
       - name: Install dev dependencies
-        run: pip install -e ".[dev,crypto]"
+        run: pip install -e ".[dev,crypto]" "psycopg[binary]>=3.2" "redis>=5.0"
       - name: Automated release checklist
         run: python scripts/release_check.py --quick
       - name: Full coverage gate
