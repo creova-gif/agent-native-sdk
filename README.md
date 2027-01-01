@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/creova-gif/agent-native-sdk/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version 0.3.0](https://img.shields.io/badge/Version-0.3.0-10B981.svg)](pyproject.toml)
+[![Version 0.4.0](https://img.shields.io/badge/Version-0.4.0-10B981.svg)](pyproject.toml)
 [![Coverage 93%](https://img.shields.io/badge/Coverage-93%25-10B981.svg)](.github/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](pyproject.toml)
 [![Node 22+ / TypeScript](https://img.shields.io/badge/Node_22%2B-TypeScript-3178C6.svg)](typescript/package.json)
@@ -61,8 +61,8 @@ Build and run the reference Demo CRM gateway + `/mcp/console` on port `8000` (ru
 
 ```bash
 cp .env.example .env
-docker build -t agent-native-sdk:0.3.0 .
-docker run --rm -p 8000:8000 -v agent_sdk_data:/data agent-native-sdk:0.3.0
+docker build -t agent-native-sdk:0.4.0 .
+docker run --rm -p 8000:8000 -v agent_sdk_data:/data agent-native-sdk:0.4.0
 ```
 
 Then open `http://localhost:8000/mcp/console`, `http://localhost:8000/mcp/metrics`, `http://localhost:8000/llms.txt`, or `http://localhost:8000/mcp/tools.json`.
@@ -294,7 +294,7 @@ curl -sS http://localhost:8000/mcp/transactions/tx_99/preview-rollback \
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `app_name` | `str` | `"SaaS Agent API"` | Service title emitted in `/llms.txt`, `/mcp/tools.json`, `/mcp/console`, and `initialize`. |
-| `app_version` | `str` | `"0.3.0"` | Semantic version advertised in manifests and MCP server info. |
+| `app_version` | `str` | `"0.4.0"` | Semantic version advertised in manifests and MCP server info. |
 | `base_url` | `str` | `"http://localhost:8000"` | Canonical base URL rendered in `/llms.txt` endpoint instructions (`AGENT_SDK_BASE_URL`). |
 | `db_path` | `str` | `":memory:"` | SQLite file path for default `SQLiteIdempotencyStore` WAL storage (`AGENT_SDK_DB_PATH`). |
 | `store` | `IdempotencyStore \| None` | `None` | Custom or `InMemoryIdempotencyStore` instance overriding default SQLite store. |
