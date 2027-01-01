@@ -49,4 +49,4 @@
 - [x] Ship the self-host plane image — `control-plane/Dockerfile` (repo-root context, SDK+plane wheels, non-root UID 10001, `/data` volume, `/v1/health` check, `psycopg` for `PLANE_DSN`) + `docker-compose.yml` (plane+Postgres, health-gated) (`T11b.5`)
 
 ## Wave 5: External Design-Partner Validation
-- [ ] Run first external design-partner or open-source release
+- [x] Run first external design-partner or open-source release — `v0.4.0` GitHub Release published via tag-triggered publish.yml (SDK + control-plane wheels/sdists); PyPI gated on `PUBLISH_TO_PYPI` + trusted-publisher setup
